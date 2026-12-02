@@ -1,0 +1,9 @@
+[package]
+name = "hdm-api-contract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

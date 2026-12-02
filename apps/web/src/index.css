@@ -1,0 +1,9 @@
+@import "@hdm/ui/globals.css";
+html, body {
+  overscroll-behavior: none;
+}
+@supports (background: -webkit-canvas(squares)) {
+  html, body {
+    background: transparent !important;
+  }
+}
