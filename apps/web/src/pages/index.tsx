@@ -1,34 +1,12 @@
-import { useEffect, useState } from "react";
-import { Button } from "@hdm/ui/components/button";
-import { api } from "@/api/client";
+import { Navigate, useLocation } from "react-router-dom";
 
-export default function Index() {
-  const [health, setHealth] = useState("检测中...");
-  const [echo, setEcho] = useState("");
-
-  useEffect(() => {
-    api
-      .health()
-      .then((result) => setHealth(`${result.status} · v${result.version}`))
-      .catch((error: Error) => setHealth(`请求失败：${error.message}`));
-  }, []);
-
+/** 兼容旧链接：`/index` 现在归到 `/library/index`，query 原样带过去。 */
+export default function LegacyIndex() {
+  const location = useLocation();
   return (
-    <div className="p-10">
-      <h1 className="text-xl font-bold">HDM Assets</h1>
-      <p className="mt-2">服务端状态：{health}</p>
-      <Button
-        className="mt-4"
-        onClick={() =>
-          api
-            .echo("hello from web")
-            .then((result) => setEcho(result.message))
-            .catch((error: Error) => setEcho(error.message))
-        }
-      >
-        发送 Echo
-      </Button>
-      {echo && <p className="mt-2">Echo: {echo}</p>}
-    </div>
+    <Navigate
+      to={{ pathname: "/library/index", search: location.search, hash: location.hash }}
+      replace
+    />
   );
 }

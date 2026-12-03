@@ -70,40 +70,58 @@ export function generateRoutes(
     }
   });
 
+  // 页面挂到**最近的祖先布局**上，而不是只认直接父目录。
+  // 这样 `library/collections/[id].tsx` 即使中间没有 `collections/_layout.tsx`，
+  // 也能落在 `library/_layout.tsx` 的两栏壳里。
   Object.keys(pageFiles).forEach((path) => {
     const loader = pageFiles[path];
     if (!loader) return;
     const route = createRouteFromPath(path, loader);
-    if (route) {
-      const parentPath = getParentPath(route.path);
-      if (parentPath && layoutRoutes.has(parentPath)) {
-        const layoutRoute = layoutRoutes.get(parentPath);
-        if (layoutRoute) {
-          if (!layoutRoute.children) {
-            layoutRoute.children = [];
-          }
-          layoutRoute.children.push(route);
-        }
-      } else {
-        routes.push(route);
-      }
+    if (!route?.path) return;
+    const ancestor = findAncestorLayout(route.path, layoutRoutes);
+    if (ancestor) {
+      const children = ensureChildren(ancestor.route);
+      children.push({ ...route, path: toChildPath(route.path, ancestor.base) });
+    } else {
+      routes.push(route);
+    }
+  });
+
+  // 布局再按同样规则互相嵌套（浅的先进顶层），页面因此保持在 children 前部，
+  // `index` 重定向就会落到真正的页面而不是子布局。
+  const layoutEntries = [...layoutRoutes.values()].sort(
+    (a, b) => getPathDepth(a.path) - getPathDepth(b.path),
+  );
+  layoutEntries.forEach((layoutRoute) => {
+    const ancestor = findAncestorLayout(layoutRoute.path ?? "/", layoutRoutes);
+    if (ancestor) {
+      ensureChildren(ancestor.route).push({
+        ...layoutRoute,
+        path: toChildPath(layoutRoute.path as string, ancestor.base),
+      });
+    } else {
+      routes.push(layoutRoute);
     }
   });
 
   layoutRoutes.forEach((layoutRoute) => {
-    if (layoutRoute.children && layoutRoute.children.length > 0) {
-      const target = layoutRoute.children.find(
-        (child): child is AppRoute & { path: string } =>
-          !child.splat && typeof child.path === "string",
-      );
-      if (target) {
-        layoutRoute.children.unshift({
-          index: true,
-          element: `navigate:${target.path}`,
-        });
-      }
-    }
-    routes.push(layoutRoute);
+    const children = layoutRoute.children ?? [];
+    if (children.length === 0) return;
+    // 动态段/通配不能当默认页：`navigate:/x/:id` 会跳到一个字面量坏链接。
+    const target = children.find(
+      (child): child is AppRoute & { path: string } =>
+        !child.splat &&
+        typeof child.path === "string" &&
+        child.path !== "" &&
+        !child.path.includes(":") &&
+        !child.path.includes("*"),
+    );
+    if (!target) return;
+    const base = layoutRoute.path === "/" ? "" : (layoutRoute.path ?? "");
+    children.unshift({
+      index: true,
+      element: `navigate:${`${base}/${target.path}`.replace(/\/+/g, "/")}`,
+    });
   });
 
   if (defaultHomePage) {
@@ -301,4 +319,37 @@ function getParentPath(path?: string) {
 
   parts.pop();
   return "/" + parts.join("/");
+}
+
+function ensureChildren(route: AppRoute): AppRoute[] {
+  if (!route.children) {
+    route.children = [];
+  }
+  return route.children;
+}
+
+/**
+ * 找最近祖先布局（不包含自身）。
+ * `/library/collections/:id` 会返回 `/library` 的布局，base 用于把绝对路径改成相对子路径。
+ */
+function findAncestorLayout(
+  path: string,
+  layouts: Map<string, AppRoute>,
+): { route: AppRoute; base: string } | null {
+  if (!path || path === "/" || path === "*") return null;
+
+  let cursor = getParentPath(path);
+  while (cursor) {
+    const found = layouts.get(cursor);
+    if (found) return { route: found, base: cursor };
+    if (cursor === "/") return null;
+    cursor = getParentPath(cursor);
+  }
+  return null;
+}
+
+/** 嵌套路由的子路径不能带前导 `/`。 */
+function toChildPath(path: string, base: string): string {
+  const sliced = base === "/" ? path : path.slice(base.length);
+  return sliced.replace(/^\/+/, "");
 }

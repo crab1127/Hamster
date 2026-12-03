@@ -3,6 +3,7 @@ import {
   Navigate,
   Route,
   Routes,
+  useLocation,
   useNavigate,
   useParams,
   type NavigateFunction,
@@ -26,6 +27,17 @@ function RequiredSplat({ children }: { children: ReactNode }) {
   const rest = useParams()["*"];
   if (!rest) return <Navigate to="/404" replace />;
   return children;
+}
+
+/**
+ * 默认页重定向保留 query string。
+ *
+ * 素材库把搜索/筛选写进 URL（`?q=&type=...`），如果这里用裸路径重定向，
+ * 打开 `/` 或复制带条件的链接会先跳一次 `/index`，参数被丢掉、筛选静默失效。
+ */
+function RedirectKeepingSearch({ to }: { to: string }) {
+  const location = useLocation();
+  return <Navigate to={{ pathname: to, search: location.search, hash: location.hash }} replace />;
 }
 
 function isNavigateElement(
@@ -66,7 +78,7 @@ function renderRoute(
       <Route
         key={route.path || `index-${index}`}
         index
-        element={<Navigate to={redirectTo} replace />}
+        element={<RedirectKeepingSearch to={redirectTo} />}
       />
     );
   }
@@ -98,7 +110,7 @@ function renderNestedRoute(
       <Route
         key={route.path || `nested-index-${index}`}
         index
-        element={<Navigate to={redirectTo} replace />}
+        element={<RedirectKeepingSearch to={redirectTo} />}
       />
     );
   }

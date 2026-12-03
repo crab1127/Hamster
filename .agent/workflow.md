@@ -30,7 +30,7 @@ async fn list_assets() -> Json<Vec<AssetSummary>> {
 }
 ```
 
-业务变复杂就抽到 `apps/server/src/features/<name>.rs`，handler 只做参数校验和调用。
+业务变复杂就按域抽到 `apps/server/src/<domain>/`（素材域用 `assets/`），handler 只做参数校验和调用。
 
 ## 第 3 步：同步前端类型
 

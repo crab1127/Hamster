@@ -1,0 +1,75 @@
+//! 数据库行结构（与 migration 一一对应）。
+//!
+//! 这些类型只在服务端内部使用；跨端传输统一用 `hdm_api_contract` 的 DTO。
+
+use sqlx::FromRow;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct AssetRow {
+    pub id: String,
+    pub file_path: String,
+    pub file_name: String,
+    pub extension: Option<String>,
+    pub mime_type: Option<String>,
+    pub file_size: Option<i64>,
+    pub fast_hash: Option<String>,
+    pub full_hash: Option<String>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub duration_ms: Option<i64>,
+    pub fps: Option<f64>,
+    pub sample_rate: Option<i32>,
+    pub channels: Option<i32>,
+    pub color_dominant: Option<String>,
+    pub color_palette: Option<String>,
+    pub platform_source: Option<String>,
+    pub usage_status: i32,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct TagRow {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct CollectionRow {
+    pub id: String,
+    pub name: String,
+    pub filter_json: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct JobRow {
+    pub id: String,
+    pub asset_id: String,
+    pub job_type: String,
+    pub state: String,
+    pub priority: i32,
+    pub attempts: i32,
+    pub max_attempts: i32,
+    pub error_message: Option<String>,
+    pub result_json: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ThumbnailRow {
+    pub id: String,
+    pub asset_id: String,
+    pub size_type: String,
+    pub width: i32,
+    pub height: i32,
+    pub format: String,
+    pub file_path: String,
+    pub created_at: String,
+}

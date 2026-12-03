@@ -1,0 +1,429 @@
+//! 素材域数据库访问。
+//!
+//! 约定：查询一律带 `deleted_at IS NULL`；排序字段只允许走 [`SortField`] 枚举转出的
+//! 固定列名（白名单），用户输入全部 `bind()`，禁止字符串拼接进 SQL。
+
+use std::collections::{HashMap, HashSet};
+
+use hdm_api_contract::{SortField, SortOrder, TagDTO, UpdateAssetRequest};
+
+use crate::{db::Db, error::ApiError, utils::now_rfc3339};
+
+use super::models::{AssetRow, ThumbnailRow};
+use super::search;
+
+/// `platform_source` 长度上限（按字符计）。
+pub const MAX_PLATFORM_SOURCE_CHARS: usize = 64;
+
+/// 列顺序必须与 [`AssetRow`] 的字段顺序一致，`FromRow` 才能按名匹配（这里显式列名，顺序无所谓，但保持整齐）。
+pub(crate) const ASSET_COLUMNS: &str =
+    "a.id, a.file_path, a.file_name, a.extension, a.mime_type, a.file_size, \
+     a.fast_hash, a.full_hash, a.width, a.height, a.duration_ms, a.fps, a.sample_rate, \
+     a.channels, a.color_dominant, a.color_palette, a.platform_source, a.usage_status, \
+     a.created_at, a.updated_at, a.deleted_at";
+
+#[derive(Debug, Clone, Copy)]
+pub struct AssetListParams<'a> {
+    pub page_size: i64,
+    pub offset: i64,
+    pub sort: SortField,
+    pub order: SortOrder,
+    pub project_id: Option<&'a str>,
+}
+
+/// 排序子句。列名来自枚举，不接受外部字符串，因此可以安全 `format!`。
+pub(crate) fn order_clause(sort: SortField, order: SortOrder) -> String {
+    let column = match sort {
+        SortField::CreatedAt => "a.created_at",
+        SortField::FileName => "a.file_name",
+        SortField::FileSize => "a.file_size",
+        SortField::DurationMs => "a.duration_ms",
+    };
+    let direction = match order {
+        SortOrder::Asc => "ASC",
+        SortOrder::Desc => "DESC",
+    };
+    // 追加 id 作为决胜键，避免同值记录在翻页时反复出现/漏掉。
+    format!("{column} {direction}, a.id ASC")
+}
+
+/// `?,?,?` —— 只用于我们自己的 `IN` 列表，值仍然逐个 `bind`。
+fn placeholders(count: usize) -> String {
+    std::iter::repeat_n("?", count)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub async fn list_assets(
+    db: &Db,
+    params: AssetListParams<'_>,
+) -> anyhow::Result<(Vec<AssetRow>, i64)> {
+    let mut filter = String::from(" WHERE a.deleted_at IS NULL");
+    let mut binds: Vec<String> = Vec::new();
+
+    if let Some(project_id) = params.project_id {
+        filter.push_str(" AND a.id IN (SELECT asset_id FROM asset_projects WHERE project_id = ?)");
+        binds.push(project_id.to_string());
+    }
+
+    let count_sql = format!("SELECT COUNT(*) FROM assets a{filter}");
+    let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
+    for value in &binds {
+        count_query = count_query.bind(value);
+    }
+    let total = count_query.fetch_one(db.pool()).await?;
+
+    let items_sql = format!(
+        "SELECT {ASSET_COLUMNS} FROM assets a{filter} ORDER BY {} LIMIT ? OFFSET ?",
+        order_clause(params.sort, params.order)
+    );
+    let mut items_query = sqlx::query_as::<_, AssetRow>(&items_sql);
+    for value in &binds {
+        items_query = items_query.bind(value);
+    }
+    let items = items_query
+        .bind(params.page_size)
+        .bind(params.offset)
+        .fetch_all(db.pool())
+        .await?;
+
+    Ok((items, total))
+}
+
+pub async fn get_asset(db: &Db, id: &str) -> anyhow::Result<Option<AssetRow>> {
+    let sql =
+        format!("SELECT {ASSET_COLUMNS} FROM assets a WHERE a.id = ? AND a.deleted_at IS NULL");
+    Ok(sqlx::query_as::<_, AssetRow>(&sql)
+        .bind(id)
+        .fetch_optional(db.pool())
+        .await?)
+}
+
+/// 一次 `IN` 查询把多素材的标签取回来，禁止在循环里逐条查。
+pub async fn load_tags_for_assets(
+    db: &Db,
+    ids: &[String],
+) -> anyhow::Result<HashMap<String, Vec<TagDTO>>> {
+    let mut result: HashMap<String, Vec<TagDTO>> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(result);
+    }
+
+    let sql = format!(
+        "SELECT at.asset_id, t.id, t.name, t.color
+         FROM asset_tags at
+         JOIN tags t ON t.id = at.tag_id
+         WHERE at.asset_id IN ({})
+         ORDER BY t.name COLLATE NOCASE",
+        placeholders(ids.len())
+    );
+
+    let mut query = sqlx::query_as::<_, (String, String, String, String)>(&sql);
+    for id in ids {
+        query = query.bind(id);
+    }
+
+    for (asset_id, id, name, color) in query.fetch_all(db.pool()).await? {
+        result
+            .entry(asset_id)
+            .or_default()
+            .push(TagDTO { id, name, color });
+    }
+    Ok(result)
+}
+
+/// 素材 → 项目 ID 列表。
+pub async fn load_projects_for_assets(
+    db: &Db,
+    ids: &[String],
+) -> anyhow::Result<HashMap<String, Vec<String>>> {
+    let mut result: HashMap<String, Vec<String>> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(result);
+    }
+
+    let sql = format!(
+        "SELECT asset_id, project_id FROM asset_projects WHERE asset_id IN ({})",
+        placeholders(ids.len())
+    );
+    let mut query = sqlx::query_as::<_, (String, String)>(&sql);
+    for id in ids {
+        query = query.bind(id);
+    }
+
+    for (asset_id, project_id) in query.fetch_all(db.pool()).await? {
+        result.entry(asset_id).or_default().push(project_id);
+    }
+    Ok(result)
+}
+
+/// 哪些素材已经有缩略图行。
+///
+/// 判断依据是 `thumbnails` 表而不是磁盘：列表刷新后状态才和缩略图接口一致。
+pub async fn assets_with_thumbnail(db: &Db, ids: &[String]) -> anyhow::Result<HashSet<String>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let sql = format!(
+        "SELECT DISTINCT asset_id FROM thumbnails WHERE asset_id IN ({})",
+        placeholders(ids.len())
+    );
+    let mut query = sqlx::query_scalar::<_, String>(&sql);
+    for id in ids {
+        query = query.bind(id);
+    }
+
+    Ok(query.fetch_all(db.pool()).await?.into_iter().collect())
+}
+
+pub async fn thumbnail_row(
+    db: &Db,
+    asset_id: &str,
+    size_type: &str,
+) -> anyhow::Result<Option<ThumbnailRow>> {
+    Ok(sqlx::query_as::<_, ThumbnailRow>(
+        "SELECT id, asset_id, size_type, width, height, format, file_path, created_at
+         FROM thumbnails WHERE asset_id = ? AND size_type = ?",
+    )
+    .bind(asset_id)
+    .bind(size_type)
+    .fetch_optional(db.pool())
+    .await?)
+}
+
+/// `platform_source` 归一化：trim 后为空 = 清空（`Some(None)`），超长报 400。
+///
+/// 单条 PATCH 与批量 update 共用，避免两处规则走偏。
+pub(crate) fn normalize_platform_source(raw: &str) -> Result<Option<String>, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > MAX_PLATFORM_SOURCE_CHARS {
+        tracing::warn!(max = MAX_PLATFORM_SOURCE_CHARS, "platform_source 过长");
+        return Err(ApiError::InvalidFilter);
+    }
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+}
+
+/// 校验 `usage_status` 只能是 0/1/2。
+pub(crate) fn normalize_usage_status(status: i32) -> Result<i32, ApiError> {
+    if !(0..=2).contains(&status) {
+        tracing::warn!(status, "usage_status 只允许 0/1/2");
+        return Err(ApiError::InvalidFilter);
+    }
+    Ok(status)
+}
+
+/// `PATCH /api/assets/{id}`：只允许改 `usage_status` 与 `platform_source`。
+///
+/// 语义：字段没传 = 不改；`platform_source` 传空串 = 清空成 NULL。
+pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Result<(), ApiError> {
+    if request.usage_status.is_none() && request.platform_source.is_none() {
+        return Err(ApiError::InvalidFilter);
+    }
+
+    let usage_status = match request.usage_status {
+        Some(status) => Some(normalize_usage_status(status)?),
+        None => None,
+    };
+
+    // 外层 None = 不改；Some(None) = 清空；Some(Some(v)) = 写入。
+    let platform = match request.platform_source.as_deref() {
+        None => None,
+        Some(raw) => Some(normalize_platform_source(raw)?),
+    };
+
+    let asset_id = id.to_string();
+    let now = now_rfc3339();
+    let found = db
+        .write(move |pool| async move {
+            let exists: Option<(String,)> =
+                sqlx::query_as("SELECT id FROM assets WHERE id = ? AND deleted_at IS NULL")
+                    .bind(&asset_id)
+                    .fetch_optional(&pool)
+                    .await?;
+            if exists.is_none() {
+                return Ok(false);
+            }
+
+            if let Some(status) = usage_status {
+                sqlx::query("UPDATE assets SET usage_status = ?, updated_at = ? WHERE id = ?")
+                    .bind(status)
+                    .bind(&now)
+                    .bind(&asset_id)
+                    .execute(&pool)
+                    .await?;
+            }
+
+            match platform {
+                Some(Some(value)) => {
+                    sqlx::query(
+                        "UPDATE assets SET platform_source = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(value)
+                    .bind(&now)
+                    .bind(&asset_id)
+                    .execute(&pool)
+                    .await?;
+                }
+                Some(None) => {
+                    sqlx::query(
+                        "UPDATE assets SET platform_source = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&now)
+                    .bind(&asset_id)
+                    .execute(&pool)
+                    .await?;
+                }
+                None => {}
+            }
+
+            Ok(true)
+        })
+        .await?;
+
+    if !found {
+        return Err(ApiError::AssetNotFound);
+    }
+    Ok(())
+}
+
+/// 软删：`deleted_at` + 摘 FTS 行 + 删缩略图（行与文件）+ 撤回排队任务。
+///
+/// `delete_file = true` 时才删源文件；删除失败只记日志，接口仍按成功返回。
+pub async fn delete_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), ApiError> {
+    let existing: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT file_path, deleted_at FROM assets WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db.pool())
+            .await
+            .map_err(anyhow::Error::from)?;
+
+    let Some((file_path, deleted_at)) = existing else {
+        return Err(ApiError::AssetNotFound);
+    };
+    // 已软删的直接成功：幂等，且不重复删源文件。
+    if deleted_at.is_some() {
+        return Ok(());
+    }
+
+    let thumbnail_paths = soft_delete_row(db, id).await?;
+    remove_files(&thumbnail_paths).await;
+
+    if delete_file {
+        let source = std::path::PathBuf::from(&file_path);
+        // spawn_blocking：同步删文件可能卡在慢盘/网络盘上，不能占住 async worker。
+        if let Err(error) = tokio::task::spawn_blocking(move || delete_source_file(&source)).await {
+            tracing::warn!(%error, "删除源文件任务失败");
+        }
+    }
+
+    Ok(())
+}
+
+/// 按路径软删，供文件夹监控使用（磁盘上的文件已经没了，不删源文件）。
+///
+/// 返回被软删的 `asset_id`；路径没有对应记录（或已软删）时返回 `None`，不算错误。
+pub async fn soft_delete_by_path(db: &Db, file_path: &str) -> anyhow::Result<Option<String>> {
+    let existing: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM assets WHERE file_path = ? AND deleted_at IS NULL")
+            .bind(file_path)
+            .fetch_optional(db.pool())
+            .await?;
+
+    let Some((asset_id,)) = existing else {
+        return Ok(None);
+    };
+
+    let thumbnail_paths = soft_delete_row(db, &asset_id).await?;
+    remove_files(&thumbnail_paths).await;
+    Ok(Some(asset_id))
+}
+
+/// 软删的写事务部分，单条删除与监控删除共用。返回需要物理删除的缩略图文件。
+async fn soft_delete_row(db: &Db, asset_id: &str) -> anyhow::Result<Vec<String>> {
+    let asset_id = asset_id.to_string();
+    let now = now_rfc3339();
+    db.write(move |pool| async move {
+        sqlx::query(
+            "UPDATE assets SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(&now)
+        .bind(&now)
+        .bind(&asset_id)
+        .execute(&pool)
+        .await?;
+
+        // 软删必须摘掉 FTS 行，否则 MATCH 命中后 JOIN 落空。
+        search::remove_from_fts_in(&pool, &asset_id).await?;
+
+        // 排队中的任务已无意义，别让 worker 给已删素材生成缩略图。
+        sqlx::query(
+            "DELETE FROM analysis_jobs WHERE asset_id = ? AND state IN ('pending', 'running')",
+        )
+        .bind(&asset_id)
+        .execute(&pool)
+        .await?;
+
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT file_path FROM thumbnails WHERE asset_id = ?")
+                .bind(&asset_id)
+                .fetch_all(&pool)
+                .await?;
+        sqlx::query("DELETE FROM thumbnails WHERE asset_id = ?")
+            .bind(&asset_id)
+            .execute(&pool)
+            .await?;
+
+        Ok(rows.into_iter().map(|(path,)| path).collect::<Vec<_>>())
+    })
+    .await
+}
+
+/// 删源文件。只删通过 [`is_deletable_file`] 校验的普通文件，失败只记日志。
+///
+/// 单条删除与批量删除共用；批量删除里同一个函数会被放进一次 `spawn_blocking`。
+pub(crate) fn delete_source_file(path: &std::path::Path) {
+    if !crate::utils::path::is_deletable_file(path) {
+        tracing::warn!(path = %path.display(), "不是可删除的普通文件，跳过");
+        return;
+    }
+    if let Err(error) = std::fs::remove_file(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(path = %path.display(), %error, "删除源文件失败");
+        }
+    }
+}
+
+/// 删缩略图文件。文件已不存在不算错误（重扫时可能已被清掉）。
+pub(crate) async fn remove_files(paths: &[String]) {
+    for path in paths {
+        if let Err(error) = tokio::fs::remove_file(path).await {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(path, %error, "删除缩略图失败");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_clause_uses_whitelisted_columns() {
+        assert_eq!(
+            order_clause(SortField::CreatedAt, SortOrder::Desc),
+            "a.created_at DESC, a.id ASC"
+        );
+        assert_eq!(
+            order_clause(SortField::FileSize, SortOrder::Asc),
+            "a.file_size ASC, a.id ASC"
+        );
+    }
+
+    #[test]
+    fn placeholders_match_count() {
+        assert_eq!(placeholders(1), "?");
+        assert_eq!(placeholders(3), "?,?,?");
+    }
+}

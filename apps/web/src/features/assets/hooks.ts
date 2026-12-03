@@ -1,0 +1,70 @@
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { assetsApi, collectionsApi, searchApi, tagsApi } from "@/api/assets";
+import type { AssetListResponse, AssetDTO, CollectionDTO, SearchRequest, TagDTO } from "@/api/types";
+
+/** 一页 100 条：契合虚拟滚动，也让 `page_size` 远低于服务端上限 200。 */
+export const ASSETS_PAGE_SIZE = 100;
+
+/**
+ * 数据源：无筛选走 `GET /api/assets`（便宜、可分页），
+ * 有筛选/搜索/排序走 `POST /api/search`。两者返回同一个分页结构，上层不区分。
+ */
+export type LibrarySource = { kind: "all" } | { kind: "search"; request: SearchRequest };
+
+export const queryKeys = {
+  /**
+   * 统一挂在 `["assets"]` 下：`useScan` 里 `invalidateQueries({ queryKey: ["assets"] })`
+   * 靠前缀匹配就能同时命中列表与详情页。
+   */
+  library: (source: LibrarySource) => ["assets", "library", source] as const,
+  asset: (id: string) => ["assets", "detail", id] as const,
+  tags: () => ["tags"] as const,
+  collections: () => ["collections"] as const,
+};
+
+/** 无限列表：`getNextPageParam` 用服务端返回的 total 判断还有没有下一页。 */
+export function useLibraryAssets(source: LibrarySource) {
+  return useInfiniteQuery<AssetListResponse>({
+    queryKey: queryKeys.library(source),
+    queryFn: ({ pageParam, signal }) => {
+      const page = pageParam as number;
+      if (source.kind === "search") {
+        return searchApi.search({ ...source.request, page, page_size: ASSETS_PAGE_SIZE });
+      }
+      return assetsApi.list({ page, page_size: ASSETS_PAGE_SIZE }, signal);
+    },
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => {
+      const loaded = lastPage.page * lastPage.page_size;
+      return loaded < lastPage.total ? lastPage.page + 1 : undefined;
+    },
+    // 换筛选条件时保留上一屏，避免整页闪骨架。
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  });
+}
+
+export function useAsset(id: string | null) {
+  return useQuery<AssetDTO>({
+    queryKey: queryKeys.asset(id ?? ""),
+    queryFn: () => assetsApi.get(id as string),
+    enabled: Boolean(id),
+    staleTime: 30_000,
+  });
+}
+
+export function useTags() {
+  return useQuery<TagDTO[]>({
+    queryKey: queryKeys.tags(),
+    queryFn: tagsApi.list,
+    staleTime: 60_000,
+  });
+}
+
+export function useCollections() {
+  return useQuery<CollectionDTO[]>({
+    queryKey: queryKeys.collections(),
+    queryFn: collectionsApi.list,
+    staleTime: 30_000,
+  });
+}

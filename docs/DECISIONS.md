@@ -1,0 +1,396 @@
+# 决策记录（ADR）
+
+> 只记录“已经定下、后续不要再翻案”的技术决策，以及被否掉的方案。
+> 新决策追加在末尾，编号递增；不要改历史条目的结论（可补充“后续”）。
+
+---
+
+## D-001 契约唯一事实源是 `crates/api-contract`
+
+- **日期**：2026-12-03
+- **背景**：主文档曾写 `packages/shared/src/api.ts`，仓库实际以 Rust DTO 为准。
+- **决策**：所有跨端 DTO 与路径常量定义在 `crates/api-contract/src/lib.rs`；`apps/web/src/api/types.ts` 手写同名类型同步；`packages/shared` 只放通用工具。
+- **后果**：改接口必须同时改两处；换来的是不需要代码生成、不会出现双源漂移。
+- **被否**：把 DTO 放 `packages/shared` 再从 TS 生成 Rust（多一步构建，且 serde 细节难对齐）。
+
+## D-002 素材模块固定落在 `apps/server/src/assets/`
+
+- **日期**：2026-12-03
+- **背景**：模板手册写 `features/<name>.rs`，主文档写 `assets/`。
+- **决策**：素材域用 `assets/`（`scanner/hash/thumbnail/analysis/search/collection`）；`features/` 保留给其他业务域。
+- **后果**：与主文档目录图一致；手册中“业务变复杂抽到 features”不适用于素材。
+
+## D-003 FTS5 用普通虚表，不用 `content=''`
+
+- **日期**：2026-12-03
+- **背景**：contentless 表不支持 `DELETE`/`UPDATE`，`reindex_asset` 会直接报错。
+- **决策**：建普通 FTS5 表，`asset_id UNINDEXED`，按 `asset_id` 删除后重插。
+- **后果**：写入量略增；换来 reindex 逻辑简单可靠。
+- **后续**：素材量 > 10 万时考虑复用 `assets.rowid` 作为 FTS `rowid`，避免按 `asset_id` 全表扫。
+
+## D-004 只用运行时 `query` / `query_as`，不用 `query!` 宏
+
+- **日期**：2026-12-03
+- **决策**：禁止编译期检查宏，全部运行时绑定；排序字段走白名单。
+- **后果**：没有 `DATABASE_URL` 也能编译，CI 不需要 `sqlx prepare`；代价是 SQL 错误在运行时才暴露，靠集成测试兜底。
+
+## D-005 扫描去重：路径优先，再 `fast_hash`
+
+- **日期**：2026-12-03
+- **决策**：
+  1. 同路径且 hash 变化 → 更新原记录、清 `full_hash`、重建缩略图。
+  2. 新路径但 hash 命中 → 视为移动/重命名，更新 `file_path`，不新增。
+  3. 都未命中 → 插入。
+- **后果**：同内容多副本只保留一条；需要多副本时加 `asset_locations` 表。
+- **被否**：先按 hash 查再按路径更新（文件内容变化时会误判为移动，产生幽灵记录）。
+
+## D-006 SQLite 用 WAL + 单写入口
+
+- **日期**：2026-12-03
+- **决策**：`journal_mode=WAL`、`synchronous=NORMAL`、`busy_timeout=5s`、`foreign_keys=ON`；所有写操作经过 `Db::write()`（`Semaphore(1)`）。
+- **后果**：读并发不受影响，写串行；批量任务不会互相 `database is locked`。
+- **被否**：多连接直接写 + 重试（在扫描 + worker 并发时抖动明显）。
+
+## D-007 阶段验收以 API 为准，UI 集中在迭代 07
+
+- **日期**：2026-12-03
+- **背景**：主文档阶段 B 写“前端能看到缩略图列表”，但前端排在阶段 E，验收会卡住。
+- **决策**：B/C/D 的验收全部用 curl + 响应体；界面在 07 统一做。
+- **后果**：后端可以独立推进；UI 联调风险集中在一轮，需要预留时间。
+
+## D-008 音频波形在迭代 02 实现
+
+- **日期**：2026-12-03
+- **背景**：主文档阶段 D 列了“音频波形图生成”，但它属于缩略图矩阵。
+- **决策**：02 的 `thumbnail.rs` 一次做完图片/视频/音频；04 只做回归验证。
+- **后果**：02 工作量略增；避免缩略图模块分两次改。
+
+## D-009 迭代文档定义新增接口，主文档不回填
+
+- **日期**：2026-12-03
+- **背景**：批量操作、重复检测、监控目录在原第 4 节没有；如果两边都写会漂移。
+- **决策**：
+  - 契约以 `api-contract` 代码为准；
+  - 新接口在对应迭代文档第 3 节描述；
+  - 主文档第 4 节保持 v2.1 基线，不逐条追加。
+- **后果**：查接口先看代码与迭代文档，不要只看主文档。
+
+## D-010 D 阶段拆成 D1 / D2
+
+- **日期**：2026-12-03
+- **决策**：D1 = 颜色 + 批量 + 重复；D2 = 文件夹监控。
+- **理由**：监控涉及事件循环、去抖、生命周期，与批量/颜色无耦合，混在一轮会让验收面过大。
+- **后果**：05 可在 02 之后独立启动，不必等 04。
+
+## D-011 视频抽帧先出 PNG，再由 `image` 转 WebP
+
+- **日期**：2026-12-03
+- **背景**：ffmpeg 是否带 libwebp 取决于构建，直接输出 `.webp` 在部分环境失败。
+- **决策**：ffmpeg 只负责抽帧到临时 PNG，统一由 `image` crate 编码 WebP。
+- **后果**：多一次磁盘写；换来跨平台稳定。
+
+## D-012 扫描进度存内存，任务队列持久化
+
+- **日期**：2026-12-03
+- **决策**：`ScanRegistry` 放 `AppState`，进程重启后扫描状态丢失；`analysis_jobs` 落库并可续跑。
+- **后果**：重启后前端看到的扫描进度消失，需要重新发起；未完成的缩略图/哈希任务会自动继续。
+
+## D-013 前端虚拟滚动用 `@tanstack/react-virtual`
+
+- **日期**：2026-12-03
+- **决策**：只引这一个新依赖，配合 `useInfiniteQuery`；不引表格/虚拟列表组件库。
+- **后果**：网格列数需按容器宽度自算，行高固定；换来包体小、可控。
+
+---
+
+## D-014 本地优先阶段 CORS 保持 `*`
+
+- **日期**：2026-12-03
+- **背景**：迭代 01 文档原计划把默认来源收紧到 Tauri + 本地 Vite。
+- **决策**：暂不收紧，默认仍为 `["*"]`；`HDM_SERVER_CORS_ORIGIN` 可显式配置白名单。
+- **理由**：当前只监听 `127.0.0.1`，主要服务本机桌面壳与开发页面；过早收紧会增加联调成本。
+- **后果**：服务对任意网页来源开放。远程部署或监听非回环地址前必须改为白名单（记入待办）。
+
+## D-015 删除 `/api/echo`
+
+- **日期**：2026-12-03
+- **决策**：移除 `ECHO_PATH`、`EchoRequest/EchoResponse`、服务端路由、前端 `api.echo` 与首页演示。
+- **理由**：迭代 01 起有真实业务路由，echo 只用于模板冒烟；保留会与“只暴露业务接口”的目标冲突。
+- **后果**：冒烟改用 `/api/health`；如后续需要调试端点，另建明确的 dev-only 路由。
+
+## D-016 `Db::write` 使用 owned pool future
+
+- **日期**：2026-12-03
+- **背景**：`FnOnce(&SqlitePool) -> Fut` 无法表达“返回的 future 借用入参”，会触发 HRTB 限制；`Box::pin` 又会引入装箱与 `'static` 约束。
+- **决策**：闭包接收 `SqlitePool` 的克隆（`Arc` 包装，开销极小），返回拥有所有权的 future：
+
+```rust
+pub async fn write<F, Fut, T>(&self, f: F) -> anyhow::Result<T>
+where
+    F: FnOnce(SqlitePool) -> Fut,
+    Fut: Future<Output = anyhow::Result<T>> + Send,
+    T: Send;
+```
+
+- **后果**：调用方写 `db.write(|pool| async move { ... }).await`；**不可重入**，事务在同一闭包内 `pool.begin()`。
+
+## D-017 DTO 数值对齐 SQLite，可选字段省略 null
+
+- **日期**：2026-12-03
+- **决策**：
+  - 维度/状态用 `i32`，大小/时长/分页用 `i64`，与 SQLite INTEGER 一致，避免 `u64 as i64` 的反复转换；
+  - `Option` 字段 `skip_serializing_if = "Option::is_none"`，TS 用 `?:`，不输出 `null`。
+- **后果**：与主文档第 4 节的 `| null` 写法不同，以基线与 `api-contract` 代码为准。
+
+## D-018 同 hash 不同路径：原路径还在就是副本，原路径消失才算移动
+
+- **日期**：2026-12-03
+- **背景**：扫描去重若只按 `fast_hash` 判定，用户“复制一份”会把原记录的 `file_path` 改写成副本路径，原图从库里消失。
+- **决策**：进入 `move_file` 前先看已存在记录的 `file_path` 是否仍在磁盘上：
+  - 仍在 → `ProcessOutcome::Duplicate`，跳过当前文件，不改原记录；
+  - 已不在 → 更新 `file_path/file_name/extension`，视为移动/重命名。
+- **后果**：多副本只在库里保留**最先扫描到的那条路径**（目录遍历顺序），其余副本不入库；`skipped/duplicates` 分开计数便于前端提示。真正的多副本支持见 T-03。
+
+## D-019 缩略图落盘约定：`{data_dir}/thumbnails/{asset_id}_{size}.webp`
+
+- **日期**：2026-12-03
+- **决策**：三档固定文件名、全部 WebP；视频/音频先用 ffmpeg 出 PNG 再由 `image` 压 WebP，不依赖 ffmpeg 的 libwebp。
+- **理由**：文件名可推导 → 幂等判断只看「文件存在且非空」；避免 ffmpeg 编译时缺 `--enable-libwebp` 导致环境差异。
+- **后果**：`thumbnails` 表仍记 `file_path`，读接口只信表；内容更新时先删 DB 行与磁盘文件再重建（否则会复用旧图）。
+
+## D-020 可重试失败降优先级而非 sleep
+
+- **日期**：2026-12-03
+- **决策**：`handle_failure` 对可重试错误执行 `attempts+1`、`state=pending`、`priority-1`；达到 `max_attempts` 落 `failed`。不可恢复错误（ffmpeg 缺失、源文件不存在、格式不支持、未知 job 类型）直接终态。
+- **理由**：全局 sleep 会拖慢正常任务；降优先级让同素材其他任务先跑，队列空时自然重试。
+- **后果**：失败任务在 `analysis_jobs` 里可见且带 `error_message`，不会无限自旋。
+
+## D-021 进程重启把残留 `running` 计为一次尝试
+
+- **日期**：2026-12-03
+- **决策**：`recover_stale_jobs` 在 `start()` 里、worker 启动之前执行：`attempts+1`，未达上限回 `pending`，达到上限落 `failed`，并清 `started_at`。
+- **理由**：某任务每次执行都把进程带崩时，若不计数会无限重启；同时 `error_message` 用 `COALESCE` 保留首次失败原因。
+- **后果**：被杀那次算一次尝试，最坏情况下任务少一次重试机会。
+
+## D-022 查询参数解析失败也走统一错误体
+
+- **日期**：2026-12-03
+- **背景**：axum 的 `Query<T>` / `Json<T>` 拒绝默认返回纯文本 400/422，与前端统一解析 `ErrorResponse` 的约定不一致。
+- **决策**：handler 用 `Result<Query<T>, QueryRejection>` / `Result<Json<T>, JsonRejection>` 接收，映射为 `ApiError::InvalidFilter` / `ApiError::InvalidRequest(body_text)`。
+- **后果**：非法 `size`、非法 `sort`、坏 JSON 都返回 `{"error":{"code":...}}`；新增查询参数时不要直接用 `Query<T>`。
+
+## D-023 迭代 02 不填视频/音频的 `width/height/duration_ms`
+
+- **日期**：2026-12-03
+- **决策**：本轮只用 `assets.width/height` 记录图片尺寸；视频/音频留空，未接 ffprobe。
+- **后果**：按 `duration_ms` 排序时视频/音频排在空值一侧；需要时长展示或排序时，在迭代 04 接入 ffprobe 后回填。
+
+## D-024 标签接口约定：201 创建、整单 404、`INVALID_TAG_NAME`
+
+- **日期**：2026-12-03
+- **决策**：
+  - `POST /api/tags` 返回 **201** + `TagDTO`（其它写接口仍按 REST 语义：PATCH 200、DELETE 204、打标 204）；
+  - 标签名 `trim` 后判空、上限 64 字符；颜色只接受 `#rrggbb`（存小写），非法统一 400 `INVALID_TAG_NAME`；
+  - 打标请求里任一 `tag_id` 不存在 → **整单 404 `TAG_NOT_FOUND`**，不做部分成功；
+  - `PATCH` 两个字段都没传（或都是空串）→ 400 `INVALID_FILTER`，避免无意义的写。
+- **理由**：整单失败让前端只需处理一种结果，不会出现"部分标签打上了"的中间态；标签名与颜色的错误对用户是可修正输入，用独立错误码比 `INVALID_FILTER` 更利于提示。
+- **后果**：`INVALID_TAG_NAME` 已登记到基线错误码表与主文档附录 D；重名仍靠 `tags.name` 唯一索引兜底，大小写敏感（英文 `Food` 与 `food` 视为两个标签，见 T-06）。
+
+## D-025 FTS 查询净化：字符白名单 + 丢弃布尔运算符，不用 regex
+
+- **日期**：2026-12-03
+- **背景**：FTS5 的 `MATCH` 把 `"` `*` `(` `)` `:` `-` `^` 与 `AND`/`OR`/`NOT`/`NEAR` 都当语法，直接拼用户输入会 500 甚至 panic。
+- **决策**：`utils::sanitize::sanitize_fts_query` 逐字符白名单（`char::is_alphanumeric()` 保留字母/数字/汉字，其余变空格），按空白切词后每词包成 `"词"*`（前缀匹配），用 ` AND ` 连接；`AND/OR/NOT/NEAR` 作为独立词直接丢弃；输入截断 200 字符；**净化后为空串时调用方必须跳过 MATCH**（`MATCH ''` 是语法错误）。
+- **理由**：`\p{Alphanumeric}` 不是合法的 Rust regex 属性（写 `\p{L}\p{Nd}` 才行），而逐字符过滤本来就够用，还省掉 `regex` 依赖。
+- **后果**：搜纯运算符（如 `AND OR`）等价于“不带关键词”；搜 `and` 这类单词命中不到同名文件——已知且可接受。
+
+## D-026 FTS 维护集中在 `Db::write` 闭包内，`reindex` 不跨锁调用
+
+- **日期**：2026-12-03
+- **决策**：索引维护函数提供两种形态：`*_in(pool)` 供写闭包内调用，`reindex_asset(db)` / `reindex_all(db)` 供独立场景调用。触发点全部内联在原有写事务里：素材入库 / 同路径内容变化 / 移动重命名 / 合并软删（摘行）/ 打标 / 移除标签 / 标签改名（该标签下全部素材）/ 删标签（先取素材 id 再删）/ 软删素材（摘行）。
+- **理由**：`Db::write` 用 `Semaphore(1)` 串行化且**不可重入**，在写闭包里再调 `reindex_asset` 会永久阻塞；把索引与业务写在同一个闭包里还能保证“失败一起回滚”的直觉。
+- **后果**：新增写路径时必须自己补 `reindex_*_in`，否则会出现“库里有、搜不到”。启动时 `ensure_fts_backfill` 兜底：`assets_fts` 为空且 `assets` 非空就整库重建（迭代 02 的旧库靠它补齐）。
+- **待办**：按 `asset_id` 删 FTS 行是全表扫，量级上来后改用 `assets.rowid` 作 FTS `rowid`（见 T-07）。
+
+## D-027 `/api/search` 的校验边界：排序宽松、条件严格
+
+- **日期**：2026-12-03
+- **决策**：
+  - `sort` / `order` 用宽松反序列化（未知值 → `None` → 回落 `created_at desc`），**不报错**；前端切排序不该整页失败。
+  - 其余条件严格 400 `INVALID_FILTER`：`min_* > max_*`、`page <= 0`、`page_size <= 0`、`usage_status ∉ {0,1,2}`、`color_dominant` 非 `#hex` 前缀。
+  - `page_size` 上限 200（超出截断而非报错），默认 50。
+  - `POST /api/search` 手动读 `Bytes`：空 body 与 `{}` 都等价于“全部未删除素材”。
+- **理由**：排序是展示偏好，条件筛选是数据语义，二者对错误输入的容忍度不同。
+- **后果**：`SearchRequest` 的 `sort/order` 字段带 `deserialize_with`，序列化形状不变（前端 `types.ts` 无需改动）。
+
+## D-028 素材软删语义与删文件安全
+
+- **日期**：2026-12-03
+- **决策**：`DELETE /api/assets/{id}?delete_file=false` 默认只写 `deleted_at`，同时：摘掉 `assets_fts` 行、删 `thumbnails` 行与磁盘缩略图、删除该素材 `pending`/`running` 的分析任务。`delete_file=true` 才删源文件，且必须通过 `utils::path::is_deletable_file`（绝对路径 + 普通文件 + 非符号链接），失败只 `warn!`，接口仍 204。重复删除幂等 204；从来不存在 → 404。
+- **理由**：软删后 FTS 若还留着行，`MATCH` 会先命中再被 `deleted_at IS NULL` 过滤，纯属浪费；排队任务留着会给已删素材生成缩略图。删源文件是不可逆动作，把判断收在一个函数里便于审。
+- **后果**：因为路径唯一索引带 `WHERE deleted_at IS NULL`，同一文件重新扫描会以**新 id** 重新入库（缩略图重建、标签不继承）。
+
+## D-029 智能集合只存条件，不存结果
+
+- **日期**：2026-12-03
+- **决策**：`smart_collections.filter_json` 存 `FilterCondition` 的**规范化 JSON**（反序列化再序列化、省略 `None` 字段）；读取时走 `FilterCondition → SearchRequest → execute_search`，分页与排序由请求参数决定。创建/更新时就跑一次 `SearchFilter::from_request`，坏条件当场 400。
+- **理由**：存结果就要处理失效与重建；存条件则新素材、打标、软删自动生效，不需要任何“刷新集合”。
+- **后果**：集合求值的开销等于一次搜索（两次查询）；`color_dominant` 条件当前恒空，迭代 04 颜色提取后自动生效。
+
+## D-030 颜色提取：先采样再量化，主色必须是调色板首位
+
+- **日期**：2026-12-03
+- **决策**：`assets/color.rs` 把图缩到 64×64 再统计；每通道取高 4 bit 做桶 key，桶内累计 RGB 和与像素数，用**桶内均值**生成 `#rrggbb`；Top 5 桶去重后作为调色板，`color_palette[0]` 恒等于 `color_dominant`。全透明图忽略 alpha 再统计一次，绝不返回空。
+- **理由**：4K 图逐像素统计会让单任务从 50ms 变数秒；只取量化后的桶中心会把纯红算成 `#f00000`，用均值可还原真实颜色；调色板首位与主色一致，前端不用再判断两套数据谁更权威。
+- **后果**：`AssetDTO` 增加 `color_palette: Vec<String>`（空数组时不序列化）。调色板在库里仍是 JSON 字符串，读取时解析，脏数据只告警并退化成空数组。
+
+## D-031 颜色任务只对图片入队，内容替换时清空颜色
+
+- **日期**：2026-12-03
+- **决策**：`enqueue_default_jobs` 只在扩展名属于 `color::SUPPORTED_EXTENSIONS` 时入 `color` 任务；`JOB_COLOR` 的 handler 对非图片仍返回 `Ok({"skipped":"not_image"})`（双保险，避免历史队列里的脏任务被重试）。扫描器判断“同路径内容变化”时同时把 `color_dominant` / `color_palette` 置 NULL，让新任务重算。
+- **理由**：视频/音频进队列只会被 worker 立刻跳过，白占调度名额；内容变了颜色必然变，不清空就会出现“视频显示上一版主色”这种脏数据。
+- **后果**：`color` 任务优先级 3（低于 thumbnail 10 / hash_full 5），保证首屏缩略图先出。
+
+## D-032 颜色存量回填：启动最多 1000 条，且不重复失败
+
+- **日期**：2026-12-03
+- **决策**：启动时 `enqueue_color_backfill(db, 1000)` 给 `color_dominant IS NULL` 的图片补任务；筛选条件额外带 `NOT EXISTS (SELECT 1 FROM analysis_jobs WHERE asset_id = a.id AND job_type = 'color')`。
+- **理由**：老库可能有几万条素材，一次全塞进队列会把启动后的 worker 堵死；坏图失败后如果每次启动都重新入队，会变成永久噪声。
+- **后果**：超过 1000 条的存量需要多次重启才能补完（本地工具可接受）；坏图不会自动重试，需要手动清 `analysis_jobs` 里的失败行。
+
+## D-033 批量操作：单事务 + 上限 500 + 提交后统一 reindex
+
+- **日期**：2026-12-03
+- **决策**：`POST /api/assets/batch` 在**一个** `Db::write` 闭包里的单个事务内完成全部写入，事务提交后再调 `search::reindex_assets_in` 一次性重建受影响素材的 FTS 行。`asset_ids` 去重后为空或 > 500 → 400；`affected` 口径：打标/移标按 `asset_tags` 关系行数，改状态/软删按素材数；`skipped` 是请求里不存在或已软删的 id 数。删文件在事务外、`spawn_blocking` 里做，失败只 warn。
+- **理由**：批量操作要么全成要么全不动；逐条 reindex 会产生 N 次 FTS 写；把 FTS 写放进事务里会和写锁互相等。文件删除是不可逆动作，绝不能因为数据库回滚而被“撤回一半”。
+- **后果**：`add_tags` 幂等（第二次 `affected=0`）；标签存在性在事务外先查（写闭包只能返回 `anyhow::Error`，带不出 404），并发删标签的窗口在这个单用户工具里可忽略。
+
+## D-034 重复检测只看 `full_hash`，正常扫描下通常为空
+
+- **日期**：2026-12-03
+- **决策**：`GET /api/assets/duplicates` 以 `full_hash` 分组（`HAVING COUNT(*) > 1`），单组最多返回 10 条，`wasted_bytes = Σ (count-1) × 平均 file_size`；只读，不做自动合并。
+- **理由**：`fast_hash` 只读头尾，碰撞（头尾相同中间不同）会产生假重复，必须用 `full_hash` 定案；清理动作涉及删文件，必须由用户通过批量删除显式触发。
+- **后果**：由于扫描入库时已按 `fast_hash` 拦掉副本（D-018），**正常库的重复列表通常是空的**；它真正的作用是兜住历史数据、手工导入、以及唯一索引被绕过的场景。验收时用直接写库造的同 `full_hash` 记录证明分组逻辑。
+
+## D-035 监控去抖：2s 静默 + 5s 强制 flush，单 consumer 串行
+
+- **日期**：2026-12-03
+- **决策**：`assets/watcher.rs` 用 `HashMap<PathBuf, Pending>` 按路径聚合事件。最后一次事件后静默 2s 才处理；同一路径从首个事件起最多等 5s 强制处理；`take_due` 一次取走一批，处理串行，同一路径不会被并发入库。
+- **理由**：一次保存（尤其是编辑器/浏览器下载）会连发多个 Create/Modify；不聚合就会对同一文件反复算 `fast_hash`、反复入队。只做静默窗口不做上限，持续写入的文件（日志、正在录制的视频）会永远等不到 2s 静默、永远不入库。
+- **后果**：正常文件从落盘到可搜到约 2~3s（验收标准 5s）；持续变化的文件每 5s 尝试一次，稳定性检查不通过就放回队列，最多 60 轮后放弃并告警。
+
+## D-036 监控只支持本地盘，网络盘不承诺
+
+- **日期**：2026-12-03
+- **决策**：用 `notify::recommended_watcher` 的原生后端（Windows `ReadDirectoryChangesW`、macOS FSEvents、Linux inotify），**不**加 `notify-debouncer-full`，也不做轮询降级。文档明确网络盘/SMB/WebDAV 不在支持范围。
+- **理由**：网络盘的事件语义各平台不一致（丢事件、延迟数十秒、路径大小写不统一），要兜住只能开轮询，代价是全盘重扫；本地工具的用户主战场是本地磁盘，先不做。
+- **后果**：网络盘上的目录即使加进 `watch_roots` 也可能不触发；删事件丢失时需要手动重扫。对账（定时对比磁盘与库）记为待办 T-10。
+
+## D-037 增删判定看“处理时文件还在不在”，不看事件类型
+
+- **日期**：2026-12-03
+- **决策**：事件只用于唤醒；`handle_path` 里 `metadata` 成功就是新增/更新（交给 `scanner::process_file` 判 Inserted/Updated/Unchanged），`ErrorKind::NotFound` 才是删除。事件类型只过滤掉 `Access` 与 `Modify(Metadata)`。
+- **理由**：重命名的表示在不同平台/后端是 `Remove(old)+Create(new)`、`Modify(Name)`、甚至只有 `Create`；按事件类型分派要写一堆平台分支。以文件系统现状为准，任何顺序都能收敛到正确结果，`Remove+Create` 的快速覆盖也不会误会成“先删后加”。
+- **后果**：删除只在 `NotFound` 时发生，权限错误、瞬时 IO 错误不会误删记录；`Remove` 事件对应的路径如果又被创建，会被当作更新处理。
+
+## D-038 稳定性检查：500ms 两次快照，不稳定就回队列
+
+- **日期**：2026-12-03
+- **决策**：处理前比较间隔 500ms 的两次 `metadata`（`len` + `modified`），一致才入库。不一致就 `Debouncer::retry` 放回队列（重新计静默窗口），累计 60 次（约 2 分钟）放弃并 warn。
+- **理由**：复制 200MB 文件会先 Create 再持续 Modify，不检查就会把半截文件入库，`fast_hash` 错了之后也不会自愈（同一路径再触发时才重算）。用 `len + modified` 而不是只比 `len`，能挡住“大小碰巧相同但还在写”的情况。
+- **后果**：大文件入库会晚 2~3s（多一次 500ms 采样）；验收时 20MB 分块写入（每块 1MB、间隔 0.3s）全过程库中无记录，写完约 2s 后才出现。
+
+## D-039 监控删除复用软删，`delete_file` 语义不适用
+
+- **日期**：2026-12-03
+- **决策**：新增 `db::soft_delete_by_path(db, file_path) -> Option<asset_id>`，与单条 `DELETE /api/assets/{id}` 共用 `soft_delete_row`（`deleted_at` + 摘 FTS + 删缩略图行/文件 + 撤回 pending/running 任务）。监控路径只走这个函数，永远不删源文件。
+- **理由**：磁盘上的文件已经没了，“删源文件”无从谈起；但缩略图、FTS 行、队列任务必须一起清，否则会留下搜得到、点不开的僵尸记录。
+- **后果**：删除事件是幂等的（同一路径重复删除返回 `None`，不报错）；`assets` 行保留用于审计，重扫同一路径会以新 id 重新入库。
+
+## D-040 托盘“添加素材”只发事件，不直接弹对话框
+
+- **日期**：2026-12-03
+- **决策**：托盘菜单项 `添加素材` 只做两件事：`show + set_focus` 主窗口，然后 `emit("tray://add-assets")`；真正的 `pick_assets` 由前端收到事件后发起。事件名常量在 Rust `commands::TRAY_ADD_ASSETS_EVENT`，前端 `lib/desktop.ts` 保持同名镜像。
+- **理由**：对话框的调用方需要知道“选完之后干什么”（发扫描请求、刷新列表、提示进度），这些都是前端状态。如果托盘回调直接弹框，就得在 Rust 里再实现一遍扫描调用与结果展示，等于把业务搬进壳。发事件让两条入口（按钮 / 托盘）复用同一条前端流程。
+- **后果**：托盘点击到弹框之间多一次 IPC 往返（毫秒级）；事件必须在主窗口加载完成后才能被收到，应用刚启动的极短窗口期内点托盘不会响应。
+
+## D-041 扫描进度用 1s 轮询，不用 SSE
+
+- **日期**：2026-12-03
+- **决策**：`useScan` 每 1s 拉一次 `GET /api/assets/scan/{id}/status`，`done/failed/cancelled` 立即停止；完成时 `invalidateQueries(["assets"])` 并（桌面端）发系统通知。SSE 只承载 `asset://created|updated|deleted` 与 `watch://changed`。
+- **理由**：扫描进度是**单任务、会结束、频率高**的状态，走 SSE 要处理断线重连、事件乱序、最后一帧丢失；轮询实现 20 行、失败可自愈、终态判定简单。列表变化是**多源、长期**的，才值得用 SSE。
+- **后果**：进度最多滞后 1s；一次扫描多产生几十个 GET（本地服务，可忽略）。若将来支持并行多扫描，仍可复用同一轮询器。
+
+## D-042 删除 `fetch:everything` script，ffmpeg 分发回归 T-02
+
+- **日期**：2026-12-03
+- **决策**：删掉根 `package.json` 与 `apps/desktop/package.json` 里的 `fetch:everything`（目标脚本 `apps/desktop/scripts/fetch-everything.ps1` 从未存在）；`bundle.resources` 也不加 `sidecars/*`。
+- **理由**：留着一个必然失败的 npm script 比没有更糟——打包脚本调它会在最后一步炸掉，且报错指向“文件不存在”，容易误判成打包配置问题。加不存在的 `resources` 会让 `tauri build` 直接失败。
+- **后果**：ffmpeg 仍走 PATH（开发期可用）。发布前必须先按 T-02 定方案（内置 sidecar 或首启下载），再补脚本与 `resources`。
+
+## D-043 网格用原生 overflow + 固定行高虚拟化，不用 base-ui ScrollArea
+
+- **日期**：2026-12-03
+- **决策**：素材网格的滚动容器是普通 `div.overflow-y-auto`，用 `ResizeObserver` 监听宽度算列数（`MIN_CARD_WIDTH=180`），`@tanstack/react-virtual` 按**行**虚拟化，`estimateSize` 固定为 `CARD_HEIGHT(190) + CARD_GAP(12)`；卡片内部图片区固定 132px、文件名固定 2 行。侧栏也没有用 `@hdm/ui/sidebar`，直接写 `aside` + `button` 列表。
+- **理由**：`useVirtualizer` 需要拿**真实滚动元素**做 `getScrollElement`；base-ui 的 `ScrollArea` 把滚动放在内部 Viewport 上，拿引用要穿透组件实现，升级组件就会坏。`sidebar` 那套是为可折叠 + 移动端抽屉设计的，本项目固定两栏、不需要折叠，引入反而多一层状态。固定行高是虚拟化的前提：高度随内容变会抖动。
+- **后果**：列数由容器宽度算，`p-4` 的内边距要从宽度里减掉（否则最后一列被挤出去）；卡片高度写死 190，改版式要同步改 `CARD_HEIGHT`。滚动容器必须**始终挂载**——早期写成加载态提前 `return`，`ResizeObserver` 只在挂载时绑一次，结果宽度永远是 0、退化成单列。
+
+## D-044 筛选状态以 URL 为唯一事实源，写入用 replaceState
+
+- **日期**：2026-12-03
+- **决策**：搜索词、类型、区间、状态、来源、标签、颜色、排序、当前视图全部编码进 URL query（`q` / `type` / `minw` / `mind` / `mins` / `status` / `src` / `tag` / `color` / `sort` / `order` / `view`），由 `features/search/filters.ts` 的 `readUrlState` / `writeUrlState` 双向转换。写回用 `history.replaceState`，只在进入页面时读一次，并监听 `popstate`。同时修掉 `appRouter` 的默认页重定向：`<Navigate to="/index">` 会丢掉 query，改成保留 `search`/`hash` 的 `RedirectKeepingSearch`。
+- **理由**：刷新不丢筛选是硬需求，而“把状态存进 URL”顺带解决了分享链接、前进后退、调试复现三个问题，比引入状态库或 context 便宜。用 `pushState` 会把每一次按键都变成一条历史，后退键行为会变得莫名其妙。
+- **后果**：筛选条件只用字符串存（数字字段不转 number），避免输入中途出现 `NaN`；“清空全部”与“重置”是两件事——前者连搜索词一起清，后者只清面板字段。带上 query 的深链接要求静态托管支持 SPA 回落（`/index?x=1` 必须回 `/index.html`），验收脚本因此换成了带 fallback 的静态服务器。
+
+## D-045 智能集合复用搜索接口，不调集合素材接口
+
+- **日期**：2026-12-03
+- **决策**：点侧栏集合时，把 `collection.filter` 回填进筛选面板，数据仍走 `POST /api/search`；`/api/collections/{id}/assets` 前端不再调用。集合的“保存当前筛选”、重命名、删除走 `/api/collections` CRUD。
+- **理由**：集合本质就是“存下来的条件”，回填后用户能在集合里继续加条件（“宽图里再筛标签”），这是最自然的预期；走集合接口则无法二次筛选。另外回填让 URL 自带全部条件，刷新与分享都能还原同一屏。
+- **后果**：集合接口的 `total` 用不上了，集合项因此不显示计数（要做就得额外请求，或等服务端支持“条件 + 分页”合并）。改动任何筛选条件都会退出集合视图回到“全部素材”——条件已不是那个集合，保留高亮会误导。
+
+## D-046 素材库改为 `_layout.tsx` + 每个菜单一个独立路由
+
+- **日期**：2026-12-03
+- **决策**：素材库不再是一个 `/index` 页面内切换 view，而是 `pages/library/_layout.tsx`（两栏壳）+ 四个页面：`/library/index`（全部素材）、`/library/unused`、`/library/used`、`/library/collections/:id`。侧栏用 `NavLink`，视图状态就是路由路径；`/index` 保留为兼容跳转（带 query），`defaultPage.index` 指向 `/library/index`。
+- **理由**：视图一旦进了 URL 的 query（`?view=unused`），它就同时承担“筛选条件”和“导航位置”两个职责，改条件要不要清 view、切视图要不要清条件，两边互相打补丁（D-045 就是补丁）。拆成路由之后，“在哪”由 pathname 决定，“筛什么”由 search 决定，互不干扰，也顺带拿到前进后退、深链分享、侧栏高亮三件事。
+- **后果**：布局由路由生成器负责挂载，多了一层“找祖先布局”的规则（D-049）；`/index` 和 `/` 变成重定向入口，会多一跳（query 保留）。切换视图会重置筛选条件（`NavLink` 的 `to` 不带 search）——这是刻意的：切到“未使用”还带着上次的搜索词更容易让人困惑。
+
+## D-047 集合条件与附加条件叠加，取代 D-045 的“退出集合”
+
+- **日期**：2026-12-03
+- **决策**：进集合页时，面板里编辑的是 **URL 附加条件**，最终查询条件是 `mergeFilter(集合条件, 附加条件)`——附加条件里非空的字段覆盖集合定义。页面顶部固定一行“集合条件：<集合名>”，说明下方条件只在本集合内生效、不会改集合本身。
+- **理由**：D-045 的做法是“点集合 = 把条件回填进面板，改了条件就退出集合”。回填之后用户分不清哪个条件是集合自带的、哪个是自己加的，而且一改搜索词就跳回全部素材，很跳。叠加模型的边界清楚：集合给的是下限，附加条件做二次筛选，清空输入框就退回集合定义，不会出现“清不掉集合条件”的状态。
+- **后果**：`mergeFilter` 只认非空值，所以“把某字段显式清空”等于“不叠加”，语义上无法表达“把集合的宽≥200 改成不限制”（要做只能在侧栏改集合，本轮没做）。`/api/collections/{id}/assets` 仍然不使用，集合计数继续空缺。
+
+## D-048 详情抽屉的状态放组件，不放 URL
+
+- **日期**：2026-12-03
+- **决策**：`AssetDetailDrawer` 的开关与当前素材由 `LibraryView` 的 `useState` 持有，不写进 URL；←/→ 直接改这个 state。
+- **理由**：翻看素材是高频、短时的浏览行为，每点一张就往 URL 里写一次会把“筛选条件”这个事实源搅浑，也会让后退键变成“上一张”。筛选状态必须可分享，单张详情不是。
+- **后果**：刷新页面会关掉抽屉；想分享某一张只能复制文件路径。真需要深链时再加 `?a=<id>`，与筛选参数并行即可。
+
+## D-049 路由生成器挂“最近祖先布局”，并跳过动态默认页
+
+- **日期**：2026-12-03
+- **决策**：`routeGenerator` 不再只认直接父目录的 `_layout.tsx`：页面向下找最近的祖先布局，子路径相对化（`/library/collections/:id` → `collections/:id`）；布局之间按同样规则嵌套。生成 layout 的默认页重定向时，跳过含 `:` 或 `*` 的子路由。
+- **理由**：按目录一对一挂载时，`library/collections/[id].tsx` 要么挂不上（中间没有 `collections/_layout.tsx`），要么得复制一份两栏壳，切换页面时整块重挂。最近祖先规则让“一层壳覆盖整棵子树”，页面目录也不用为了布局而加空壳文件。跳过动态默认页是必须的：否则访问 `/library/collections` 会被重定向到字面量 `/library/collections/:id`。
+- **后果**：嵌套路由的子 path 必须不带前导 `/`，`toChildPath` 负责剥掉；`index` 重定向目标要拼回绝对路径。没有布局的页面（403/404/login）行为完全不变。
+
+---
+
+## 待办决策（尚未定）
+
+| 编号 | 问题 | 触发条件 |
+|---|---|---|
+| T-01 | 中文搜索升级 trigram 还是短词 LIKE 兜底 | 用户反馈搜不到中间词 |
+| T-02 | ffmpeg 分发方式（内置 sidecar / 首次启动下载） | 准备发安装包前 |
+| T-03 | 多副本支持（`asset_locations` 表） | 出现“同一素材要保留多份”的需求 |
+| T-04 | 远程部署鉴权方案 | 从本地工具转向多人/远程时 |
+| T-05 | 缩略图 LRU 清理策略落地 | 缩略图目录超过 5GB |
+| T-06 | 标签名是否需要大小写不敏感唯一（`COLLATE NOCASE`） | 用户反馈 `Food` / `food` 重复 |
+| T-07 | FTS 改用 `assets.rowid` 作 `rowid`（现在按 `asset_id` 删要全表扫） | 素材量 > 10 万或删除明显变慢 |
+| T-08 | 颜色筛选是否升级为“相近色”（ΔE / 色相区间） | 用户反馈按前缀找不到想找的图 |
+| T-09 | 批量操作是否支持“按筛选条件全选”（现在只接受显式 id，前端需分批） | 前端做“全选搜索结果”时 |
+| T-10 | 监控目录定时对账（每 10 分钟轻量比对磁盘与库），兜住丢事件 | 用户反馈“删了文件库里还在” |
+| T-11 | 监控是否支持网络盘（轮询降级或平台专用 API） | 用户明确要在 NAS/SMB 上用 |

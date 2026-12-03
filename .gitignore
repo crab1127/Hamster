@@ -41,3 +41,7 @@ dist-ssr
 
 apps/server/data
 
+# local dev data
+/.data/
+*.db-wal
+*.db-shm

@@ -34,7 +34,7 @@ async fn list_assets() -> Json<Vec<AssetSummary>> {
 
 - 路由必须在 `.layer(cors)` 之前注册。
 - `build_router` 返回 `Result<Router, ConfigError>`，启动前会先校验配置。
-- handler 保持薄；业务变复杂后抽到 `apps/server/src/features/<name>.rs`（不存在则新建），不要把所有逻辑堆进 `router.rs`。参数多时用结构体承载，别堆一串 `bool`。
+- handler 保持薄；业务变复杂后按业务域抽到 `apps/server/src/<domain>/`（如素材域固定用 `assets/`），不要把所有逻辑堆进 `router.rs`。参数多时用结构体承载，别堆一串 `bool`。
 - 需要共享状态时用 `axum::extract::State` 注入，不要在 handler 里读全局静态变量。
 - 新增依赖优先复用已有 crate；引入 `sqlx` / `reqwest` 等要评估是否影响独立部署。
 - 服务端不允许依赖 `tauri`。

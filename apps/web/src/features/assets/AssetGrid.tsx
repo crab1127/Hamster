@@ -1,0 +1,203 @@
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@hdm/ui/components/empty";
+import { Skeleton } from "@hdm/ui/components/skeleton";
+import type { AssetDTO } from "@/api/types";
+import { AssetCard, CARD_GAP, CARD_HEIGHT } from "./AssetCard";
+
+/** 卡片最小宽度：决定一行放几列（1200 宽窗口约 5 列）。 */
+const MIN_CARD_WIDTH = 180;
+/** 行高 = 卡片高 + 行间距，虚拟滚动按这个固定值估算。 */
+const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
+const SKELETON_COUNT = 12;
+
+interface AssetGridProps {
+  assets: AssetDTO[];
+  total: number;
+  /** 首屏加载中（还没有任何数据）。 */
+  isLoading: boolean;
+  isFetchingNextPage: boolean;
+  hasNextPage: boolean;
+  onLoadMore: () => void;
+  onRetry?: () => void;
+  error?: string | null;
+  baseUrl?: string;
+  selectedIds: ReadonlySet<string>;
+  onSelect: (id: string, event: MouseEvent) => void;
+  /** 空库时展示的操作（通常是“添加素材”）。 */
+  emptyAction?: ReactNode;
+  /** 是否处于“筛选中”：决定空态是“没有素材”还是“筛不出来”。 */
+  filtered?: boolean;
+  onClearFilter?: () => void;
+}
+
+export function AssetGrid({
+  assets,
+  total,
+  isLoading,
+  isFetchingNextPage,
+  hasNextPage,
+  onLoadMore,
+  onRetry,
+  error,
+  baseUrl,
+  selectedIds,
+  onSelect,
+  emptyAction,
+  filtered = false,
+  onClearFilter,
+}: AssetGridProps) {
+  // 滚动容器必须始终挂载：ResizeObserver 只在挂载时绑一次，提前 return 会让宽度永远为 0。
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [contentWidth, setContentWidth] = useState(0);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        setContentWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(element);
+    setContentWidth(element.clientWidth);
+    return () => observer.disconnect();
+  }, []);
+
+  // p-4 的内边距要减掉，否则最后一个卡片会被挤出可视区。
+  const usableWidth = Math.max(0, contentWidth - 32);
+  const columns = Math.max(1, Math.floor((usableWidth + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP)));
+  const rowCount = Math.ceil(assets.length / columns);
+
+  // oxlint-disable-next-line react/incompatible-library -- useVirtualizer 内部可变，属已知误报
+  const rowVirtualizer = useVirtualizer({
+    count: rowCount,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 3,
+  });
+
+  const virtualRows = rowVirtualizer.getVirtualItems();
+
+  // 滚到倒数第二行就开始拉下一页，避免用户看到底部空白。
+  useEffect(() => {
+    const last = virtualRows[virtualRows.length - 1];
+    if (!last) {
+      return;
+    }
+    if (last.index >= rowCount - 2 && hasNextPage && !isFetchingNextPage) {
+      onLoadMore();
+    }
+  }, [virtualRows, rowCount, hasNextPage, isFetchingNextPage, onLoadMore]);
+
+  return (
+    <div ref={scrollRef} className="h-full overflow-y-auto p-4">
+      {isLoading && (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+          {Array.from({ length: SKELETON_COUNT }, (_, index) => (
+            <Skeleton key={index} className="h-[190px] w-full" />
+          ))}
+        </div>
+      )}
+
+      {!isLoading && error && assets.length === 0 && (
+        <div className="flex h-full items-center justify-center">
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>素材加载失败</EmptyTitle>
+              <EmptyDescription>{error}</EmptyDescription>
+            </EmptyHeader>
+            {onRetry && (
+              <EmptyContent>
+                <button
+                  type="button"
+                  className="border border-border px-3 py-1 text-xs hover:bg-muted"
+                  onClick={onRetry}
+                >
+                  重试
+                </button>
+              </EmptyContent>
+            )}
+          </Empty>
+        </div>
+      )}
+
+      {!isLoading && !error && assets.length === 0 && (
+        <div className="flex h-full items-center justify-center">
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{filtered ? "没有符合条件的素材" : "还没有素材"}</EmptyTitle>
+              <EmptyDescription>
+                {filtered
+                  ? "换个关键词，或放宽筛选条件试试。"
+                  : "添加文件或文件夹，扫描完成后会自动出现在这里。"}
+              </EmptyDescription>
+            </EmptyHeader>
+            {(filtered ? onClearFilter : undefined) && (
+              <EmptyContent>
+                <button
+                  type="button"
+                  className="border border-border px-3 py-1 text-xs hover:bg-muted"
+                  onClick={onClearFilter}
+                >
+                  清空筛选
+                </button>
+              </EmptyContent>
+            )}
+            {!filtered && emptyAction && <EmptyContent>{emptyAction}</EmptyContent>}
+          </Empty>
+        </div>
+      )}
+
+      {assets.length > 0 && (
+        <>
+          <div className="relative w-full" style={{ height: rowVirtualizer.getTotalSize() }}>
+            {virtualRows.map((row) => {
+              const start = row.index * columns;
+              const rowAssets = assets.slice(start, start + columns);
+              return (
+                <div
+                  key={row.key}
+                  className="absolute left-0 top-0 grid w-full"
+                  style={{
+                    height: CARD_HEIGHT,
+                    transform: `translateY(${row.start}px)`,
+                    gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                    gap: CARD_GAP,
+                  }}
+                >
+                  {rowAssets.map((asset) => (
+                    <AssetCard
+                      key={asset.id}
+                      asset={asset}
+                      baseUrl={baseUrl}
+                      selected={selectedIds.has(asset.id)}
+                      onSelect={onSelect}
+                    />
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex h-8 items-center justify-center text-xs text-muted-foreground">
+            {isFetchingNextPage
+              ? "加载中…"
+              : hasNextPage
+                ? `已加载 ${assets.length} / ${total}`
+                : `已全部加载（${total}）`}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

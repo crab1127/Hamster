@@ -1,0 +1,402 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  FolderOpen,
+  ImageOff,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@hdm/ui/components/alert-dialog";
+import { Button } from "@hdm/ui/components/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@hdm/ui/components/sheet";
+import { assetsApi, tagsApi } from "@/api/assets";
+import type { AssetDTO, TagDTO } from "@/api/types";
+import { useAsset } from "@/features/assets/hooks";
+import { TagPicker } from "@/features/tags/TagPicker";
+import { isDesktop, revealPath } from "@/lib/desktop";
+import { describeError } from "@/lib/errors";
+import { formatBytes, formatDate, formatDuration } from "@/lib/format";
+
+const STATUS_OPTIONS = [
+  { value: 0, label: "未使用" },
+  { value: 1, label: "已使用" },
+  { value: 2, label: "已导出" },
+];
+
+interface AssetDetailDrawerProps {
+  /** null 表示关闭。 */
+  assetId: string | null;
+  /** 当前列表顺序，用来做 ←/→ 切换。 */
+  orderedIds: string[];
+  onNavigate: (id: string) => void;
+  onClose: () => void;
+  baseUrl?: string;
+  tags: TagDTO[];
+}
+
+function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex gap-3 py-1 text-xs">
+      <span className="w-16 shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 flex-1 break-all">{children}</span>
+    </div>
+  );
+}
+
+/** 详情抽屉：大图 + 元数据 + 标签 + 状态/来源 + 定位文件。 */
+export function AssetDetailDrawer({
+  assetId,
+  orderedIds,
+  onNavigate,
+  onClose,
+  baseUrl,
+  tags,
+}: AssetDetailDrawerProps) {
+  const queryClient = useQueryClient();
+  const asset = useAsset(assetId);
+  const [broken, setBroken] = useState(false);
+  const [sourceDraft, setSourceDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const current: AssetDTO | undefined = asset.data;
+  const availableTags = tags.filter(
+    (tag) => !(current?.tags ?? []).some((owned) => owned.id === tag.id),
+  );
+
+  // 换素材时重置派生状态：渲染期同步比 effect 少一轮渲染，也不会闪旧图。
+  const [loadedId, setLoadedId] = useState(assetId);
+  if (loadedId !== assetId) {
+    setLoadedId(assetId);
+    setBroken(false);
+    setError(null);
+    setConfirmDelete(false);
+    setSourceDraft(current?.platform_source ?? "");
+  }
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["assets"] });
+  };
+
+  const attachMutation = useMutation({
+    mutationFn: (tagIds: string[]) => tagsApi.attach(assetId as string, tagIds),
+    onSuccess: refresh,
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const detachMutation = useMutation({
+    mutationFn: (tagId: string) => tagsApi.detach(assetId as string, tagId),
+    onSuccess: refresh,
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: (patch: { usage_status?: number; platform_source?: string }) =>
+      assetsApi.update(assetId as string, patch),
+    onSuccess: refresh,
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => assetsApi.remove(assetId as string),
+    onSuccess: () => {
+      setConfirmDelete(false);
+      refresh();
+      onClose();
+    },
+    onError: (cause) => {
+      setConfirmDelete(false);
+      setError(describeError(cause));
+    },
+  });
+
+  const index = assetId ? orderedIds.indexOf(assetId) : -1;
+  const hasPrev = index > 0;
+  const hasNext = index >= 0 && index < orderedIds.length - 1;
+
+  // ←/→ 切换上一张/下一张；焦点在输入框里时不抢方向键。
+  useEffect(() => {
+    if (!assetId) {
+      return;
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+        return;
+      }
+      if (event.key === "ArrowLeft" && hasPrev) {
+        onNavigate(orderedIds[index - 1]);
+      }
+      if (event.key === "ArrowRight" && hasNext) {
+        onNavigate(orderedIds[index + 1]);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [assetId, hasNext, hasPrev, index, onNavigate, orderedIds]);
+
+  const isImage = current?.mime_type?.startsWith("image/") ?? false;
+
+  return (
+    <>
+      <Sheet open={Boolean(assetId)} onOpenChange={(open) => !open && onClose()}>
+        <SheetContent side="right" className="flex w-[440px] max-w-[92vw] flex-col gap-0 p-0 sm:max-w-[480px]">
+          <SheetHeader className="shrink-0 border-b border-border px-4 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <SheetTitle className="min-w-0 flex-1 truncate text-sm">
+                {current?.file_name ?? "加载中…"}
+              </SheetTitle>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="上一张"
+                  disabled={!hasPrev}
+                  onClick={() => hasPrev && onNavigate(orderedIds[index - 1])}
+                >
+                  <ChevronLeft className="size-4" aria-hidden />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="下一张"
+                  disabled={!hasNext}
+                  onClick={() => hasNext && onNavigate(orderedIds[index + 1])}
+                >
+                  <ChevronRight className="size-4" aria-hidden />
+                </Button>
+                <Button variant="ghost" size="icon-sm" aria-label="关闭详情" onClick={onClose}>
+                  <X className="size-4" aria-hidden />
+                </Button>
+              </div>
+            </div>
+            <SheetDescription className="text-[11px]">
+              {index >= 0 ? `第 ${index + 1} / ${orderedIds.length} 张` : "素材详情"}
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="flex h-56 items-center justify-center border-b border-border bg-muted">
+              {current && baseUrl && current.has_thumbnail && !broken ? (
+                <img
+                  src={assetsApi.thumbnailUrl(baseUrl, current.id, "large")}
+                  alt={current.file_name}
+                  className="h-full w-full object-contain"
+                  onError={() => setBroken(true)}
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-1 text-muted-foreground">
+                  <ImageOff className="size-6" aria-hidden />
+                  <span className="text-[11px]">
+                    {current?.has_thumbnail ? "预览加载失败" : isImage ? "暂无预览" : "没有可预览的画面"}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-4 p-4">
+              {error && <p className="text-[11px] text-destructive">{error}</p>}
+
+              <section>
+                <h3 className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+                  元数据
+                </h3>
+                <MetaRow label="路径">{current?.file_path ?? "—"}</MetaRow>
+                <MetaRow label="格式">
+                  {(current?.extension ?? "未知").toUpperCase()}
+                  {current?.mime_type ? ` · ${current.mime_type}` : ""}
+                </MetaRow>
+                <MetaRow label="大小">{formatBytes(current?.file_size)}</MetaRow>
+                <MetaRow label="尺寸">
+                  {current?.width && current?.height ? `${current.width} × ${current.height}` : "—"}
+                </MetaRow>
+                <MetaRow label="时长">
+                  {current?.duration_ms ? formatDuration(current.duration_ms) : "—"}
+                </MetaRow>
+                <MetaRow label="帧率">{current?.fps ? `${current.fps.toFixed(2)} fps` : "—"}</MetaRow>
+                <MetaRow label="导入">{formatDate(current?.created_at)}</MetaRow>
+                {current?.color_palette && current.color_palette.length > 0 && (
+                  <MetaRow label="主色">
+                    <span className="flex flex-wrap items-center gap-1">
+                      {current.color_palette.map((color) => (
+                        <span
+                          key={color}
+                          title={color}
+                          className="size-4 border border-border"
+                          style={{ backgroundColor: color }}
+                        />
+                      ))}
+                      <span className="text-[11px] text-muted-foreground">
+                        {current.color_dominant ?? current.color_palette[0]}
+                      </span>
+                    </span>
+                  </MetaRow>
+                )}
+              </section>
+
+              <section>
+                <div className="mb-1 flex items-center justify-between">
+                  <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground">标签</h3>
+                  <TagPicker
+                    tags={availableTags}
+                    value={[]}
+                    label="添加"
+                    hint="点标签立即打上；要移除点下面的 ×。"
+                    onChange={(ids) => {
+                      if (ids.length > 0) {
+                        attachMutation.mutate(ids);
+                      }
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {(current?.tags ?? []).length === 0 && (
+                    <span className="text-[11px] text-muted-foreground">还没有标签</span>
+                  )}
+                  {(current?.tags ?? []).map((tag) => (
+                    <span
+                      key={tag.id}
+                      className="inline-flex items-center gap-1 border border-border px-1.5 py-0.5 text-[11px]"
+                    >
+                      <span
+                        className="size-2 rounded-full"
+                        style={{ backgroundColor: tag.color }}
+                        aria-hidden
+                      />
+                      {tag.name}
+                      <button
+                        type="button"
+                        aria-label={`移除标签 ${tag.name}`}
+                        disabled={detachMutation.isPending}
+                        onClick={() => detachMutation.mutate(tag.id)}
+                        className="text-muted-foreground hover:text-destructive disabled:opacity-40"
+                      >
+                        <X className="size-2.5" aria-hidden />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </section>
+
+              <section className="space-y-2">
+                <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                  状态与来源
+                </h3>
+                <label className="flex items-center gap-2 text-xs">
+                  <span className="w-16 shrink-0 text-muted-foreground">使用状态</span>
+                  <select
+                    aria-label="使用状态"
+                    value={current?.usage_status ?? 0}
+                    disabled={!current || updateMutation.isPending}
+                    onChange={(event) => updateMutation.mutate({ usage_status: Number(event.target.value) })}
+                    className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+                  >
+                    {STATUS_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="w-16 shrink-0 text-muted-foreground">平台来源</span>
+                  <input
+                    value={sourceDraft}
+                    aria-label="平台来源"
+                    placeholder="例如 小红书 / 抖音"
+                    onChange={(event) => setSourceDraft(event.target.value)}
+                    onBlur={() => {
+                      const next = sourceDraft.trim();
+                      if (next !== (current?.platform_source ?? "")) {
+                        updateMutation.mutate({ platform_source: next });
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                      }
+                    }}
+                    className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+                  />
+                </div>
+              </section>
+
+              <section className="flex flex-wrap gap-2 border-t border-border pt-3">
+                {isDesktop() && current && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void revealPath(current.file_path)}
+                  >
+                    <FolderOpen className="size-3.5" aria-hidden />
+                    定位文件
+                  </Button>
+                )}
+                {current && (
+                  <a
+                    href={assetsApi.thumbnailUrl(baseUrl ?? "", current.id, "large")}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-8 items-center gap-1 border border-input px-2 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    <ExternalLink className="size-3.5" aria-hidden />
+                    新窗口打开
+                  </a>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="ml-auto text-destructive hover:text-destructive"
+                  disabled={!current}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 className="size-3.5" aria-hidden />
+                  从库中移除
+                </Button>
+              </section>
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>从库中移除「{current?.file_name}」？</AlertDialogTitle>
+            <AlertDialogDescription>
+              只移除索引，磁盘上的文件不会被删除；下次扫描会重新入库。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleteMutation.isPending}
+              onClick={() => deleteMutation.mutate()}
+            >
+              移除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}

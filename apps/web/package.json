@@ -13,6 +13,7 @@
     "@hdm/shared": "workspace:*",
     "@hdm/ui": "workspace:*",
     "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-virtual": "^3.14.31",
     "@tauri-apps/api": "^2.13.0",
     "i18next": "^27.2.10",
     "lucide-react": "^1.86.0",

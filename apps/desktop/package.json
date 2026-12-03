@@ -9,8 +9,7 @@
     "pack": "cargo tauri build",
     "pack:win": "cargo tauri build --bundles nsis",
     "pack:msi": "cargo tauri build --bundles msi",
-    "pack:debug": "cargo tauri build --debug",
-    "fetch:everything": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/fetch-everything.ps1"
+    "pack:debug": "cargo tauri build --debug"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

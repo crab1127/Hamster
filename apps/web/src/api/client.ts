@@ -1,10 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/lib/env";
-import type { EchoRequest, EchoResponse, HealthResponse } from "./types";
-
-const API_PREFIX = "/api";
+import type { ErrorResponse } from "./types";
 
 let baseUrlPromise: Promise<string> | undefined;
+
+/** 服务端返回的统一错误体。`code` 用于分支，`message` 可直接展示。 */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: string;
+
+  constructor(status: number, code: string, message: string, details?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
 
 /**
  * Tauri 里地址由壳进程分配（随机端口），浏览器里走 Vite proxy 或 VITE_API_BASE_URL。
@@ -21,26 +34,72 @@ export function getApiBaseUrl(): Promise<string> {
   return baseUrlPromise;
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export type QueryValue = string | number | boolean | null | undefined;
+
+export interface ApiRequestOptions {
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  /** 对象会被 JSON.stringify；DELETE 一般不传。 */
+  body?: unknown;
+  /** undefined / null / 空串会被跳过，数字与布尔照原样转字符串。 */
+  query?: Record<string, QueryValue>;
+  signal?: AbortSignal;
+}
+
+function buildQueryString(query?: Record<string, QueryValue>): string {
+  if (!query) {
+    return "";
+  }
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") {
+      continue;
+    }
+    params.set(key, String(value));
+  }
+  const rendered = params.toString();
+  return rendered ? `?${rendered}` : "";
+}
+
+async function toApiError(response: Response): Promise<ApiError> {
+  let code = `HTTP_${response.status}`;
+  let message = `请求失败（${response.status}）`;
+  let details: string | undefined;
+  try {
+    const payload = (await response.json()) as ErrorResponse;
+    if (payload.error?.code) {
+      code = payload.error.code;
+    }
+    if (payload.error?.message) {
+      message = payload.error.message;
+    }
+    details = payload.error?.details;
+  } catch {
+    // 非 JSON 错误体（例如代理层 502），保留默认文案。
+  }
+  return new ApiError(response.status, code, message, details);
+}
+
+/** 统一请求入口：自动拼 query、序列化 body、解析 `ErrorResponse`、处理 204。 */
+export async function apiFetch<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const baseUrl = await getApiBaseUrl();
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...init?.headers,
-    },
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  const response = await fetch(`${baseUrl}${path}${buildQueryString(options.query)}`, {
+    method: options.method ?? "GET",
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    signal: options.signal,
   });
+
   if (!response.ok) {
-    throw new Error(`API ${response.status} ${response.statusText}: ${path}`);
+    throw await toApiError(response);
+  }
+  // 204 / 空 body 的接口（取消扫描、删除资源）没有 JSON 可解析。
+  if (response.status === 204) {
+    return undefined as T;
   }
   return (await response.json()) as T;
 }
-
-export const api = {
-  health: () => apiFetch<HealthResponse>(`${API_PREFIX}/health`),
-  echo: (message: string) =>
-    apiFetch<EchoResponse>(`${API_PREFIX}/echo`, {
-      method: "POST",
-      body: JSON.stringify({ message } satisfies EchoRequest),
-    }),
-};

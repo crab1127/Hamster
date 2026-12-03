@@ -15,6 +15,43 @@ path = "src/main.rs"
 
 [dependencies]
 axum = "0.8.9"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
-tower-http = { version = "0.6", features = ["cors"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "time", "process"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
 hdm-api-contract = { path = "../../crates/api-contract" }
+
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "sqlite",
+    "migrate",
+    "macros",
+    "time",
+] }
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+blake3 = "1"
+walkdir = "2"
+# 文件夹监控。网络盘不在支持范围（D-036）。
+notify = "6"
+# 只开真正用到的解码器，避免把整个 formats 全家桶编进来。
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp",
+    "tiff",
+] }
+uuid = { version = "1", features = ["v7"] }
+time = { version = "0.3", features = ["formatting"] }
+tokio-util = "0.7"
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"

@@ -7,6 +7,9 @@ use server_lib::{ServerConfig, start};
 use tauri::{Manager, RunEvent, State};
 use tokio::sync::{OnceCell, oneshot};
 
+mod commands;
+mod tray;
+
 struct ServerState {
     /// 服务端绑定完成后才拿到地址，前端通过 get_server_url 等待它。
     addr_rx: Mutex<Option<oneshot::Receiver<SocketAddr>>>,
@@ -26,14 +29,14 @@ async fn get_server_url(state: State<'_, ServerState>) -> Result<String, String>
                 .lock()
                 .map_err(|e| e.to_string())?
                 .take()
-                .ok_or_else(|| "server address is no longer available".to_string())?;
+                .ok_or_else(|| "服务端地址已失效，请重启应用".to_string())?;
             let addr = receiver
                 .await
-                .map_err(|_| "server failed to start".to_string())?;
+                .map_err(|_| "服务端启动失败，请查看日志".to_string())?;
             Ok::<String, String>(format!("http://{addr}"))
         })
         .await
-        .map(String::clone)
+        .cloned()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -56,17 +59,32 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(ServerState {
             addr_rx: Mutex::new(Some(ready_rx)),
             shutdown_tx: Mutex::new(Some(shutdown_tx)),
             url: OnceCell::new(),
         })
-        .invoke_handler(tauri::generate_handler![get_server_url])
+        .invoke_handler(tauri::generate_handler![
+            get_server_url,
+            commands::pick_assets,
+            commands::reveal_path,
+            commands::notify,
+        ])
+        .setup(|app| {
+            // 托盘创建失败不应该拦住主窗口，记日志继续。
+            if let Err(error) = tray::setup(app) {
+                eprintln!("failed to setup tray: {error}");
+            }
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
     app.run(|app, event| {
         if matches!(event, RunEvent::Exit) {
+            // 服务端内部顺序：先停监控，再停 worker，最后关连接池。
             if let Some(tx) = app
                 .state::<ServerState>()
                 .shutdown_tx

@@ -1,0 +1,1034 @@
+//! 目录扫描：遍历 → 过滤 → 去重入库 → 入队缩略图/完整哈希。
+//!
+//! 去重顺序是**路径优先，再 fast_hash**：
+//! 1. 同一路径已存在：内容变了就更新元数据、清空 `full_hash`、删旧缩略图并重新入队；
+//! 2. 路径没出现过、但 fast_hash 命中别的记录：原路径还在就是副本（不新增、不改路径），
+//!    原路径已经没了才视为移动/重命名；
+//! 3. 都没有：插入新记录并入队。
+//!
+//! 唯一索引冲突一律按“已被别人处理”消化掉，让整次扫描继续。
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use hdm_api_contract::{ScanRequest, ScanState, ScanStatusResponse};
+use sqlx::SqlitePool;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+use walkdir::WalkDir;
+
+use crate::{
+    db::Db,
+    error::ApiError,
+    utils::{self, path as path_utils},
+};
+
+use super::{
+    analysis::{JOB_COLOR, JOB_HASH_FULL, JOB_THUMBNAIL},
+    color,
+    events::{ScanDonePayload, ScanProgressPayload, SseEvent},
+    hash, search, thumbnail,
+};
+
+/// 单文件上限 4GB：超过直接跳过并告警，不中断整次扫描。
+pub const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+
+/// 每处理多少个文件推一次进度（时间阈值在循环里另外判断）。
+const PROGRESS_STEP: usize = 100;
+/// 最短进度推送间隔，避免 10k 文件把 SSE 刷爆。
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessOutcome {
+    Inserted,
+    Updated,
+    /// 命中已存在记录并做了合并（软删当前 + 迁移项目引用）。
+    Merged,
+    /// 内容相同、原路径还在：同一个文件的副本，不新增记录也不改路径。
+    Duplicate,
+    Unchanged,
+    Skipped,
+}
+
+struct FileFacts {
+    file_path: String,
+    file_name: String,
+    extension: Option<String>,
+    mime_type: Option<String>,
+    file_size: i64,
+    fast_hash: String,
+    now: String,
+}
+
+/// 单次扫描的内存状态。计数用原子量，状态用短临界区 Mutex。
+pub struct ScanEntry {
+    pub total: AtomicU64,
+    pub scanned: AtomicU64,
+    pub inserted: AtomicU64,
+    pub updated: AtomicU64,
+    pub duplicates: AtomicU64,
+    pub skipped: AtomicU64,
+    pub failed: AtomicU64,
+    state: Mutex<ScanState>,
+    error: Mutex<Option<String>>,
+    cancel: CancellationToken,
+}
+
+impl ScanEntry {
+    fn new() -> Self {
+        Self {
+            total: AtomicU64::new(0),
+            scanned: AtomicU64::new(0),
+            inserted: AtomicU64::new(0),
+            updated: AtomicU64::new(0),
+            duplicates: AtomicU64::new(0),
+            skipped: AtomicU64::new(0),
+            failed: AtomicU64::new(0),
+            state: Mutex::new(ScanState::Running),
+            error: Mutex::new(None),
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    pub fn state(&self) -> ScanState {
+        *self.state.lock().expect("扫描状态锁被污染")
+    }
+
+    fn set_state(&self, state: ScanState) {
+        *self.state.lock().expect("扫描状态锁被污染") = state;
+    }
+
+    fn set_error(&self, message: String) {
+        *self.error.lock().expect("扫描错误锁被污染") = Some(message);
+    }
+
+    pub fn request_cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    fn snapshot(&self, scan_id: &str) -> ScanStatusResponse {
+        ScanStatusResponse {
+            scan_id: scan_id.to_string(),
+            scanned: self.scanned.load(Ordering::Relaxed),
+            total: self.total.load(Ordering::Relaxed),
+            state: self.state(),
+            error: self.error.lock().expect("扫描错误锁被污染").clone(),
+        }
+    }
+}
+
+/// 进程内的扫描表：状态只活到进程结束，重启后旧 scan_id 一律 404。
+#[derive(Clone, Default)]
+pub struct ScanRegistry {
+    inner: Arc<Mutex<HashMap<String, Arc<ScanEntry>>>>,
+}
+
+impl ScanRegistry {
+    pub fn snapshot(&self, scan_id: &str) -> Option<ScanStatusResponse> {
+        let entry = self.entry(scan_id)?;
+        Some(entry.snapshot(scan_id))
+    }
+
+    /// 返回 `None` 表示 scan_id 不存在；已结束的扫描重复取消也返回 204（幂等）。
+    pub fn cancel(&self, scan_id: &str) -> Option<()> {
+        let entry = self.entry(scan_id)?;
+        entry.request_cancel();
+        Some(())
+    }
+
+    fn entry(&self, scan_id: &str) -> Option<Arc<ScanEntry>> {
+        self.inner
+            .lock()
+            .expect("扫描表锁被污染")
+            .get(scan_id)
+            .cloned()
+    }
+}
+
+/// 校验路径 → 建 entry → 后台跑，立即返回 scan_id。
+pub fn start_scan(
+    registry: &ScanRegistry,
+    db: Db,
+    events: broadcast::Sender<SseEvent>,
+    request: &ScanRequest,
+) -> Result<String, ApiError> {
+    if request.paths.is_empty() {
+        return Err(ApiError::InvalidPath("paths 不能为空".to_string()));
+    }
+
+    let mut roots = Vec::with_capacity(request.paths.len());
+    for raw in &request.paths {
+        let path = PathBuf::from(raw);
+        if !path.exists() {
+            return Err(ApiError::InvalidPath(format!("路径不存在: {raw}")));
+        }
+        roots.push(path_utils::canonicalize_lossy(&path));
+    }
+
+    let scan_id = uuid::Uuid::now_v7().to_string();
+    let entry = Arc::new(ScanEntry::new());
+    registry
+        .inner
+        .lock()
+        .expect("扫描表锁被污染")
+        .insert(scan_id.clone(), Arc::clone(&entry));
+
+    let project_id = request.project_id.clone();
+    let task_scan_id = scan_id.clone();
+    tokio::spawn(async move {
+        run_scan(db, events, entry, task_scan_id, roots, project_id).await;
+    });
+
+    Ok(scan_id)
+}
+
+async fn run_scan(
+    db: Db,
+    events: broadcast::Sender<SseEvent>,
+    entry: Arc<ScanEntry>,
+    scan_id: String,
+    roots: Vec<PathBuf>,
+    project_id: Option<String>,
+) {
+    // 枚举文件可能涉及大量 stat，放 blocking 线程池，别占着 async worker。
+    let collect_cancel = entry.cancel.clone();
+    let collected =
+        tokio::task::spawn_blocking(move || collect_files(&roots, &collect_cancel)).await;
+
+    let collected = match collected {
+        Ok(collected) => collected,
+        Err(error) => {
+            entry.set_state(ScanState::Failed);
+            entry.set_error(format!("扫描任务异常: {error}"));
+            let _ = events.send(SseEvent::ScanDone(done_payload(
+                &entry,
+                &scan_id,
+                ScanState::Failed,
+            )));
+            return;
+        }
+    };
+
+    entry
+        .skipped
+        .fetch_add(collected.skipped, Ordering::Relaxed);
+    entry
+        .total
+        .store(collected.files.len() as u64, Ordering::Relaxed);
+    let _ = events.send(SseEvent::ScanProgress(ScanProgressPayload {
+        scan_id: scan_id.clone(),
+        scanned: 0,
+        total: collected.files.len() as u64,
+    }));
+
+    let mut last_push = Instant::now();
+    let mut cancelled = false;
+
+    for (index, file) in collected.files.iter().enumerate() {
+        if entry.cancel.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+
+        match process_file(&db, file, &project_id).await {
+            Ok(ProcessOutcome::Inserted) => {
+                entry.inserted.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(ProcessOutcome::Updated) => {
+                entry.updated.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(ProcessOutcome::Merged | ProcessOutcome::Duplicate | ProcessOutcome::Unchanged) => {
+                entry.duplicates.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(ProcessOutcome::Skipped) => {
+                entry.skipped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(error) => {
+                entry.failed.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(path = %file.display(), %error, "扫描单个文件失败");
+            }
+        }
+
+        entry.scanned.fetch_add(1, Ordering::Relaxed);
+
+        if index % PROGRESS_STEP == 0 || last_push.elapsed() >= PROGRESS_INTERVAL {
+            let _ = events.send(SseEvent::ScanProgress(ScanProgressPayload {
+                scan_id: scan_id.clone(),
+                scanned: entry.scanned.load(Ordering::Relaxed),
+                total: entry.total.load(Ordering::Relaxed),
+            }));
+            last_push = Instant::now();
+        }
+    }
+
+    let state = if cancelled {
+        ScanState::Cancelled
+    } else {
+        ScanState::Done
+    };
+    entry.set_state(state);
+    let _ = events.send(SseEvent::ScanDone(done_payload(&entry, &scan_id, state)));
+}
+
+fn done_payload(entry: &ScanEntry, scan_id: &str, state: ScanState) -> ScanDonePayload {
+    ScanDonePayload {
+        scan_id: scan_id.to_string(),
+        state,
+        scanned: entry.scanned.load(Ordering::Relaxed),
+        total: entry.total.load(Ordering::Relaxed),
+        inserted: entry.inserted.load(Ordering::Relaxed),
+        updated: entry.updated.load(Ordering::Relaxed),
+        duplicates: entry.duplicates.load(Ordering::Relaxed),
+        skipped: entry.skipped.load(Ordering::Relaxed),
+        failed: entry.failed.load(Ordering::Relaxed),
+    }
+}
+
+struct Collected {
+    files: Vec<PathBuf>,
+    skipped: u64,
+}
+
+/// 先遍历出完整文件列表：这样 `total` 一开始就是准的，进度条不会跳。
+fn collect_files(roots: &[PathBuf], cancel: &CancellationToken) -> Collected {
+    let mut files = Vec::new();
+    let mut skipped = 0u64;
+
+    for root in roots {
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        match std::fs::metadata(root) {
+            Ok(metadata) if metadata.is_file() => {
+                if is_supported_extension(extension_of(root).as_deref()) {
+                    files.push(root.clone());
+                } else {
+                    skipped += 1;
+                }
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(path = %root.display(), %error, "读取扫描根目录失败");
+                skipped += 1;
+                continue;
+            }
+        }
+
+        let walker = WalkDir::new(root).follow_links(false).into_iter();
+        // 根目录本身不参与忽略判断：用户显式指定 `.hidden` 目录时应该照扫。
+        for entry in walker.filter_entry(|entry| entry.depth() == 0 || !is_ignored(entry.path())) {
+            if cancel.is_cancelled() {
+                return Collected { files, skipped };
+            }
+
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    tracing::warn!(path = %root.display(), %error, "遍历目录出错，跳过");
+                    skipped += 1;
+                    continue;
+                }
+            };
+
+            if !entry.file_type().is_file() {
+                continue;
+            }
+
+            let path = entry.path();
+            if !is_supported_extension(extension_of(path).as_deref()) {
+                skipped += 1;
+                continue;
+            }
+
+            if let Ok(metadata) = entry.metadata() {
+                if metadata.len() > MAX_FILE_SIZE {
+                    tracing::warn!(path = %path.display(), size = metadata.len(), "文件超过 4GB，跳过");
+                    skipped += 1;
+                    continue;
+                }
+            }
+
+            files.push(path.to_path_buf());
+        }
+    }
+
+    Collected { files, skipped }
+}
+
+/// 扩展名小写化。文件夹监控与扫描共用同一条判断链。
+pub(crate) fn extension_of(path: &Path) -> Option<String> {
+    path.extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+}
+
+pub(crate) fn is_supported_extension(extension: Option<&str>) -> bool {
+    match thumbnail::media_kind(extension) {
+        thumbnail::MediaKind::Image | thumbnail::MediaKind::Video | thumbnail::MediaKind::Audio => {
+            true
+        }
+        // psd 暂时只入占位图，等后续解析器。
+        thumbnail::MediaKind::Other => extension == Some("psd"),
+    }
+}
+
+pub(crate) fn is_ignored(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
+        return false;
+    };
+
+    if name.starts_with('.') || name.starts_with('~') {
+        return true;
+    }
+
+    if matches!(
+        name.as_ref(),
+        "Thumbs.db" | "desktop.ini" | "$RECYCLE.BIN" | "System Volume Information"
+    ) {
+        return true;
+    }
+
+    matches!(
+        extension_of(path).as_deref(),
+        Some("tmp" | "crdownload" | "partial")
+    )
+}
+
+/// 处理单个文件。调用方负责并发与计数。
+pub async fn process_file(
+    db: &Db,
+    path: &Path,
+    project_id: &Option<String>,
+) -> anyhow::Result<ProcessOutcome> {
+    let metadata = match tokio::fs::metadata(path).await {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "读取文件元数据失败，跳过");
+            return Ok(ProcessOutcome::Skipped);
+        }
+    };
+
+    if !metadata.is_file() {
+        return Ok(ProcessOutcome::Skipped);
+    }
+    if metadata.len() > MAX_FILE_SIZE {
+        tracing::warn!(path = %path.display(), "文件超过 4GB，跳过");
+        return Ok(ProcessOutcome::Skipped);
+    }
+
+    let file_path = path_utils::normalize_for_db(path);
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let extension = extension_of(path);
+    let mime_type = extension
+        .as_deref()
+        .and_then(path_utils::guess_mime)
+        .map(ToString::to_string);
+
+    // 1. 路径优先：先看这条路径有没有入库。
+    let existing: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id, fast_hash FROM assets WHERE file_path = ? AND deleted_at IS NULL",
+    )
+    .bind(&file_path)
+    .fetch_optional(db.pool())
+    .await?;
+
+    if let Some((asset_id, previous_hash)) = existing {
+        let fast_hash = compute_fast_hash(path).await?;
+
+        if previous_hash.as_deref() == Some(fast_hash.as_str()) {
+            attach_project(db, &asset_id, project_id).await?;
+            return Ok(ProcessOutcome::Unchanged);
+        }
+
+        return replace_content(
+            db,
+            asset_id,
+            FileFacts {
+                file_path,
+                file_name,
+                extension,
+                mime_type,
+                file_size: metadata.len() as i64,
+                fast_hash,
+                now: utils::now_rfc3339(),
+            },
+            project_id,
+        )
+        .await;
+    }
+
+    // 2. 路径没出现过，再看 fast_hash 是否命中别的路径。
+    let fast_hash = compute_fast_hash(path).await?;
+    let same_hash: Option<(String, String)> = sqlx::query_as(
+        "SELECT id, file_path FROM assets WHERE fast_hash = ? AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(&fast_hash)
+    .fetch_optional(db.pool())
+    .await?;
+
+    if let Some((existing_id, existing_path)) = same_hash {
+        // 原文件还在 → 这是副本（copy），不是移动：不新增记录、也不改原路径。
+        // 否则每次扫描都会在两个路径之间来回改写 file_path。
+        if Path::new(&existing_path).exists() {
+            return Ok(ProcessOutcome::Duplicate);
+        }
+
+        let outcome = move_file(
+            db,
+            &existing_id,
+            FileFacts {
+                file_path,
+                file_name,
+                extension,
+                mime_type,
+                file_size: metadata.len() as i64,
+                fast_hash,
+                now: utils::now_rfc3339(),
+            },
+        )
+        .await?;
+
+        attach_project(db, &existing_id, project_id).await?;
+        return Ok(outcome);
+    }
+
+    // 3. 全新文件：插入 + 入队。
+    insert_new(
+        db,
+        FileFacts {
+            file_path,
+            file_name,
+            extension,
+            mime_type,
+            file_size: metadata.len() as i64,
+            fast_hash,
+            now: utils::now_rfc3339(),
+        },
+    )
+    .await
+}
+
+async fn compute_fast_hash(path: &Path) -> anyhow::Result<String> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || hash::fast_hash(&owned))
+        .await
+        .map_err(|error| anyhow::anyhow!("哈希任务 panic: {error}"))?
+}
+
+/// 同路径内容变化：更新元数据、清空 full_hash、删旧缩略图、重新入队。
+///
+/// 如果新 fast_hash 撞上另一条记录（同内容已经在库里的另一个路径），
+/// 把当前记录软删、项目引用迁到已有记录，而不是把唯一索引错误吞掉。
+async fn replace_content(
+    db: &Db,
+    asset_id: String,
+    facts: FileFacts,
+    project_id: &Option<String>,
+) -> anyhow::Result<ProcessOutcome> {
+    let project_id = project_id.clone();
+
+    let (outcome, stale_thumbnails) = db
+        .write(move |pool| async move {
+            let update = sqlx::query(
+                "UPDATE assets
+                 SET file_name = ?, extension = ?, mime_type = ?, file_size = ?,
+                     fast_hash = ?, full_hash = NULL,
+                     color_dominant = NULL, color_palette = NULL, updated_at = ?
+                 WHERE id = ?",
+            )
+            .bind(&facts.file_name)
+            .bind(&facts.extension)
+            .bind(&facts.mime_type)
+            .bind(facts.file_size)
+            .bind(&facts.fast_hash)
+            .bind(&facts.now)
+            .bind(&asset_id)
+            .execute(&pool)
+            .await;
+
+            match update {
+                Ok(_) => {
+                    let paths = take_thumbnail_paths(&pool, &asset_id).await?;
+                    enqueue_default_jobs(&pool, &asset_id, facts.extension.as_deref(), &facts.now)
+                        .await?;
+                    // 文件名/路径可能变了，FTS 行要跟着重建。
+                    search::reindex_asset_in(&pool, &asset_id).await?;
+                    Ok((ProcessOutcome::Updated, paths))
+                }
+                Err(error) if is_unique_violation(&error) => {
+                    tracing::warn!(
+                        asset_id = %asset_id,
+                        "内容更新后与新哈希冲突，按重复素材合并"
+                    );
+                    let paths = merge_into_existing(
+                        &pool,
+                        &asset_id,
+                        &facts.fast_hash,
+                        &facts.now,
+                        project_id.as_deref(),
+                    )
+                    .await?;
+                    // 当前记录已软删，FTS 行必须摘掉。
+                    search::remove_from_fts_in(&pool, &asset_id).await?;
+                    Ok((ProcessOutcome::Merged, paths))
+                }
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await?;
+
+    remove_files(&stale_thumbnails).await;
+    Ok(outcome)
+}
+
+/// 同 hash、不同路径：按移动/重命名处理，只改路径相关字段。
+async fn move_file(db: &Db, asset_id: &str, facts: FileFacts) -> anyhow::Result<ProcessOutcome> {
+    let asset_id = asset_id.to_string();
+    db.write(move |pool| async move {
+        sqlx::query(
+            "UPDATE assets
+             SET file_path = ?, file_name = ?, extension = ?, mime_type = ?, file_size = ?,
+                 updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&facts.file_path)
+        .bind(&facts.file_name)
+        .bind(&facts.extension)
+        .bind(&facts.mime_type)
+        .bind(facts.file_size)
+        .bind(&facts.now)
+        .bind(&asset_id)
+        .execute(&pool)
+        .await?;
+        // 移动/重命名改了 path 与 file_name，索引必须同步。
+        search::reindex_asset_in(&pool, &asset_id).await?;
+        Ok(ProcessOutcome::Updated)
+    })
+    .await
+}
+
+async fn insert_new(db: &Db, facts: FileFacts) -> anyhow::Result<ProcessOutcome> {
+    let id = uuid::Uuid::now_v7().to_string();
+    db.write(move |pool| async move {
+        let result = sqlx::query(
+            "INSERT INTO assets
+                 (id, file_path, file_name, extension, mime_type, file_size, fast_hash,
+                  usage_status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&id)
+        .bind(&facts.file_path)
+        .bind(&facts.file_name)
+        .bind(&facts.extension)
+        .bind(&facts.mime_type)
+        .bind(facts.file_size)
+        .bind(&facts.fast_hash)
+        .bind(&facts.now)
+        .bind(&facts.now)
+        .execute(&pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            // 并发扫描/监控同时入同一文件：让另一边赢，这边当重复处理。
+            return Ok(ProcessOutcome::Unchanged);
+        }
+
+        enqueue_default_jobs(&pool, &id, facts.extension.as_deref(), &facts.now).await?;
+        // 新素材立即可搜：先建索引，再让 async 用主键继续。
+        search::reindex_asset_in(&pool, &id).await?;
+        Ok(ProcessOutcome::Inserted)
+    })
+    .await
+}
+
+async fn attach_project(
+    db: &Db,
+    asset_id: &str,
+    project_id: &Option<String>,
+) -> anyhow::Result<()> {
+    let Some(project_id) = project_id.clone() else {
+        return Ok(());
+    };
+    let asset_id = asset_id.to_string();
+
+    db.write(move |pool| async move {
+        // 项目表可能有外键约束，先保证项目存在，避免整次扫描因单个项目失败。
+        sqlx::query("INSERT OR IGNORE INTO projects (id, name, created_at) VALUES (?, ?, ?)")
+            .bind(&project_id)
+            .bind(&project_id)
+            .bind(utils::now_rfc3339())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT OR IGNORE INTO asset_projects (asset_id, project_id) VALUES (?, ?)")
+            .bind(&asset_id)
+            .bind(&project_id)
+            .execute(&pool)
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 入队本轮需要的分析任务。
+///
+/// `color` 只对图片入队：视频/音频进队列只会被 worker 立刻跳过，白占调度。
+async fn enqueue_default_jobs(
+    pool: &SqlitePool,
+    asset_id: &str,
+    extension: Option<&str>,
+    now: &str,
+) -> Result<(), sqlx::Error> {
+    let jobs: &[(&str, i32)] = if color::is_supported_extension(extension) {
+        &[(JOB_THUMBNAIL, 10), (JOB_HASH_FULL, 5), (JOB_COLOR, 3)]
+    } else {
+        &[(JOB_THUMBNAIL, 10), (JOB_HASH_FULL, 5)]
+    };
+
+    for (job_type, priority) in jobs {
+        sqlx::query(
+            "INSERT OR IGNORE INTO analysis_jobs
+                 (id, asset_id, job_type, state, priority, attempts, created_at)
+             VALUES (?, ?, ?, 'pending', ?, 0, ?)",
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(asset_id)
+        .bind(job_type)
+        .bind(priority)
+        .bind(now)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// 删掉缩略图行并返回磁盘路径，由调用方在事务外删文件。
+async fn take_thumbnail_paths(
+    pool: &SqlitePool,
+    asset_id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT file_path FROM thumbnails WHERE asset_id = ?")
+            .bind(asset_id)
+            .fetch_all(pool)
+            .await?;
+    sqlx::query("DELETE FROM thumbnails WHERE asset_id = ?")
+        .bind(asset_id)
+        .execute(pool)
+        .await?;
+    Ok(rows.into_iter().map(|(path,)| path).collect())
+}
+
+/// 把当前记录合并到哈希相同的另一条记录：软删自己、迁移项目引用、删缩略图。
+async fn merge_into_existing(
+    pool: &SqlitePool,
+    asset_id: &str,
+    fast_hash: &str,
+    now: &str,
+    attach_project_id: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
+    let target: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM assets
+         WHERE fast_hash = ? AND deleted_at IS NULL AND id <> ?
+         LIMIT 1",
+    )
+    .bind(fast_hash)
+    .bind(asset_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((target_id,)) = target else {
+        // 竞态下对方也被删了：把错误上抛，让这一轮扫描记 failed，而不是静默丢文件。
+        anyhow::bail!("哈希冲突但找不到目标记录: {fast_hash}");
+    };
+
+    let paths = take_thumbnail_paths(pool, asset_id).await?;
+
+    sqlx::query(
+        "INSERT OR IGNORE INTO asset_projects (asset_id, project_id)
+         SELECT ?, project_id FROM asset_projects WHERE asset_id = ?",
+    )
+    .bind(&target_id)
+    .bind(asset_id)
+    .execute(pool)
+    .await?;
+
+    sqlx::query("DELETE FROM asset_projects WHERE asset_id = ?")
+        .bind(asset_id)
+        .execute(pool)
+        .await?;
+
+    if let Some(project_id) = attach_project_id {
+        sqlx::query("INSERT OR IGNORE INTO asset_projects (asset_id, project_id) VALUES (?, ?)")
+            .bind(&target_id)
+            .bind(project_id)
+            .execute(pool)
+            .await?;
+    }
+
+    sqlx::query("UPDATE assets SET deleted_at = ?, updated_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(now)
+        .bind(asset_id)
+        .execute(pool)
+        .await?;
+
+    Ok(paths)
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database) if database.is_unique_violation())
+}
+
+async fn remove_files(paths: &[String]) {
+    for path in paths {
+        if let Err(error) = tokio::fs::remove_file(path).await {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(path, %error, "删除旧缩略图失败");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::analysis;
+
+    async fn test_db() -> (Db, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::connect(&dir.path().join("scan.db")).await.unwrap();
+        (db, dir)
+    }
+
+    async fn asset_count(db: &Db) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL")
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn same_hash_at_new_path_moves_record() {
+        let (db, dir) = test_db().await;
+        let first = dir.path().join("a.png");
+        std::fs::write(&first, b"same-content").unwrap();
+        assert_eq!(
+            process_file(&db, &first, &None).await.unwrap(),
+            ProcessOutcome::Inserted
+        );
+
+        // 真正的移动：旧路径已经不在了。
+        std::fs::remove_file(&first).unwrap();
+        let second = dir.path().join("b.png");
+        std::fs::write(&second, b"same-content").unwrap();
+        assert_eq!(
+            process_file(&db, &second, &None).await.unwrap(),
+            ProcessOutcome::Updated
+        );
+
+        assert_eq!(asset_count(&db).await, 1);
+        let path: String = sqlx::query_scalar("SELECT file_path FROM assets LIMIT 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(path, path_utils::normalize_for_db(&second));
+    }
+
+    #[tokio::test]
+    async fn copy_of_existing_file_does_not_steal_the_path() {
+        let (db, dir) = test_db().await;
+        let first = dir.path().join("a.png");
+        std::fs::write(&first, b"same-content").unwrap();
+        process_file(&db, &first, &None).await.unwrap();
+
+        // 副本：原文件还在，不能被当成“移动”。
+        let copy = dir.path().join("a-copy.png");
+        std::fs::write(&copy, b"same-content").unwrap();
+        assert_eq!(
+            process_file(&db, &copy, &None).await.unwrap(),
+            ProcessOutcome::Duplicate
+        );
+
+        assert_eq!(asset_count(&db).await, 1);
+        let path: String = sqlx::query_scalar("SELECT file_path FROM assets LIMIT 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            path,
+            path_utils::normalize_for_db(&first),
+            "副本不应改写原记录路径"
+        );
+    }
+
+    #[tokio::test]
+    async fn content_change_keeps_single_row_and_clears_full_hash() {
+        let (db, dir) = test_db().await;
+        let file = dir.path().join("c.png");
+        std::fs::write(&file, b"v1").unwrap();
+        process_file(&db, &file, &None).await.unwrap();
+
+        let old_hash: String = sqlx::query_scalar("SELECT fast_hash FROM assets LIMIT 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE assets SET full_hash = 'stale'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        std::fs::write(&file, b"v2-different").unwrap();
+        assert_eq!(
+            process_file(&db, &file, &None).await.unwrap(),
+            ProcessOutcome::Updated
+        );
+
+        assert_eq!(asset_count(&db).await, 1);
+        let (hash, full_hash): (String, Option<String>) =
+            sqlx::query_as("SELECT fast_hash, full_hash FROM assets LIMIT 1")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_ne!(hash, old_hash);
+        assert!(full_hash.is_none(), "内容变了必须清空 full_hash");
+    }
+
+    #[tokio::test]
+    async fn unchanged_file_only_attaches_project() {
+        let (db, dir) = test_db().await;
+        let file = dir.path().join("d.png");
+        std::fs::write(&file, b"stable").unwrap();
+        process_file(&db, &file, &None).await.unwrap();
+
+        assert_eq!(
+            process_file(&db, &file, &Some("p1".to_string()))
+                .await
+                .unwrap(),
+            ProcessOutcome::Unchanged
+        );
+        let projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(projects, 1);
+        assert_eq!(asset_count(&db).await, 1);
+    }
+
+    #[tokio::test]
+    async fn insert_enqueues_thumbnail_hash_and_color_jobs() {
+        let (db, dir) = test_db().await;
+        let file = dir.path().join("e.png");
+        std::fs::write(&file, b"jobs").unwrap();
+        process_file(&db, &file, &None).await.unwrap();
+
+        let types: Vec<(String,)> =
+            sqlx::query_as("SELECT job_type FROM analysis_jobs ORDER BY job_type")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        let types: Vec<String> = types.into_iter().map(|(t,)| t).collect();
+        assert_eq!(
+            types,
+            vec![
+                "color".to_string(),
+                "hash_full".to_string(),
+                "thumbnail".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn non_image_insert_skips_color_job() {
+        let (db, dir) = test_db().await;
+        let file = dir.path().join("clip.mp4");
+        std::fs::write(&file, b"jobs").unwrap();
+        process_file(&db, &file, &None).await.unwrap();
+
+        let color_jobs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'color'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(color_jobs, 0, "视频不该入颜色任务");
+    }
+
+    #[test]
+    fn ignored_files_are_filtered() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".DS_Store"), b"x").unwrap();
+        std::fs::write(dir.path().join("Thumbs.db"), b"x").unwrap();
+        std::fs::write(dir.path().join("a.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("download.tmp"), b"x").unwrap();
+        std::fs::write(dir.path().join("note.txt"), b"x").unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/b.mp4"), b"x").unwrap();
+
+        let collected = collect_files(&[dir.path().to_path_buf()], &CancellationToken::new());
+        let names: Vec<String> = collected
+            .files
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+
+        assert!(names.contains(&"a.png".to_string()));
+        assert!(names.contains(&"b.mp4".to_string()));
+        assert!(!names.contains(&".DS_Store".to_string()));
+        assert!(!names.contains(&"Thumbs.db".to_string()));
+        assert!(!names.contains(&"download.tmp".to_string()));
+        assert!(
+            !names.contains(&"note.txt".to_string()),
+            "非白名单扩展名应跳过"
+        );
+    }
+
+    #[test]
+    fn psd_is_supported_but_other_unknown_is_not() {
+        assert!(is_supported_extension(Some("psd")));
+        assert!(is_supported_extension(Some("jpg")));
+        assert!(!is_supported_extension(Some("txt")));
+        assert!(!is_supported_extension(None));
+    }
+
+    #[tokio::test]
+    async fn scan_registry_tracks_state_and_cancel() {
+        let (db, dir) = test_db().await;
+        let file = dir.path().join("f.png");
+        std::fs::write(&file, b"scan").unwrap();
+
+        let registry = ScanRegistry::default();
+        let request = ScanRequest {
+            paths: vec![dir.path().to_string_lossy().to_string()],
+            project_id: None,
+        };
+        let scan_id =
+            start_scan(&registry, db.clone(), analysis::event_channel(), &request).unwrap();
+
+        // 等扫描结束。
+        for _ in 0..100 {
+            if registry.snapshot(&scan_id).map(|s| s.state) == Some(ScanState::Done) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let status = registry.snapshot(&scan_id).unwrap();
+        assert_eq!(status.state, ScanState::Done);
+        assert_eq!(status.total, 1);
+        assert_eq!(status.scanned, 1);
+
+        registry.cancel(&scan_id).expect("已存在的扫描取消应幂等");
+        assert!(registry.cancel("missing").is_none());
+    }
+}

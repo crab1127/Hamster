@@ -1,0 +1,129 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortField {
+    CreatedAt,
+    FileName,
+    FileSize,
+    DurationMs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortOrder {
+    Asc,
+    Desc,
+}
+
+/// 智能集合保存的筛选条件，也是 `SearchRequest` 的子集。
+///
+/// 序列化时省略 `None` 字段：`filter_json` 落库的是紧凑形式，不带一堆 `null`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterCondition {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// 标签名，AND 语义。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_duration_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_duration_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_file_size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_file_size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_status: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform_source: Option<String>,
+    /// HEX 前缀匹配，如 `#ff`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_dominant: Option<String>,
+}
+
+/// `POST /api/search` 请求体。全部字段可选，`{}` 等价于“全部未删除素材”。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchRequest {
+    pub query: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub extensions: Option<Vec<String>>,
+    pub min_width: Option<i32>,
+    pub max_width: Option<i32>,
+    pub min_duration_ms: Option<i64>,
+    pub max_duration_ms: Option<i64>,
+    pub min_file_size: Option<i64>,
+    pub max_file_size: Option<i64>,
+    pub usage_status: Option<i32>,
+    pub platform_source: Option<String>,
+    pub color_dominant: Option<String>,
+    /// 非法排序值**不报错**，反序列化成 `None` 由服务端回落默认值。
+    #[serde(default, deserialize_with = "lenient_sort")]
+    pub sort: Option<SortField>,
+    #[serde(default, deserialize_with = "lenient_order")]
+    pub order: Option<SortOrder>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+}
+
+/// 宽松反序列化：前端切换排序传了未知字段名时，服务端用默认排序，而不是整页 400。
+fn lenient_sort<'de, D>(deserializer: D) -> Result<Option<SortField>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(
+        Option::<String>::deserialize(deserializer)?.and_then(|raw| match raw.as_str() {
+            "created_at" => Some(SortField::CreatedAt),
+            "file_name" => Some(SortField::FileName),
+            "file_size" => Some(SortField::FileSize),
+            "duration_ms" => Some(SortField::DurationMs),
+            _ => None,
+        }),
+    )
+}
+
+fn lenient_order<'de, D>(deserializer: D) -> Result<Option<SortOrder>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(
+        Option::<String>::deserialize(deserializer)?.and_then(|raw| match raw.as_str() {
+            "asc" => Some(SortOrder::Asc),
+            "desc" => Some(SortOrder::Desc),
+            _ => None,
+        }),
+    )
+}
+
+impl From<FilterCondition> for SearchRequest {
+    fn from(filter: FilterCondition) -> Self {
+        Self {
+            query: filter.query,
+            tags: filter.tags,
+            extensions: filter.extensions,
+            min_width: filter.min_width,
+            max_width: filter.max_width,
+            min_duration_ms: filter.min_duration_ms,
+            max_duration_ms: filter.max_duration_ms,
+            min_file_size: filter.min_file_size,
+            max_file_size: filter.max_file_size,
+            usage_status: filter.usage_status,
+            platform_source: filter.platform_source,
+            color_dominant: filter.color_dominant,
+            // 分页与排序由调用方决定，集合本身不保存。
+            sort: None,
+            order: None,
+            page: None,
+            page_size: None,
+        }
+    }
+}
