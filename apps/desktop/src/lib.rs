@@ -3,9 +3,9 @@
 
 use std::{net::SocketAddr, sync::Mutex};
 
-use server_lib::{start, ServerConfig};
+use server_lib::{ServerConfig, start};
 use tauri::{Manager, RunEvent, State};
-use tokio::sync::{oneshot, OnceCell};
+use tokio::sync::{OnceCell, oneshot};
 
 struct ServerState {
     /// 服务端绑定完成后才拿到地址，前端通过 get_server_url 等待它。

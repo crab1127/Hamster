@@ -1,0 +1,26 @@
+{
+  "name": "@hdm/shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "typescript": "~7.0.2"
+  },
+  "exports": {
+    "./component": "./src/component/index.ts",
+    "./component/*": "./src/component/*.tsx",
+    "./hook": "./src/hook/index.ts",
+    "./hook/*": "./src/hook/*.ts",
+    "./config": "./src/config/index.ts",
+    "./config/*": "./src/config/*.ts",
+    "./util": "./src/util/index.ts",
+    "./util/*": "./src/util/*.ts"
+  }
+}

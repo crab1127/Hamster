@@ -1,11 +1,15 @@
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter, HashRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@hdm/ui/components/toast";
 import { TooltipProvider } from "@hdm/ui/components/tooltip";
 import { AppRouter } from "@/router/appRouter.tsx";
+import { isTauri } from "@/lib/env";
 
 const pages = import.meta.glob("./pages/**/*.tsx", { eager: false });
 const queryClient = new QueryClient();
+
+// Tauri 的自定义协议不保证把未知路径回退到 index.html，桌面端用 hash 路由更稳。
+const Router = isTauri() ? HashRouter : BrowserRouter;
 
 const defaultPage = {
   index: "/index",
@@ -19,9 +23,9 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Toaster>
-          <BrowserRouter>
+          <Router>
             <AppRouter pages={pages} defaultPage={defaultPage} />
-          </BrowserRouter>
+          </Router>
         </Toaster>
       </TooltipProvider>
     </QueryClientProvider>

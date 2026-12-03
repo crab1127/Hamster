@@ -1,13 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isTauri } from "@/lib/env";
 import type { EchoRequest, EchoResponse, HealthResponse } from "./types";
 
 const API_PREFIX = "/api";
 
 let baseUrlPromise: Promise<string> | undefined;
-
-function isTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
 
 /**
  * Tauri 里地址由壳进程分配（随机端口），浏览器里走 Vite proxy 或 VITE_API_BASE_URL。

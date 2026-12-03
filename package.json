@@ -16,6 +16,7 @@
     "dev:server": "cargo run -p server",
     "build:server": "cargo build -p server --release",
     "check:rust": "cargo check --workspace",
+    "test:rust": "cargo test --workspace",
     "pack": "pnpm --filter hdm-desktop pack",
     "pack:win": "pnpm --filter hdm-desktop pack:win",
     "pack:msi": "pnpm --filter hdm-desktop pack:msi",
