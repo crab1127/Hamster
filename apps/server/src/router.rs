@@ -83,9 +83,9 @@ mod tests {
         http::{Request, StatusCode},
     };
     use hdm_api_contract::{
-        AssetListResponse, CollectionDTO, DuplicateListResponse, ErrorResponse, TagDTO,
-        ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSET_BY_ID_PATH, COLLECTIONS_PATH,
-        COLLECTION_ASSETS_PATH, HEALTH_PATH, SCAN_PATH, SEARCH_PATH, TAGS_PATH,
+        AssetListResponse, CollectionDTO, DuplicateListResponse, ErrorResponse, SearchIdsResponse,
+        TagDTO, ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSET_BY_ID_PATH, COLLECTIONS_PATH,
+        COLLECTION_ASSETS_PATH, HEALTH_PATH, SCAN_PATH, SEARCH_IDS_PATH, SEARCH_PATH, TAGS_PATH,
     };
     use tower::ServiceExt;
 
@@ -279,6 +279,50 @@ mod tests {
         let page: AssetListResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page.total, 0);
         assert_eq!(page.page, 1);
+    }
+
+    #[tokio::test]
+    async fn search_ids_accepts_empty_body() {
+        let (state, _dir) = test_state().await;
+        let response = build_router(&ServerConfig::default(), state)
+            .expect("router")
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(SEARCH_IDS_PATH)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let ids: SearchIdsResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(ids.total, 0);
+        assert!(ids.ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_ids_rejects_invalid_filter_over_http() {
+        let (state, _dir) = test_state().await;
+        let response = build_router(&ServerConfig::default(), state)
+            .expect("router")
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(SEARCH_IDS_PATH)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"min_width":100,"max_width":10}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let error: ErrorResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(error.error.code, "INVALID_FILTER");
     }
 
     #[tokio::test]

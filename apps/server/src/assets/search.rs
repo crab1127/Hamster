@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use hdm_api_contract::{AssetListResponse, SearchRequest, SortField, SortOrder};
+use hdm_api_contract::{AssetListResponse, SearchIdsResponse, SearchRequest, SortField, SortOrder};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::{db::Db, error::ApiError, utils::sanitize::sanitize_fts_query};
@@ -275,6 +275,32 @@ pub async fn execute_search(
         page: filter.page,
         page_size: filter.page_size,
     })
+}
+
+/// “按筛选全选”：只取命中素材的 id，不拉 DTO、不分页。
+///
+/// 与 [`run_search`] 共用 [`push_where`]，所以“看到的筛选结果”和“选中的结果”
+/// 永远来自同一套 WHERE；`page/page_size` 由 [`SearchFilter::from_request`] 校验后不用。
+/// 顺序固定 `created_at ASC, id ASC`，保证重复调用拿到的列表稳定。
+pub async fn run_search_ids(db: &Db, filter: &SearchFilter) -> anyhow::Result<SearchIdsResponse> {
+    let mut query = QueryBuilder::new("SELECT a.id FROM assets a");
+    push_where(&mut query, filter);
+    query.push(" ORDER BY a.created_at ASC, a.id ASC");
+
+    let rows: Vec<(String,)> = query.build_query_as().fetch_all(db.pool()).await?;
+    let ids = rows.into_iter().map(|(id,)| id).collect::<Vec<_>>();
+    let total = ids.len() as i64;
+
+    Ok(SearchIdsResponse { ids, total })
+}
+
+/// `POST /api/search/ids`：空 body 等价于“全部未删除素材”。
+pub async fn execute_search_ids(
+    db: &Db,
+    request: SearchRequest,
+) -> Result<SearchIdsResponse, ApiError> {
+    let filter = SearchFilter::from_request(request)?;
+    Ok(run_search_ids(db, &filter).await?)
 }
 
 // ============ FTS5 索引维护 ============
@@ -653,6 +679,47 @@ mod tests {
         // 全量重建后仍然可搜，且不会产生重复行。
         reindex_all(&fx.db).await.unwrap();
         assert_eq!(search(&fx.db, r#"{"query":"legacy"}"#).await.total, 1);
+    }
+
+    #[tokio::test]
+    async fn search_ids_matches_search_and_excludes_soft_deleted() {
+        let fx = fixture().await;
+        let alive = insert_asset(&fx.db, "alive.png", "png", 100, 10, None).await;
+        let gone = insert_asset(&fx.db, "gone.png", "png", 100, 10, None).await;
+        sqlx::query("UPDATE assets SET deleted_at = ? WHERE id = ?")
+            .bind(now_rfc3339())
+            .bind(&gone)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        remove_from_fts_in(fx.db.pool(), &gone).await.unwrap();
+
+        let ids = execute_search_ids(&fx.db, SearchRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids.total, 1, "软删素材不能出现在 ids 里");
+        assert_eq!(ids.ids, vec![alive]);
+
+        // 同一筛选下 ids.total 与 search.total 必须相等。
+        let request = SearchRequest {
+            extensions: Some(vec!["png".into()]),
+            ..Default::default()
+        };
+        let ids = execute_search_ids(&fx.db, request.clone()).await.unwrap();
+        let response = execute_search(&fx.db, request).await.unwrap();
+        assert_eq!(ids.total, response.total as i64);
+        assert_eq!(ids.ids.len(), response.items.len());
+    }
+
+    #[tokio::test]
+    async fn search_ids_rejects_invalid_filter() {
+        let fx = fixture().await;
+        let request: SearchRequest =
+            serde_json::from_str(r#"{"min_width":100,"max_width":10}"#).unwrap();
+        assert!(matches!(
+            execute_search_ids(&fx.db, request).await,
+            Err(ApiError::InvalidFilter)
+        ));
     }
 
     #[test]

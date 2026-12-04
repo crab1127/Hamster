@@ -1,6 +1,14 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { assetsApi, collectionsApi, searchApi, tagsApi } from "@/api/assets";
-import type { AssetListResponse, AssetDTO, CollectionDTO, SearchRequest, TagDTO } from "@/api/types";
+import { assetsApi, collectionsApi, searchApi, tagsApi, watchRootsApi } from "@/api/assets";
+import type {
+  AssetListResponse,
+  AssetDTO,
+  CollectionDTO,
+  DuplicateListResponse,
+  SearchRequest,
+  TagDTO,
+  WatchRootDTO,
+} from "@/api/types";
 
 /** 一页 100 条：契合虚拟滚动，也让 `page_size` 远低于服务端上限 200。 */
 export const ASSETS_PAGE_SIZE = 100;
@@ -20,6 +28,8 @@ export const queryKeys = {
   asset: (id: string) => ["assets", "detail", id] as const,
   tags: () => ["tags"] as const,
   collections: () => ["collections"] as const,
+  duplicates: (page: number, pageSize: number) => ["assets", "duplicates", page, pageSize] as const,
+  watchRoots: () => ["watch-roots"] as const,
 };
 
 /** 无限列表：`getNextPageParam` 用服务端返回的 total 判断还有没有下一页。 */
@@ -65,6 +75,24 @@ export function useCollections() {
   return useQuery<CollectionDTO[]>({
     queryKey: queryKeys.collections(),
     queryFn: collectionsApi.list,
+    staleTime: 30_000,
+  });
+}
+
+/** 重复检测按页取，不做无限滚动（后端每组最多 10 条）。 */
+export function useDuplicateGroups(page: number, pageSize = 50) {
+  return useQuery<DuplicateListResponse>({
+    queryKey: queryKeys.duplicates(page, pageSize),
+    queryFn: () => assetsApi.duplicates(page, pageSize),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  });
+}
+
+export function useWatchRoots() {
+  return useQuery<WatchRootDTO[]>({
+    queryKey: queryKeys.watchRoots(),
+    queryFn: watchRootsApi.list,
     staleTime: 30_000,
   });
 }

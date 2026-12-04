@@ -32,6 +32,7 @@ pub const COLLECTION_ASSETS_PATH: &str = "/api/collections/{id}/assets";
 
 // ============ 搜索 ============
 pub const SEARCH_PATH: &str = "/api/search";
+pub const SEARCH_IDS_PATH: &str = "/api/search/ids";
 
 // ============ 监控目录（迭代 05） ============
 pub const WATCH_ROOTS_PATH: &str = "/api/watch-roots";

@@ -1,0 +1,228 @@
+import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@hdm/ui/components/empty";
+import { Skeleton } from "@hdm/ui/components/skeleton";
+import { assetsApi } from "@/api/assets";
+import type { AssetDTO } from "@/api/types";
+import { formatBytes, formatDate, formatDuration } from "@/lib/format";
+
+/** 固定行高：虚拟滚动按这个值估算，不能因“列表就几列”改成不定高。 */
+const ROW_HEIGHT = 52;
+const SKELETON_COUNT = 12;
+
+interface AssetListProps {
+  assets: AssetDTO[];
+  total: number;
+  isLoading: boolean;
+  isFetchingNextPage: boolean;
+  hasNextPage: boolean;
+  onLoadMore: () => void;
+  onRetry?: () => void;
+  error?: string | null;
+  baseUrl?: string;
+  selectedIds: ReadonlySet<string>;
+  /** 与网格共用：上层已实现单击开详情、Ctrl 切换、Shift 区间。 */
+  onSelect: (id: string, event: MouseEvent) => void;
+  /** 复选框只切选中，不开详情。 */
+  onToggle: (id: string) => void;
+  emptyAction?: ReactNode;
+  filtered?: boolean;
+  onClearFilter?: () => void;
+}
+
+/**
+ * 虚拟化列表视图：一次只渲染可视行，多选/区间选择与网格共用上层 selectedIds。
+ * 列表不做列宽拖拽、行内编辑（迭代 08 明确排除）。
+ */
+export function AssetList({
+  assets,
+  total,
+  isLoading,
+  isFetchingNextPage,
+  hasNextPage,
+  onLoadMore,
+  onRetry,
+  error,
+  baseUrl,
+  selectedIds,
+  onSelect,
+  onToggle,
+  emptyAction,
+  filtered = false,
+  onClearFilter,
+}: AssetListProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // oxlint-disable-next-line react/incompatible-library -- useVirtualizer 内部可变，属已知误报
+  const virtualizer = useVirtualizer({
+    count: assets.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 5,
+  });
+  const virtualRows = virtualizer.getVirtualItems();
+
+  // 滚到倒数第二行就开始拉下一页，与 AssetGrid 一致。
+  useEffect(() => {
+    const last = virtualRows[virtualRows.length - 1];
+    if (!last) {
+      return;
+    }
+    if (last.index >= assets.length - 2 && hasNextPage && !isFetchingNextPage) {
+      onLoadMore();
+    }
+  }, [virtualRows, assets.length, hasNextPage, isFetchingNextPage, onLoadMore]);
+
+  return (
+    <div ref={scrollRef} className="h-full overflow-y-auto">
+      <div className="sticky top-0 z-10 grid h-8 grid-cols-[32px_56px_minmax(160px,2fr)_72px_88px_100px_72px_72px_minmax(100px,1fr)_92px] items-center gap-2 border-b border-border bg-background px-4 text-[11px] font-medium text-muted-foreground">
+        <span aria-label="选择" />
+        <span>预览</span>
+        <span>文件名</span>
+        <span>格式</span>
+        <span>大小</span>
+        <span>分辨率</span>
+        <span>时长</span>
+        <span>状态</span>
+        <span>标签</span>
+        <span>创建时间</span>
+      </div>
+
+      {isLoading && (
+        <div className="space-y-1 p-4">
+          {Array.from({ length: SKELETON_COUNT }, (_, index) => (
+            <Skeleton key={index} className="h-[44px] w-full" />
+          ))}
+        </div>
+      )}
+
+      {!isLoading && error && assets.length === 0 && (
+        <div className="flex h-64 items-center justify-center">
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>素材加载失败</EmptyTitle>
+              <EmptyDescription>{error}</EmptyDescription>
+            </EmptyHeader>
+            {onRetry && (
+              <EmptyContent>
+                <button
+                  type="button"
+                  className="border border-border px-3 py-1 text-xs hover:bg-muted"
+                  onClick={onRetry}
+                >
+                  重试
+                </button>
+              </EmptyContent>
+            )}
+          </Empty>
+        </div>
+      )}
+
+      {!isLoading && !error && assets.length === 0 && (
+        <div className="flex h-64 items-center justify-center">
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{filtered ? "没有符合条件的素材" : "还没有素材"}</EmptyTitle>
+              <EmptyDescription>
+                {filtered
+                  ? "换个关键词，或放宽筛选条件试试。"
+                  : "添加文件或文件夹，扫描完成后会自动出现在这里。"}
+              </EmptyDescription>
+            </EmptyHeader>
+            {(filtered ? onClearFilter : undefined) && (
+              <EmptyContent>
+                <button
+                  type="button"
+                  className="border border-border px-3 py-1 text-xs hover:bg-muted"
+                  onClick={onClearFilter}
+                >
+                  清空筛选
+                </button>
+              </EmptyContent>
+            )}
+            {!filtered && emptyAction && <EmptyContent>{emptyAction}</EmptyContent>}
+          </Empty>
+        </div>
+      )}
+
+      {assets.length > 0 && (
+        <>
+          <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+            {virtualRows.map((row) => {
+              const asset = assets[row.index];
+              if (!asset) {
+                return null;
+              }
+              const selected = selectedIds.has(asset.id);
+              return (
+                <div
+                  key={row.key}
+                  role="row"
+                  aria-selected={selected}
+                  onClick={(event) => onSelect(asset.id, event)}
+                  className={`absolute left-0 top-0 grid w-full cursor-pointer grid-cols-[32px_56px_minmax(160px,2fr)_72px_88px_100px_72px_72px_minmax(100px,1fr)_92px] items-center gap-2 border-b border-border px-4 text-xs hover:bg-muted/50 ${
+                    selected ? "bg-primary/10" : ""
+                  }`}
+                  style={{ height: ROW_HEIGHT, transform: `translateY(${row.start}px)` }}
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${asset.file_name}`}
+                    checked={selected}
+                    onClick={(event) => event.stopPropagation()}
+                    onChange={() => onToggle(asset.id)}
+                    className="size-3.5"
+                  />
+                  <span className="flex size-11 items-center justify-center overflow-hidden border border-border bg-muted">
+                    {baseUrl && asset.has_thumbnail ? (
+                      <img
+                        src={assetsApi.thumbnailUrl(baseUrl, asset.id, "small")}
+                        alt=""
+                        loading="lazy"
+                        className="size-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-[10px] text-muted-foreground">无图</span>
+                    )}
+                  </span>
+                  <span className="truncate" title={asset.file_path}>
+                    {asset.file_name}
+                  </span>
+                  <span className="truncate text-muted-foreground">
+                    {(asset.extension ?? "—").toUpperCase()}
+                  </span>
+                  <span className="text-muted-foreground">{formatBytes(asset.file_size)}</span>
+                  <span className="text-muted-foreground">
+                    {asset.width && asset.height ? `${asset.width}×${asset.height}` : "—"}
+                  </span>
+                  <span className="text-muted-foreground">{formatDuration(asset.duration_ms) ?? "—"}</span>
+                  <span className="text-muted-foreground">
+                    {asset.usage_status === 0 ? "未使用" : asset.usage_status === 1 ? "已使用" : "已导出"}
+                  </span>
+                  <span className="truncate text-muted-foreground">
+                    {asset.tags.map((tag) => tag.name).join("、") || "—"}
+                  </span>
+                  <span className="text-muted-foreground">{formatDate(asset.created_at) || "—"}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex h-8 items-center justify-center text-xs text-muted-foreground">
+            {isFetchingNextPage
+              ? "加载中…"
+              : hasNextPage
+                ? `已加载 ${assets.length} / ${total}`
+                : `已全部加载（${total}）`}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { Check, Files, FolderOpen, LayoutGrid, Pencil, Tags, Trash2, X } from "lucide-react";
+import { Check, CopyPlus, Files, FolderOpen, LayoutGrid, Pencil, Radar, Tags, Trash2, X } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,8 +18,10 @@ import { queryKeys } from "@/features/assets/hooks";
 import { TagManager } from "@/features/tags/TagManager";
 import {
   LIBRARY_ALL_PATH,
+  LIBRARY_DUPLICATES_PATH,
   LIBRARY_UNUSED_PATH,
   LIBRARY_USED_PATH,
+  LIBRARY_WATCH_ROOTS_PATH,
   collectionPath,
 } from "./paths";
 import { describeError } from "@/lib/errors";
@@ -28,6 +30,12 @@ const FIXED_ITEMS = [
   { to: LIBRARY_ALL_PATH, label: "全部素材", icon: LayoutGrid, end: true },
   { to: LIBRARY_UNUSED_PATH, label: "未使用", icon: Files, end: false },
   { to: LIBRARY_USED_PATH, label: "已使用", icon: Check, end: false },
+];
+
+/** 维护类入口：也是独立路由页，和素材视图平级。 */
+const TOOL_ITEMS = [
+  { to: LIBRARY_DUPLICATES_PATH, label: "重复文件", icon: CopyPlus, end: true },
+  { to: LIBRARY_WATCH_ROOTS_PATH, label: "监控目录", icon: Radar, end: true },
 ];
 
 const itemClass = (active: boolean) =>
@@ -114,6 +122,21 @@ export function LibrarySidebar() {
 
       <nav className="flex shrink-0 flex-col gap-0.5 px-2 py-2">
         {FIXED_ITEMS.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => itemClass(isActive)}>
+              {({ isActive }) => (
+                <>
+                  <Icon className="size-3.5" aria-hidden />
+                  {item.label}
+                  {isActive && <span className="sr-only">（当前）</span>}
+                </>
+              )}
+            </NavLink>
+          );
+        })}
+        <div className="my-1 border-t border-border" />
+        {TOOL_ITEMS.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => itemClass(isActive)}>

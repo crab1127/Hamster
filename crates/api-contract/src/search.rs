@@ -104,6 +104,14 @@ where
     )
 }
 
+/// `POST /api/search/ids` 响应：只返回命中的 id，不拉完整 DTO。
+/// 用于“按筛选全选”，让“看到的筛选结果”和“选中的结果”共用同一套 WHERE。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchIdsResponse {
+    pub ids: Vec<String>,
+    pub total: i64,
+}
+
 impl From<FilterCondition> for SearchRequest {
     fn from(filter: FilterCondition) -> Self {
         Self {

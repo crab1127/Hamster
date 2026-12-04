@@ -232,10 +232,14 @@ export function conditionToFilter(condition: FilterCondition): LibraryFilter {
 
 // ============ URL ============
 
+/** 素材浏览视图；grid 是默认值，URL 里省略。 */
+export type LibraryViewMode = "grid" | "list";
+
 export interface LibraryUrlState {
   filter: LibraryFilter;
   sort: SortField;
   order: SortOrder;
+  view: LibraryViewMode;
 }
 
 const SORT_FIELDS: SortField[] = ["created_at", "file_name", "file_size", "duration_ms"];
@@ -274,6 +278,7 @@ export function readUrlState(search: string): LibraryUrlState {
       color: sanitizeHex(params.get("color") ?? ""),
     },
     ...readSort(params),
+    view: params.get("view") === "list" ? "list" : "grid",
   };
 }
 
@@ -317,6 +322,7 @@ export function urlStateToParams(state: LibraryUrlState): URLSearchParams {
 
   if (state.sort !== DEFAULT_SORT.sort) params.set("sort", state.sort);
   if (state.order !== DEFAULT_SORT.order) params.set("order", state.order);
+  if (state.view === "list") params.set("view", "list");
 
   return params;
 }

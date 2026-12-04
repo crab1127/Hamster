@@ -3,8 +3,8 @@
 > 更新规则：每轮完成后勾选对应里程碑，并把顶部“当前迭代”改成下一轮。
 > 只记状态，不写实现细节；设计与取舍写 [`DECISIONS.md`](./DECISIONS.md)。
 
-**当前迭代**：全部迭代完成（00 ~ 07）
-**最后更新**：2026-12-03
+**当前迭代**：全部迭代完成（00 ~ 08）
+**最后更新**：2026-12-04
 
 ---
 
@@ -19,6 +19,7 @@
 | 05 | 文件夹监控 | ✅ 完成 | 2026-12-03 | AI + 本地验收 |
 | 06 | 桌面壳集成 | ✅ 完成 | 2026-12-03 | AI + 待人工 GUI 复验 |
 | 07 | 前端素材库 | ✅ 完成 | 2026-12-03 | AI + headless 浏览器实测 |
+| 08 | 前端能力补齐与整理效率 | ✅ 完成 | 2026-12-04 | AI + headless 浏览器实测 |
 
 状态：⬜ 未开始 / 🟨 进行中 / ✅ 完成 / ⛔ 阻塞
 
@@ -121,6 +122,35 @@
 - [x] 每个菜单一个路由：`/library/index`、`/library/unused`、`/library/used`、`/library/collections/:id`
 - [x] `routeGenerator` 支持最近祖先布局 + 相对路径 + 跳过动态默认页
 - [x] `/index` 保留为兼容跳转
+
+## 迭代 08 — 前端能力补齐与整理效率
+
+**第 1 批：重复检测页**
+- [x] `pages/library/duplicates.tsx` + 侧栏入口（独立路由）
+- [x] 分组摘要（组数 / 可节省空间 / full_hash 短串 / 单项大小 / 文件数）
+- [x] 每组预选第一条为保留项，可改选；其余走批量删除
+- [x] 删除二次确认：默认只从库移除，勾“同时删磁盘文件”才传 `delete_file: true`
+- [x] 删除后失效 `["assets"]` + 重复 query，分页按钮、空态与 >10 条提示
+
+**第 2 批：监控目录页**
+- [x] `pages/library/watch-roots.tsx` + 侧栏入口（独立路由）
+- [x] `watchRootsApi` 封装（list / create / remove）+ `useWatchRoots`
+- [x] 列表（路径 / 递归徽标 / 创建时间）+ 浏览器手输路径 + 桌面原生选目录
+- [x] 错误码映射（`INVALID_PATH` 显示后端 message、`DUPLICATE_WATCH_ROOT` → “该目录已在监控中”）
+- [x] 删除二次确认（只停监控，不动素材与文件）+ 失效 `["watch-roots"]`
+
+**第 3 批：列表视图 + 按筛选全选**
+- [x] `AssetList.tsx`：固定行高 52 / overscan=5 / 虚拟滚动 / 固定 10 列
+- [x] 网格/列表切换按钮，URL `view=list`（grid 省略），深链可还原；选择跨视图保留
+- [x] 工具条“选择全部结果（N）”+ 二次确认 + `POST /api/search/ids` 取全量 id
+- [x] `chunkIds` 公共分批 helper，全选结果走 500 分批批量（SelectionBar 复用）
+- [x] 契约同步：`SEARCH_IDS_PATH` / `SearchIdsResponse`（Rust + TS 镜像）
+- [x] 服务端 `run_search_ids` / `execute_search_ids` 复用 `push_where`，空 body 兼容 + 非法筛选 400
+
+**验收**
+- [x] `cargo check` / `cargo test`（145 passed）/ `cargo clippy`（0 warning）/ `cargo fmt`
+- [x] `pnpm --filter web build` + `lint`（0 error，4 既有 warning）
+- [x] headless Chrome + CDP 实测 15 项：重复页 4/4、监控页 4/4、列表与全选 4/4、ids 接口 3 项 API 断言
 
 ---
 

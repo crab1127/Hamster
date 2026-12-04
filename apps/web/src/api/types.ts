@@ -184,6 +184,12 @@ export interface SearchRequest extends FilterCondition {
   page_size?: number;
 }
 
+/** POST /api/search/ids 响应：只含 id，不拉完整素材详情。 */
+export interface SearchIdsResponse {
+  ids: string[];
+  total: number;
+}
+
 // ============ 监控目录（迭代 05） ============
 export interface WatchRootDTO {
   id: string;

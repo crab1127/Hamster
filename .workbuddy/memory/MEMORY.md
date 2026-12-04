@@ -2,7 +2,7 @@
 
 ## 文档与开发方式
 
-- 开发任务书在 `docs/iterations/`：`00-基线` + 01~07 迭代文档；开工先读基线，再读当前迭代。
+- 开发任务书在 `docs/iterations/`：`00-基线` + 01~08 迭代文档（08 已完成）；开工先读基线，再读当前迭代。
 - `docs/项目整体需求与架构.md` 只作背景与长期规划，不作为逐条任务清单。
 - 进度写 `docs/PROGRESS.md`，技术取舍写 `docs/DECISIONS.md`（ADR，编号递增，不翻案）。
 - 任何与迭代文档冲突的实现：先改文档，再改代码。
@@ -39,7 +39,9 @@
 - 本机 `localhost` 可能先解析到 `::1` 而命中别的服务，验收统一写 `127.0.0.1`。
 - 前端是「布局 + 独立路由」：`pages/library/_layout.tsx`（`LibraryShell`：侧栏 + Outlet + ScanToast + SSE 提示）下挂 `/library/index`、`/library/unused`、`/library/used`、`/library/collections/:id`；侧栏用 `NavLink`，`/index` 只是兼容跳转（D-046）。网格用原生 `overflow-y-auto` + `@tanstack/react-virtual` 固定行高（190+12），列数按 `ResizeObserver` 宽度算，滚动容器必须始终挂载（D-043）。
 - 数据源只有一个 hook：`useLibraryAssets(source)`，`{kind:"all"}` 走 `/api/assets`、`{kind:"search"}` 走 `/api/search`（page_size=100）；缩略图 `assetsApi.thumbnailUrl(baseUrl, id, size)`，baseUrl 由 `useApiBaseUrl()` 给。queryKey 统一挂 `["assets", …]`，`invalidateQueries(["assets"])` 靠前缀命中。
-- 筛选状态以 URL 为唯一事实源（`filters.ts`），写入用 `navigate(..., {replace:true})`（HashRouter 下直接改 `window.history` 会冲掉 hash）；数字字段存字符串。集合条件与 URL 附加条件**叠加**（`mergeFilter`，非空覆盖），面板只编辑附加条件，不再「改条件就退出集合」；仍不调 `/api/collections/{id}/assets`（D-044/047）。
+- 筛选状态以 URL 为唯一事实源（`filters.ts`），写入用 `navigate(..., {replace:true})`（HashRouter 下直接改 `window.history` 会冲掉 hash）；数字字段存字符串。集合条件与 URL 附加条件**叠加**（`mergeFilter`，非空覆盖），面板只编辑附加条件，不再「改条件就退出集合」；仍不调 `/api/collections/{id}/assets`（D-044/047）。`view=list` 也进 URL（grid 省略）。
+- 实际跑在 BrowserRouter：NavLink href 是 `/library/xxx`（无 `#`）、读 `location.search` 不是 `location.hash`（CDP 断言注意）。批量分批统一用 `lib/batch.ts` 的 `chunkIds`（500/500/1），SelectionBar 与全选结果共用。
+- `/api/search/ids`（D-050/051）只取当前筛选命中 id、忽略 page/sort、固定按 created_at+id 排序，复用 `push_where` 保证与 `/api/search` 同 total；全选结果是 id 集合，SelectionBar 不关心顺序。
 - `routeGenerator` 按「最近祖先布局」挂页面并把子路径相对化；layout 的默认页重定向必须跳过含 `:`/`*` 的子路由（D-049）。
 - `appRouter` 的默认页重定向必须保留 query（`RedirectKeepingSearch`），否则 `/index` 会把 `?q=` 吃掉（已修，勿改回裸 `Navigate to`）。
 - 前端验收的静态托管必须支持 SPA 回落（`/index?x=1` → index.html）；`python -m http.server` 不行，用 `C:/Users/crab1/AppData/Local/Temp/mf-demo/spa_server.py` 那种写法。

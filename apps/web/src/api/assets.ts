@@ -12,17 +12,20 @@ import type {
   CollectionDTO,
   CreateCollectionRequest,
   CreateTagRequest,
+  CreateWatchRootRequest,
   DuplicateListResponse,
   HealthResponse,
   ScanRequest,
   ScanResponse,
   ScanStatusResponse,
+  SearchIdsResponse,
   SearchRequest,
   TagDTO,
   ThumbnailSize,
   UpdateAssetRequest,
   UpdateCollectionRequest,
   UpdateTagRequest,
+  WatchRootDTO,
 } from "./types";
 
 const PREFIX = "/api";
@@ -44,6 +47,9 @@ const PATHS = {
   collection: (id: string) => `${PREFIX}/collections/${encodeURIComponent(id)}`,
   collectionAssets: (id: string) => `${PREFIX}/collections/${encodeURIComponent(id)}/assets`,
   search: `${PREFIX}/search`,
+  searchIds: `${PREFIX}/search/ids`,
+  watchRoots: `${PREFIX}/watch-roots`,
+  watchRoot: (id: string) => `${PREFIX}/watch-roots/${encodeURIComponent(id)}`,
   scan: `${PREFIX}/assets/scan`,
   scanStatus: (scanId: string) =>
     `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/status`,
@@ -148,6 +154,19 @@ export const searchApi = {
   /** 有 query / 筛选条件时走这个接口，不要和 `assetsApi.list` 混用。 */
   search: (request: SearchRequest) =>
     apiFetch<AssetListResponse>(PATHS.search, { method: "POST", body: request }),
+
+  /** 按筛选全选：只取命中的 id，不拉完整 DTO。 */
+  ids: (request: SearchRequest) =>
+    apiFetch<SearchIdsResponse>(PATHS.searchIds, { method: "POST", body: request }),
+};
+
+export const watchRootsApi = {
+  list: () => apiFetch<WatchRootDTO[]>(PATHS.watchRoots),
+
+  create: (req: CreateWatchRootRequest) =>
+    apiFetch<WatchRootDTO>(PATHS.watchRoots, { method: "POST", body: req }),
+
+  remove: (id: string) => apiFetch<void>(PATHS.watchRoot(id), { method: "DELETE" }),
 };
 
 export const systemApi = {

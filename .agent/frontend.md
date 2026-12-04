@@ -15,6 +15,8 @@
 | `pages/docs/[[...slug]].tsx` | `/docs/*`，零段或多段 |
 | `pages/(admin)/users.tsx` | `/users`，`(group)` 不进 URL |
 | `pages/assets/_layout.tsx` | 作为 `/assets` 的布局 |
+| `pages/assets/user.@.tsx` | `/assets/user`，跳过全部祖先布局 |
+| `pages/assets/library/user.@1.tsx` | `/assets/library/user`，跳过 1 个祖先布局 |
 | `pages/_components/foo.tsx` | 不生成路由（`_` 开头） |
 
 补充：
@@ -24,6 +26,7 @@
 - **不要删除 `404.tsx`**，否则 `*` 会不断重定向到 `/404`，形成循环。
 - 通配符必须在路径末尾，且只能有一个。
 - 不要手写路由表；新增页面就新增文件。
+- `.@` / `.@N` 只写在**文件名**上，URL 不变；`N` 按 `_layout` 层数计，不是路径段。同一路径不要同时存在带/不带标记的文件。
 
 ## API 调用
 

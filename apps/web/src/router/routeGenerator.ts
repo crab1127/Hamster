@@ -8,6 +8,8 @@
  * - [[...slug]].tsx → /* ，零段或多段
  * - (group) 目录不进 URL
  * - _ 开头的段不进路由（_layout.tsx 除外，只做布局）
+ * - name.@.tsx      → 同 URL，跳过全部祖先布局
+ * - name.@N.tsx     → 同 URL，跳过 N 个祖先布局（按 layout 层数）
  *
  * 同样识别 .jsx。
  */
@@ -17,6 +19,8 @@ const REQUIRED_SPLAT = /^\[\.\.\.([A-Za-z_][\w]*)\]$/;
 const PARAM = /^\[([A-Za-z_][\w]*)\]$/;
 const ROUTE_GROUP = /^\([^/]+\)$/;
 const PAGE_EXT = /\.(tsx|jsx)$/;
+/** 文件名后缀：`.@` 全跳过，`.@1` / `.@2` … 跳过 N 个祖先布局。 */
+const NO_LAYOUT_MARK = /\.@(\d*)$/;
 
 export type PageLoader = () => Promise<unknown>;
 
@@ -36,7 +40,11 @@ export type AppRoute = {
 type ParsedRoute = {
   path: string;
   splat: SplatInfo | null;
+  /** 0 = 最近祖先；N = 再跳过 N 个 layout；Infinity = 全部跳过。 */
+  skipLayouts: number;
 };
+
+type PageRoute = AppRoute & { skipLayouts: number };
 
 /**
  * 获取所有页面文件并生成路由配置
@@ -73,15 +81,18 @@ export function generateRoutes(
   // 页面挂到**最近的祖先布局**上，而不是只认直接父目录。
   // 这样 `library/collections/[id].tsx` 即使中间没有 `collections/_layout.tsx`，
   // 也能落在 `library/_layout.tsx` 的两栏壳里。
+  // `name.@.tsx` / `name.@N.tsx` 可按层跳过祖先布局，URL 不变。
   Object.keys(pageFiles).forEach((path) => {
     const loader = pageFiles[path];
     if (!loader) return;
-    const route = createRouteFromPath(path, loader);
-    if (!route?.path) return;
-    const ancestor = findAncestorLayout(route.path, layoutRoutes);
+    const page = createRouteFromPath(path, loader);
+    const pagePath = page?.path;
+    if (!page || !pagePath) return;
+    const { skipLayouts, ...route } = page;
+    const ancestor = findAncestorLayout(pagePath, layoutRoutes, skipLayouts);
     if (ancestor) {
       const children = ensureChildren(ancestor.route);
-      children.push({ ...route, path: toChildPath(route.path, ancestor.base) });
+      children.push({ ...route, path: toChildPath(pagePath, ancestor.base) });
     } else {
       routes.push(route);
     }
@@ -187,6 +198,20 @@ function isLayoutFile(filePath: string) {
   return /(?:^|\/)_layout\.(tsx|jsx)$/.test(relative);
 }
 
+function stripSkipLayoutMark(segment: string): {
+  segment: string;
+  skipLayouts: number;
+} {
+  const match = segment.match(NO_LAYOUT_MARK);
+  if (!match) return { segment, skipLayouts: 0 };
+  const digits = match[1] ?? "";
+  const skipLayouts = digits === "" ? Number.POSITIVE_INFINITY : Number(digits);
+  return {
+    segment: segment.slice(0, -match[0].length),
+    skipLayouts,
+  };
+}
+
 /**
  * 把 pages 下的相对路径解析成 React Router 路径。
  * 非法文件（私有段、通配不在末尾、不认识的括号）返回 null。
@@ -211,8 +236,20 @@ function parseRoutePath(
 
   const segments: string[] = [];
   let splat: SplatInfo | null = null;
+  let skipLayouts = 0;
 
-  for (const segment of rawSegments) {
+  for (let i = 0; i < rawSegments.length; i++) {
+    let segment = rawSegments[i];
+    if (!segment) continue;
+
+    // `.@` / `.@N` 只作用在文件名（最后一段），目录段不认。
+    if (!layout && i === rawSegments.length - 1) {
+      const stripped = stripSkipLayoutMark(segment);
+      segment = stripped.segment;
+      skipLayouts = stripped.skipLayouts;
+      if (!segment) return null;
+    }
+
     if (ROUTE_GROUP.test(segment)) {
       continue;
     }
@@ -252,25 +289,28 @@ function parseRoutePath(
   return {
     path: segments.length === 0 ? "/" : `/${segments.join("/")}`,
     splat,
+    skipLayouts,
   };
 }
 
 function routeFromParsed(
   parsed: ParsedRoute | null,
   componentImporter: PageLoader,
-): AppRoute | null {
+): PageRoute | null {
   if (!parsed) return null;
 
   if (parsed.path === "/404" && !parsed.splat) {
     return {
       path: "*",
       element: componentImporter,
+      skipLayouts: parsed.skipLayouts,
     };
   }
 
-  const route: AppRoute = {
+  const route: PageRoute = {
     path: parsed.path,
     element: componentImporter,
+    skipLayouts: parsed.skipLayouts,
   };
   if (parsed.splat) {
     route.splat = parsed.splat;
@@ -285,13 +325,20 @@ function createLayoutRouteFromPath(
   filePath: string,
   componentImporter: PageLoader,
 ): AppRoute | null {
-  const route = routeFromParsed(
-    parseRoutePath(filePath, { layout: true }),
-    componentImporter,
-  );
-  if (!route) return null;
-  route.children = [];
-  return route;
+  const parsed = parseRoutePath(filePath, { layout: true });
+  if (!parsed) return null;
+  if (parsed.path === "/404" && !parsed.splat) {
+    return {
+      path: "*",
+      element: componentImporter,
+      children: [],
+    };
+  }
+  return {
+    path: parsed.path,
+    element: componentImporter,
+    children: [],
+  };
 }
 
 /**
@@ -300,7 +347,7 @@ function createLayoutRouteFromPath(
 function createRouteFromPath(
   filePath: string,
   componentImporter: PageLoader,
-): AppRoute | null {
+): PageRoute | null {
   if (isLayoutFile(filePath)) return null;
   return routeFromParsed(
     parseRoutePath(filePath, { layout: false }),
@@ -329,19 +376,25 @@ function ensureChildren(route: AppRoute): AppRoute[] {
 }
 
 /**
- * 找最近祖先布局（不包含自身）。
- * `/library/collections/:id` 会返回 `/library` 的布局，base 用于把绝对路径改成相对子路径。
+ * 找祖先布局（不包含自身）。
+ * `skip`：在命中前再跳过几个 layout（按 layout 层，不是路径段）。
+ * `Infinity` 表示全部跳过。`/library/collections/:id` 默认返回 `/library`。
  */
 function findAncestorLayout(
   path: string,
   layouts: Map<string, AppRoute>,
+  skip = 0,
 ): { route: AppRoute; base: string } | null {
   if (!path || path === "/" || path === "*") return null;
 
   let cursor = getParentPath(path);
+  let skipped = 0;
   while (cursor) {
     const found = layouts.get(cursor);
-    if (found) return { route: found, base: cursor };
+    if (found) {
+      if (skipped >= skip) return { route: found, base: cursor };
+      skipped++;
+    }
     if (cursor === "/") return null;
     cursor = getParentPath(cursor);
   }

@@ -16,10 +16,8 @@ import { toast } from "@hdm/ui/components/toast";
 import { assetsApi } from "@/api/assets";
 import type { BatchRequest, BatchResponse, TagDTO } from "@/api/types";
 import { TagPicker } from "@/features/tags/TagPicker";
+import { chunkIds } from "@/lib/batch";
 import { describeError } from "@/lib/errors";
-
-/** 服务端单次批量上限；超了就分批发，不静默截断。 */
-const BATCH_LIMIT = 500;
 
 interface SelectionBarProps {
   selectedIds: string[];
@@ -40,10 +38,7 @@ export function SelectionBar({ selectedIds, tags, onClear, onDone }: SelectionBa
     setError(null);
     setResult(null);
 
-    const chunks: string[][] = [];
-    for (let index = 0; index < selectedIds.length; index += BATCH_LIMIT) {
-      chunks.push(selectedIds.slice(index, index + BATCH_LIMIT));
-    }
+    const chunks = chunkIds(selectedIds);
 
     let affected = 0;
     let skipped = 0;

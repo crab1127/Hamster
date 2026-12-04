@@ -22,13 +22,13 @@ use futures_util::StreamExt;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
     CollectionDTO, CreateCollectionRequest, CreateTagRequest, CreateWatchRootRequest,
-    DuplicateListResponse, ScanRequest, ScanResponse, ScanStatusResponse, SearchRequest, SortField,
-    SortOrder, TagDTO, ThumbnailSize, UpdateAssetRequest, UpdateCollectionRequest,
-    UpdateTagRequest, WatchRootDTO, ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_PATH,
-    ASSET_BY_ID_PATH, ASSET_TAGS_PATH, ASSET_TAG_BY_ID_PATH, ASSET_THUMBNAIL_PATH,
-    COLLECTIONS_PATH, COLLECTION_ASSETS_PATH, COLLECTION_BY_ID_PATH, EVENTS_PATH, SCAN_CANCEL_PATH,
-    SCAN_PATH, SCAN_STATUS_PATH, SEARCH_PATH, TAGS_PATH, TAG_BY_ID_PATH, WATCH_ROOTS_PATH,
-    WATCH_ROOT_BY_ID_PATH,
+    DuplicateListResponse, ScanRequest, ScanResponse, ScanStatusResponse, SearchIdsResponse,
+    SearchRequest, SortField, SortOrder, TagDTO, ThumbnailSize, UpdateAssetRequest,
+    UpdateCollectionRequest, UpdateTagRequest, WatchRootDTO, ASSETS_BATCH_PATH,
+    ASSETS_DUPLICATES_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_TAGS_PATH, ASSET_TAG_BY_ID_PATH,
+    ASSET_THUMBNAIL_PATH, COLLECTIONS_PATH, COLLECTION_ASSETS_PATH, COLLECTION_BY_ID_PATH,
+    EVENTS_PATH, SCAN_CANCEL_PATH, SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
+    TAGS_PATH, TAG_BY_ID_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH,
 };
 use serde::Deserialize;
 use tokio_stream::{wrappers::errors::BroadcastStreamRecvError, wrappers::BroadcastStream};
@@ -94,6 +94,7 @@ pub fn router() -> Router<AppState> {
         .route(COLLECTION_ASSETS_PATH, get(collection_assets))
         // ============ 搜索 / SSE ============
         .route(SEARCH_PATH, post(search_assets))
+        .route(SEARCH_IDS_PATH, post(search_asset_ids))
         .route(EVENTS_PATH, get(events))
         // ============ 监控目录 ============
         .route(
@@ -402,22 +403,36 @@ async fn collection_assets(
 
 // ============ 搜索 ============
 
-/// `POST /api/search`。空 body 与 `{}` 等价：全部未删除素材。
+/// 搜索类接口共用的请求体解析：空 body 与 `{}` 等价。
 ///
-/// 这里手动读 `Bytes` 而不是 `Json<SearchRequest>`：后者对空 body 会直接 400，
+/// 手动读 `Bytes` 而不是 `Json<SearchRequest>`：后者对空 body 会直接 400，
 /// 而契约要求“空 body 也能查”。
+fn parse_search_request(body: &Bytes) -> Result<SearchRequest, ApiError> {
+    if body.is_empty() {
+        Ok(SearchRequest::default())
+    } else {
+        serde_json::from_slice(body)
+            .map_err(|error| ApiError::InvalidRequest(format!("搜索条件解析失败: {error}")))
+    }
+}
+
+/// `POST /api/search`。空 body 与 `{}` 等价：全部未删除素材。
 async fn search_assets(
     State(state): State<AppState>,
     body: Bytes,
 ) -> Result<Json<AssetListResponse>, ApiError> {
-    let request: SearchRequest = if body.is_empty() {
-        SearchRequest::default()
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|error| ApiError::InvalidRequest(format!("搜索条件解析失败: {error}")))?
-    };
-
+    let request = parse_search_request(&body)?;
     Ok(Json(search::execute_search(&state.db, request).await?))
+}
+
+/// `POST /api/search/ids`：只返回当前筛选命中的素材 id，供“按筛选全选”使用。
+/// 与 `/api/search` 共用同一套 WHERE 与空 body 兼容写法。
+async fn search_asset_ids(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Json<SearchIdsResponse>, ApiError> {
+    let request = parse_search_request(&body)?;
+    Ok(Json(search::execute_search_ids(&state.db, request).await?))
 }
 
 // ============ 监控目录 ============

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { BookmarkPlus } from "lucide-react";
+import { BookmarkPlus, LayoutGrid, List } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -11,12 +11,13 @@ import {
   DialogTitle,
 } from "@hdm/ui/components/dialog";
 import { Button } from "@hdm/ui/components/button";
-import { collectionsApi } from "@/api/assets";
+import { collectionsApi, searchApi } from "@/api/assets";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
-import type { AssetDTO } from "@/api/types";
+import type { AssetDTO, SearchRequest } from "@/api/types";
 import { AddAssetsButton } from "@/features/assets/AddAssetsButton";
 import { AssetDetailDrawer } from "@/features/assets/AssetDetailDrawer";
 import { AssetGrid } from "@/features/assets/AssetGrid";
+import { AssetList } from "@/features/assets/AssetList";
 import { SelectionBar } from "@/features/assets/SelectionBar";
 import {
   queryKeys,
@@ -43,6 +44,7 @@ import {
   type LibraryFilter,
 } from "@/features/search/filters";
 import { describeError } from "@/lib/errors";
+import { toast } from "@hdm/ui/components/toast";
 
 export type LibraryScope = "all" | "unused" | "used" | "collection";
 
@@ -132,6 +134,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [selectAllOpen, setSelectAllOpen] = useState(false);
 
   const anchorRef = useRef<string | null>(null);
   const assetsRef = useRef<AssetDTO[]>(assets);
@@ -180,6 +183,19 @@ export function LibraryView({ scope }: LibraryViewProps) {
     }
 
     setDetailId(id);
+  }, []);
+
+  /** 列表复选框：只切选中，不动 anchor，也不开详情。 */
+  const handleToggle = useCallback((id: string) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
   }, []);
 
   const selectAllLoaded = useCallback(() => {
@@ -233,6 +249,36 @@ export function LibraryView({ scope }: LibraryViewProps) {
     onError: (cause) => setSaveError(describeError(cause)),
   });
 
+  /** 全选当前筛选结果：取 id 后交给 SelectionBar 分批批量；选择由 500 分批逻辑兜底。 */
+  const selectAllResults = useMutation({
+    mutationFn: () => {
+      const request: SearchRequest = source.kind === "search" ? { ...source.request } : {};
+      if (forcedStatus !== undefined) {
+        request.usage_status = forcedStatus;
+      }
+      // 排序/分页对“选哪些”无影响，去掉以免和 ids 接口的稳定顺序混淆。
+      delete request.sort;
+      delete request.order;
+      delete request.page;
+      delete request.page_size;
+      return searchApi.ids(request);
+    },
+    onSuccess: (response) => {
+      anchorRef.current = null;
+      setSelectedIds(new Set(response.ids));
+      setSelectAllOpen(false);
+      toast.add({
+        title: "已选择全部结果",
+        description: `已选中 ${response.total} 项，批量操作会按 500 条分批执行`,
+        type: "success",
+      });
+    },
+    onError: (cause) => {
+      setSelectAllOpen(false);
+      toast.add({ title: "全选失败", description: describeError(cause), type: "error" });
+    },
+  });
+
   const title =
     collection?.name ??
     (scope === "unused" ? "未使用" : scope === "used" ? "已使用" : "全部素材");
@@ -258,6 +304,32 @@ export function LibraryView({ scope }: LibraryViewProps) {
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <div className="flex border border-input" role="group" aria-label="视图模式">
+              <button
+                type="button"
+                aria-label="网格视图"
+                aria-pressed={urlState.view === "grid"}
+                title="网格视图"
+                onClick={() => setUrlState((previous) => ({ ...previous, view: "grid" }))}
+                className={`flex h-8 w-8 items-center justify-center ${
+                  urlState.view === "grid" ? "bg-foreground text-background" : "text-muted-foreground"
+                }`}
+              >
+                <LayoutGrid className="size-3.5" aria-hidden />
+              </button>
+              <button
+                type="button"
+                aria-label="列表视图"
+                aria-pressed={urlState.view === "list"}
+                title="列表视图"
+                onClick={() => setUrlState((previous) => ({ ...previous, view: "list" }))}
+                className={`flex h-8 w-8 items-center justify-center ${
+                  urlState.view === "list" ? "bg-foreground text-background" : "text-muted-foreground"
+                }`}
+              >
+                <List className="size-3.5" aria-hidden />
+              </button>
+            </div>
             <Button
               variant="ghost"
               size="sm"
@@ -265,6 +337,15 @@ export function LibraryView({ scope }: LibraryViewProps) {
               onClick={allLoadedSelected ? clearSelection : selectAllLoaded}
             >
               {allLoadedSelected ? "取消全选" : "全选已加载"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={total === 0 || selectAllResults.isPending}
+              onClick={() => setSelectAllOpen(true)}
+              title="选中当前筛选条件下的全部结果（跨页）"
+            >
+              {selectAllResults.isPending ? "选择中…" : `选择全部结果（${total}）`}
             </Button>
             <AddAssetsButton />
           </div>
@@ -340,22 +421,42 @@ export function LibraryView({ scope }: LibraryViewProps) {
       />
 
       <div className="min-h-0 flex-1">
-        <AssetGrid
-          assets={assets}
-          total={total}
-          isLoading={query.isLoading}
-          isFetchingNextPage={query.isFetchingNextPage}
-          hasNextPage={Boolean(query.hasNextPage)}
-          onLoadMore={() => void query.fetchNextPage()}
-          onRetry={() => void query.refetch()}
-          error={query.error ? describeError(query.error) : null}
-          baseUrl={baseUrl}
-          selectedIds={selectedIds}
-          onSelect={handleSelect}
-          emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
-          filtered={filtered}
-          onClearFilter={() => setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }))}
-        />
+        {urlState.view === "list" ? (
+          <AssetList
+            assets={assets}
+            total={total}
+            isLoading={query.isLoading}
+            isFetchingNextPage={query.isFetchingNextPage}
+            hasNextPage={Boolean(query.hasNextPage)}
+            onLoadMore={() => void query.fetchNextPage()}
+            onRetry={() => void query.refetch()}
+            error={query.error ? describeError(query.error) : null}
+            baseUrl={baseUrl}
+            selectedIds={selectedIds}
+            onSelect={handleSelect}
+            onToggle={handleToggle}
+            emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
+            filtered={filtered}
+            onClearFilter={() => setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }))}
+          />
+        ) : (
+          <AssetGrid
+            assets={assets}
+            total={total}
+            isLoading={query.isLoading}
+            isFetchingNextPage={query.isFetchingNextPage}
+            hasNextPage={Boolean(query.hasNextPage)}
+            onLoadMore={() => void query.fetchNextPage()}
+            onRetry={() => void query.refetch()}
+            error={query.error ? describeError(query.error) : null}
+            baseUrl={baseUrl}
+            selectedIds={selectedIds}
+            onSelect={handleSelect}
+            emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
+            filtered={filtered}
+            onClearFilter={() => setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }))}
+          />
+        )}
       </div>
 
       {selectedIds.size > 0 && (
@@ -408,6 +509,29 @@ export function LibraryView({ scope }: LibraryViewProps) {
               onClick={() => saveCollection.mutate(saveName.trim())}
             >
               保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={selectAllOpen} onOpenChange={setSelectAllOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>选择全部结果？</DialogTitle>
+            <DialogDescription>
+              将选择当前条件下的 {total} 项（跨页）；批量操作会按 500 条分批执行。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" size="sm" onClick={() => setSelectAllOpen(false)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              disabled={selectAllResults.isPending}
+              onClick={() => selectAllResults.mutate()}
+            >
+              选择全部
             </Button>
           </DialogFooter>
         </DialogContent>
