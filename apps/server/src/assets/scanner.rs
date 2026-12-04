@@ -33,6 +33,7 @@ use crate::{
 use super::{
     analysis::{JOB_COLOR, JOB_HASH_FULL, JOB_THUMBNAIL},
     color,
+    embed::{self, JOB_EMBED},
     events::{ScanDonePayload, ScanProgressPayload, SseEvent},
     hash, search, thumbnail,
 };
@@ -684,17 +685,20 @@ async fn attach_project(
 /// 入队本轮需要的分析任务。
 ///
 /// `color` 只对图片入队：视频/音频进队列只会被 worker 立刻跳过，白占调度。
+/// `embed` 对图片/视频入队；未启用 CLIP 时任务会 skip，启用后启动回填会补。
 async fn enqueue_default_jobs(
     pool: &SqlitePool,
     asset_id: &str,
     extension: Option<&str>,
     now: &str,
 ) -> Result<(), sqlx::Error> {
-    let jobs: &[(&str, i32)] = if color::is_supported_extension(extension) {
-        &[(JOB_THUMBNAIL, 10), (JOB_HASH_FULL, 5), (JOB_COLOR, 3)]
-    } else {
-        &[(JOB_THUMBNAIL, 10), (JOB_HASH_FULL, 5)]
-    };
+    let mut jobs: Vec<(&str, i32)> = vec![(JOB_THUMBNAIL, 10), (JOB_HASH_FULL, 5)];
+    if color::is_supported_extension(extension) {
+        jobs.push((JOB_COLOR, 3));
+    }
+    if embed::is_embeddable_extension(extension) {
+        jobs.push((JOB_EMBED, embed::EMBED_PRIORITY));
+    }
 
     for (job_type, priority) in jobs {
         sqlx::query(
@@ -943,6 +947,7 @@ mod tests {
             types,
             vec![
                 "color".to_string(),
+                "embed".to_string(),
                 "hash_full".to_string(),
                 "thumbnail".to_string()
             ]
@@ -962,6 +967,13 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(color_jobs, 0, "视频不该入颜色任务");
+
+        let embed_jobs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'embed'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(embed_jobs, 1, "视频应入 embed（等缩略图）");
     }
 
     #[test]

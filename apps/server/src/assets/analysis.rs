@@ -21,6 +21,7 @@ use crate::{db::Db, utils::now_rfc3339};
 
 use super::{
     color,
+    embed::{self, ClipService, EncodePathPending, JOB_EMBED},
     events::{AnalysisDonePayload, AnalysisFailedPayload, SseEvent},
     hash,
     models::JobRow,
@@ -165,10 +166,13 @@ pub struct AnalysisWorker {
     ffmpeg_path: Option<PathBuf>,
     thumbnail_dir: PathBuf,
     events: broadcast::Sender<SseEvent>,
+    clip: Arc<ClipService>,
     sem_total: Arc<Semaphore>,
     sem_image: Arc<Semaphore>,
     sem_video: Arc<Semaphore>,
     sem_hash: Arc<Semaphore>,
+    /// ONNX Session 互斥，同时只跑 1 个 embed。
+    sem_embed: Arc<Semaphore>,
     stopped: AtomicBool,
 }
 
@@ -178,16 +182,19 @@ impl AnalysisWorker {
         ffmpeg_path: Option<PathBuf>,
         thumbnail_dir: PathBuf,
         events: broadcast::Sender<SseEvent>,
+        clip: Arc<ClipService>,
     ) -> Self {
         Self {
             db,
             ffmpeg_path,
             thumbnail_dir,
             events,
+            clip,
             sem_total: Arc::new(Semaphore::new(16)),
             sem_image: Arc::new(Semaphore::new(8)),
             sem_video: Arc::new(Semaphore::new(2)),
             sem_hash: Arc::new(Semaphore::new(4)),
+            sem_embed: Arc::new(Semaphore::new(1)),
             stopped: AtomicBool::new(false),
         }
     }
@@ -262,11 +269,17 @@ impl AnalysisWorker {
             JOB_THUMBNAIL => self.run_thumbnail(&job).await,
             JOB_HASH_FULL => self.run_hash_full(&job).await,
             JOB_COLOR => self.run_color(&job).await,
+            JOB_EMBED => self.run_embed(&job).await,
             other => Err(JobFailure::Fatal(format!("未知任务类型: {other}"))),
         };
 
         match result {
-            Ok(payload) => self.mark_done(&job, payload).await,
+            Ok(payload) => {
+                self.mark_done(&job, payload).await;
+                if job.job_type == JOB_THUMBNAIL {
+                    self.maybe_enqueue_embed_after_thumbnail(&job.asset_id).await;
+                }
+            }
             Err(failure) => self.handle_failure(&job, failure).await,
         }
     }
@@ -431,6 +444,93 @@ impl AnalysisWorker {
         }))
     }
 
+    async fn run_embed(&self, job: &JobRow) -> Result<serde_json::Value, JobFailure> {
+        if !self.clip.is_clip_enabled() {
+            return Ok(serde_json::json!({ "skipped": "clip_disabled" }));
+        }
+
+        let asset = super::db::get_asset(&self.db, &job.asset_id)
+            .await
+            .map_err(|error| JobFailure::Retryable(error.to_string()))?
+            .ok_or_else(|| JobFailure::Fatal("素材不存在或已删除".to_string()))?;
+
+        if !embed::is_embeddable_extension(asset.extension.as_deref()) {
+            return Ok(serde_json::json!({ "skipped": "unsupported" }));
+        }
+
+        let path = match embed::resolve_encode_path(
+            &self.db,
+            &asset.id,
+            &asset.file_path,
+            asset.extension.as_deref(),
+        )
+        .await
+        .map_err(|error| JobFailure::Retryable(error.to_string()))?
+        {
+            Ok(path) => path,
+            Err(EncodePathPending::WaitingThumbnail) => {
+                return Err(JobFailure::Retryable("等待缩略图".into()));
+            }
+            Err(EncodePathPending::MissingSource(path)) => {
+                return Err(JobFailure::Fatal(format!("源文件不存在: {path}")));
+            }
+            Err(EncodePathPending::Unsupported) => {
+                return Ok(serde_json::json!({ "skipped": "unsupported" }));
+            }
+        };
+
+        let _permit = self
+            .sem_embed
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
+
+        let clip = Arc::clone(&self.clip);
+        let encode_path = path.clone();
+        let (model_id, dim, embedding) = tokio::task::spawn_blocking(move || {
+            let embedding = clip.encode_image_path(&encode_path)?;
+            let model_id = clip.model_id_loaded()?;
+            let dim = embedding.len();
+            Ok::<_, model_runtime::ModelError>((model_id, dim, embedding))
+        })
+        .await
+        .map_err(|error| JobFailure::Retryable(format!("embed 任务 panic: {error}")))?
+        .map_err(|error| JobFailure::Retryable(format!("CLIP 编码失败: {error}")))?;
+
+        embed::upsert_embedding(
+            &self.db,
+            &job.asset_id,
+            &model_id,
+            dim as i64,
+            &embedding,
+        )
+        .await
+        .map_err(|error| JobFailure::Retryable(error.to_string()))?;
+
+        Ok(serde_json::json!({
+            "model_id": model_id,
+            "dim": dim,
+        }))
+    }
+
+    async fn maybe_enqueue_embed_after_thumbnail(&self, asset_id: &str) {
+        if !self.clip.is_clip_enabled() {
+            return;
+        }
+        let Ok(Some(asset)) = super::db::get_asset(&self.db, asset_id).await else {
+            return;
+        };
+        if !embed::is_embeddable_extension(asset.extension.as_deref()) {
+            return;
+        }
+        if let Err(error) =
+            enqueue_job(&self.db, asset_id, JOB_EMBED, embed::EMBED_PRIORITY).await
+        {
+            tracing::warn!(asset_id, %error, "缩略图完成后入队 embed 失败");
+        }
+    }
+
     async fn mark_done(&self, job: &JobRow, payload: serde_json::Value) {
         let now = now_rfc3339();
         let job_id = job.id.clone();
@@ -540,6 +640,7 @@ pub(crate) async fn run_job_once(worker: &AnalysisWorker, job: JobRow) {
         JOB_THUMBNAIL => worker.run_thumbnail(&job).await,
         JOB_HASH_FULL => worker.run_hash_full(&job).await,
         JOB_COLOR => worker.run_color(&job).await,
+        JOB_EMBED => worker.run_embed(&job).await,
         other => Err(JobFailure::Fatal(format!("未知任务类型: {other}"))),
     };
     match result {
@@ -569,11 +670,14 @@ mod tests {
     async fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::connect(&dir.path().join("analysis.db")).await.unwrap();
+        let models = model_runtime::ModelManager::open(dir.path().join("models")).unwrap();
+        let clip = Arc::new(super::super::embed::ClipService::new(Arc::new(models)));
         let worker = AnalysisWorker::new(
             db.clone(),
             None,
             dir.path().join("thumbnails"),
             event_channel(),
+            clip,
         );
         Fixture { db, dir, worker }
     }

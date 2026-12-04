@@ -46,6 +46,10 @@ export const DEFAULT_SORT: { sort: SortField; order: SortOrder } = {
 
 export interface LibraryFilter {
   query: string;
+  /** 工具栏「语义」开关：true 时 query 走 semantic_query。 */
+  semantic: boolean;
+  /** 以图找相似：素材 id。 */
+  similarTo: string;
   kinds: MediaKind[];
   /** 宽度，px。 */
   minWidth: string;
@@ -67,6 +71,8 @@ export interface LibraryFilter {
 
 export const EMPTY_FILTER: LibraryFilter = {
   query: "",
+  semantic: false,
+  similarTo: "",
   kinds: [],
   minWidth: "",
   maxWidth: "",
@@ -109,6 +115,8 @@ export function sanitizeHex(raw: string): string {
 export function isFilterEmpty(filter: LibraryFilter): boolean {
   return (
     filter.query.trim() === "" &&
+    !filter.semantic &&
+    filter.similarTo.trim() === "" &&
     filter.kinds.length === 0 &&
     filter.minWidth.trim() === "" &&
     filter.maxWidth.trim() === "" &&
@@ -142,7 +150,12 @@ export function filterToCondition(filter: LibraryFilter): FilterCondition {
   const condition: FilterCondition = {};
 
   const query = filter.query.trim();
-  if (query) {
+  const similarTo = filter.similarTo.trim();
+  if (similarTo) {
+    condition.similar_to_asset_id = similarTo;
+  } else if (query && filter.semantic) {
+    condition.semantic_query = query;
+  } else if (query) {
     condition.query = query;
   }
 
@@ -184,6 +197,8 @@ export function filterToCondition(filter: LibraryFilter): FilterCondition {
     condition.color_dominant = color;
   }
 
+  // path_prefix / include_subfolders 由文件夹导航注入，不在面板编辑；集合回填时见 conditionToFilter。
+
   return condition;
 }
 
@@ -203,7 +218,9 @@ export function conditionToFilter(condition: FilterCondition): LibraryFilter {
   );
 
   return {
-    query: condition.query ?? "",
+    query: condition.semantic_query ?? condition.query ?? "",
+    semantic: Boolean(condition.semantic_query),
+    similarTo: condition.similar_to_asset_id ?? "",
     kinds,
     minWidth: numberToInput(condition.min_width),
     maxWidth: numberToInput(condition.max_width),
@@ -265,6 +282,8 @@ export function readUrlState(search: string): LibraryUrlState {
   return {
     filter: {
       query: params.get("q") ?? "",
+      semantic: params.get("mode") === "semantic",
+      similarTo: params.get("similar") ?? "",
       kinds,
       minWidth: params.get("minw") ?? "",
       maxWidth: params.get("maxw") ?? "",
@@ -289,6 +308,8 @@ export function readUrlState(search: string): LibraryUrlState {
 export function mergeFilter(base: LibraryFilter, overlay: LibraryFilter): LibraryFilter {
   const merged: LibraryFilter = { ...base, tags: [...base.tags] };
   if (overlay.query.trim()) merged.query = overlay.query;
+  if (overlay.semantic) merged.semantic = true;
+  if (overlay.similarTo.trim()) merged.similarTo = overlay.similarTo;
   if (overlay.kinds.length > 0) merged.kinds = overlay.kinds;
   if (overlay.minWidth.trim()) merged.minWidth = overlay.minWidth;
   if (overlay.maxWidth.trim()) merged.maxWidth = overlay.maxWidth;
@@ -308,6 +329,8 @@ export function urlStateToParams(state: LibraryUrlState): URLSearchParams {
   const { filter } = state;
 
   if (filter.query.trim()) params.set("q", filter.query.trim());
+  if (filter.semantic) params.set("mode", "semantic");
+  if (filter.similarTo.trim()) params.set("similar", filter.similarTo.trim());
   for (const kind of filter.kinds) params.append("type", kind);
   if (filter.minWidth.trim()) params.set("minw", filter.minWidth.trim());
   if (filter.maxWidth.trim()) params.set("maxw", filter.maxWidth.trim());

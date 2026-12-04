@@ -29,6 +29,9 @@ pub struct AssetDTO {
     pub color_palette: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_source: Option<String>,
+    /// 用户备注 / 描述；空则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub usage_status: i32,
     pub tags: Vec<TagDTO>,
     /// 项目 ID 列表。
@@ -36,6 +39,9 @@ pub struct AssetDTO {
     pub has_thumbnail: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// 软删除时间；未删除时省略。回收站列表会带上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +101,8 @@ pub struct AssetListQuery {
 pub struct UpdateAssetRequest {
     pub usage_status: Option<i32>,
     pub platform_source: Option<String>,
+    /// 传空串 = 清空。
+    pub description: Option<String>,
 }
 
 // ============ 批量操作 ============

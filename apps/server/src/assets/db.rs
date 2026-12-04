@@ -14,13 +14,15 @@ use super::search;
 
 /// `platform_source` 长度上限（按字符计）。
 pub const MAX_PLATFORM_SOURCE_CHARS: usize = 64;
+/// 用户描述长度上限（按字符计）。
+pub const MAX_DESCRIPTION_CHARS: usize = 2000;
 
 /// 列顺序必须与 [`AssetRow`] 的字段顺序一致，`FromRow` 才能按名匹配（这里显式列名，顺序无所谓，但保持整齐）。
 pub(crate) const ASSET_COLUMNS: &str =
     "a.id, a.file_path, a.file_name, a.extension, a.mime_type, a.file_size, \
      a.fast_hash, a.full_hash, a.width, a.height, a.duration_ms, a.fps, a.sample_rate, \
-     a.channels, a.color_dominant, a.color_palette, a.platform_source, a.usage_status, \
-     a.created_at, a.updated_at, a.deleted_at";
+     a.channels, a.color_dominant, a.color_palette, a.platform_source, a.description, \
+     a.usage_status, a.created_at, a.updated_at, a.deleted_at";
 
 #[derive(Debug, Clone, Copy)]
 pub struct AssetListParams<'a> {
@@ -204,6 +206,16 @@ pub(crate) fn normalize_platform_source(raw: &str) -> Result<Option<String>, Api
     Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
 }
 
+/// 描述归一化：与 platform_source 相同语义，上限更宽。
+pub(crate) fn normalize_description(raw: &str) -> Result<Option<String>, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > MAX_DESCRIPTION_CHARS {
+        tracing::warn!(max = MAX_DESCRIPTION_CHARS, "description 过长");
+        return Err(ApiError::InvalidFilter);
+    }
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+}
+
 /// 校验 `usage_status` 只能是 0/1/2。
 pub(crate) fn normalize_usage_status(status: i32) -> Result<i32, ApiError> {
     if !(0..=2).contains(&status) {
@@ -213,11 +225,14 @@ pub(crate) fn normalize_usage_status(status: i32) -> Result<i32, ApiError> {
     Ok(status)
 }
 
-/// `PATCH /api/assets/{id}`：只允许改 `usage_status` 与 `platform_source`。
+/// `PATCH /api/assets/{id}`：可改 `usage_status` / `platform_source` / `description`。
 ///
-/// 语义：字段没传 = 不改；`platform_source` 传空串 = 清空成 NULL。
+/// 语义：字段没传 = 不改；字符串字段传空串 = 清空成 NULL。
 pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Result<(), ApiError> {
-    if request.usage_status.is_none() && request.platform_source.is_none() {
+    if request.usage_status.is_none()
+        && request.platform_source.is_none()
+        && request.description.is_none()
+    {
         return Err(ApiError::InvalidFilter);
     }
 
@@ -231,6 +246,11 @@ pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Res
         None => None,
         Some(raw) => Some(normalize_platform_source(raw)?),
     };
+    let description = match request.description.as_deref() {
+        None => None,
+        Some(raw) => Some(normalize_description(raw)?),
+    };
+    let need_reindex = description.is_some();
 
     let asset_id = id.to_string();
     let now = now_rfc3339();
@@ -275,6 +295,33 @@ pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Res
                     .await?;
                 }
                 None => {}
+            }
+
+            match description {
+                Some(Some(value)) => {
+                    sqlx::query(
+                        "UPDATE assets SET description = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(value)
+                    .bind(&now)
+                    .bind(&asset_id)
+                    .execute(&pool)
+                    .await?;
+                }
+                Some(None) => {
+                    sqlx::query(
+                        "UPDATE assets SET description = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&now)
+                    .bind(&asset_id)
+                    .execute(&pool)
+                    .await?;
+                }
+                None => {}
+            }
+
+            if need_reindex {
+                search::reindex_asset_in(&pool, &asset_id).await?;
             }
 
             Ok(true)

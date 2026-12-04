@@ -12,7 +12,7 @@ const queryClient = new QueryClient();
 const Router = isTauri() ? HashRouter : BrowserRouter;
 
 const defaultPage = {
-  index: "/library/index",
+  index: "/index",
   login: "/login",
   403: "/403",
   404: "/404",

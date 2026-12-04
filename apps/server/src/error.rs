@@ -31,6 +31,8 @@ pub enum ApiError {
     DuplicateTag,
     #[error("watch root already exists")]
     DuplicateWatchRoot,
+    #[error("asset path conflict: another active asset occupies the same path")]
+    AssetPathConflict,
     #[error("thumbnail not ready")]
     ThumbnailNotReady,
     #[error("unsupported format")]
@@ -39,6 +41,8 @@ pub enum ApiError {
     FfmpegUnavailable,
     #[error("database unavailable")]
     DatabaseUnavailable,
+    #[error("embedding model not ready")]
+    ModelNotReady,
     #[error("not implemented")]
     NotImplemented,
     #[error(transparent)]
@@ -58,9 +62,13 @@ impl ApiError {
             | Self::ScanNotFound
             | Self::CollectionNotFound
             | Self::ThumbnailNotReady => StatusCode::NOT_FOUND,
-            Self::DuplicateTag | Self::DuplicateWatchRoot => StatusCode::CONFLICT,
+            Self::DuplicateTag | Self::DuplicateWatchRoot | Self::AssetPathConflict => {
+                StatusCode::CONFLICT
+            }
             Self::UnsupportedFormat => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::FfmpegUnavailable | Self::DatabaseUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::FfmpegUnavailable | Self::DatabaseUnavailable | Self::ModelNotReady => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -79,10 +87,12 @@ impl ApiError {
             Self::FileTooLarge => "FILE_TOO_LARGE",
             Self::DuplicateTag => "DUPLICATE_TAG",
             Self::DuplicateWatchRoot => "DUPLICATE_WATCH_ROOT",
+            Self::AssetPathConflict => "ASSET_PATH_CONFLICT",
             Self::ThumbnailNotReady => "THUMBNAIL_NOT_READY",
             Self::UnsupportedFormat => "UNSUPPORTED_FORMAT",
             Self::FfmpegUnavailable => "FFMPEG_UNAVAILABLE",
             Self::DatabaseUnavailable => "DATABASE_UNAVAILABLE",
+            Self::ModelNotReady => "MODEL_NOT_READY",
             Self::NotImplemented => "NOT_IMPLEMENTED",
             Self::Internal(_) => "INTERNAL_ERROR",
         }

@@ -1,7 +1,17 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { Check, CopyPlus, Files, FolderOpen, LayoutGrid, Pencil, Radar, Tags, Trash2, X } from "lucide-react";
+import {
+  Check,
+  FolderOpen,
+  Globe2,
+  LayoutGrid,
+  Pencil,
+  Settings,
+  Tags,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,26 +26,23 @@ import { collectionsApi, systemApi } from "@/api/assets";
 import type { CollectionDTO } from "@/api/types";
 import { queryKeys } from "@/features/assets/hooks";
 import { TagManager } from "@/features/tags/TagManager";
+import { FolderTree } from "./FolderTree";
 import {
   LIBRARY_ALL_PATH,
-  LIBRARY_DUPLICATES_PATH,
-  LIBRARY_UNUSED_PATH,
-  LIBRARY_USED_PATH,
-  LIBRARY_WATCH_ROOTS_PATH,
+  LIBRARY_COLLECT_PATH,
+  LIBRARY_SETTINGS_PATH,
+  LIBRARY_TRASH_PATH,
   collectionPath,
 } from "./paths";
 import { describeError } from "@/lib/errors";
 
-const FIXED_ITEMS = [
+/** 标签管理夹在中间，用按钮打开弹层，故拆成两段 NavLink。 */
+const FIXED_BEFORE_TAGS = [
   { to: LIBRARY_ALL_PATH, label: "全部素材", icon: LayoutGrid, end: true },
-  { to: LIBRARY_UNUSED_PATH, label: "未使用", icon: Files, end: false },
-  { to: LIBRARY_USED_PATH, label: "已使用", icon: Check, end: false },
 ];
-
-/** 维护类入口：也是独立路由页，和素材视图平级。 */
-const TOOL_ITEMS = [
-  { to: LIBRARY_DUPLICATES_PATH, label: "重复文件", icon: CopyPlus, end: true },
-  { to: LIBRARY_WATCH_ROOTS_PATH, label: "监控目录", icon: Radar, end: true },
+const FIXED_AFTER_TAGS = [
+  { to: LIBRARY_COLLECT_PATH, label: "素材采集", icon: Globe2, end: true },
+  { to: LIBRARY_TRASH_PATH, label: "回收站", icon: Trash2, end: true },
 ];
 
 const itemClass = (active: boolean) =>
@@ -45,8 +52,8 @@ const itemClass = (active: boolean) =>
     : "text-muted-foreground hover:bg-background/60 hover:text-foreground");
 
 /**
- * 左侧一级导航：每个菜单都是一个独立路由（`/library/index`、`/library/unused`、
- * `/library/used`、`/library/collections/:id`），不再是 query 里切 view。
+ * 左侧一级导航（迭代 09 IA）：全部 / 标签 / 采集 / 回收站 → 文件夹壳 → 智能合集 → 设置。
+ * 未使用、已使用、重复文件、监控目录不再占侧栏。
  */
 export function LibrarySidebar() {
   const queryClient = useQueryClient();
@@ -92,7 +99,6 @@ export function LibrarySidebar() {
       setPendingDelete(null);
       setError(null);
       void refreshCollections();
-      // 正在看的集合被删了，退回全部素材，否则页面会对着不存在的 id 空转。
       if (location.pathname === collectionPath(id)) {
         navigate(LIBRARY_ALL_PATH, { replace: true });
       }
@@ -121,7 +127,7 @@ export function LibrarySidebar() {
       </div>
 
       <nav className="flex shrink-0 flex-col gap-0.5 px-2 py-2">
-        {FIXED_ITEMS.map((item) => {
+        {FIXED_BEFORE_TAGS.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => itemClass(isActive)}>
@@ -135,8 +141,11 @@ export function LibrarySidebar() {
             </NavLink>
           );
         })}
-        <div className="my-1 border-t border-border" />
-        {TOOL_ITEMS.map((item) => {
+        <button type="button" onClick={() => setTagsOpen(true)} className={itemClass(false)}>
+          <Tags className="size-3.5" aria-hidden />
+          标签管理
+        </button>
+        {FIXED_AFTER_TAGS.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => itemClass(isActive)}>
@@ -152,19 +161,23 @@ export function LibrarySidebar() {
         })}
       </nav>
 
-      <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2">
-        <span className="text-[11px] font-medium tracking-wide text-muted-foreground">智能集合</span>
+      <div className="shrink-0 border-t border-border py-2">
+        <FolderTree />
+      </div>
+
+      <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-1">
+        <span className="text-[11px] font-medium tracking-wide text-muted-foreground">智能合集</span>
       </div>
 
       {error && <p className="shrink-0 px-3 pb-1 text-[11px] text-destructive">{error}</p>}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {collections.isLoading && (
-          <p className="px-2 py-1 text-[11px] text-muted-foreground">加载集合…</p>
+          <p className="px-2 py-1 text-[11px] text-muted-foreground">加载合集…</p>
         )}
         {!collections.isLoading && items.length === 0 && (
           <p className="px-2 py-1 text-[11px] leading-4 text-muted-foreground">
-            还没有集合。设置筛选后点工具条的「存为集合」。
+            还没有合集。设置筛选后点工具条的「存为集合」。
           </p>
         )}
 
@@ -175,7 +188,7 @@ export function LibrarySidebar() {
                 <input
                   autoFocus
                   value={draftName}
-                  aria-label="集合新名称"
+                  aria-label="合集新名称"
                   onChange={(event) => setDraftName(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -219,7 +232,7 @@ export function LibrarySidebar() {
               </NavLink>
               <button
                 type="button"
-                aria-label={`重命名集合 ${collection.name}`}
+                aria-label={`重命名合集 ${collection.name}`}
                 onClick={() => {
                   setEditingId(collection.id);
                   setDraftName(collection.name);
@@ -231,7 +244,7 @@ export function LibrarySidebar() {
               </button>
               <button
                 type="button"
-                aria-label={`删除集合 ${collection.name}`}
+                aria-label={`删除合集 ${collection.name}`}
                 onClick={() => setPendingDelete(collection)}
                 className="flex size-6 items-center justify-center text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
               >
@@ -242,25 +255,25 @@ export function LibrarySidebar() {
         })}
       </div>
 
-      <div className="shrink-0 px-2 pb-1">
-        <button
-          type="button"
-          onClick={() => setTagsOpen(true)}
-          className="flex h-8 w-full items-center gap-2 px-2 text-xs text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground"
-        >
-          <Tags className="size-3.5" aria-hidden />
-          标签管理
-        </button>
-      </div>
-
-      <div className="shrink-0 border-t border-border px-4 py-3 text-[11px] text-muted-foreground">
-        {health.isLoading && "连接服务端…"}
-        {health.isError && <span className="text-destructive">服务端未连接</span>}
-        {health.data && (
-          <span className="flex items-center gap-1.5">
-            <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />v{health.data.version}
-          </span>
-        )}
+      <div className="shrink-0 border-t border-border px-2 py-2">
+        <NavLink to={LIBRARY_SETTINGS_PATH} className={({ isActive }) => itemClass(isActive)}>
+          {({ isActive }) => (
+            <>
+              <Settings className="size-3.5" aria-hidden />
+              设置
+              {isActive && <span className="sr-only">（当前）</span>}
+            </>
+          )}
+        </NavLink>
+        <div className="px-2 pt-2 text-[11px] text-muted-foreground">
+          {health.isLoading && "连接服务端…"}
+          {health.isError && <span className="text-destructive">服务端未连接</span>}
+          {health.data && (
+            <span className="flex items-center gap-1.5">
+              <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />v{health.data.version}
+            </span>
+          )}
+        </div>
       </div>
 
       <TagManager open={tagsOpen} onOpenChange={setTagsOpen} />
@@ -275,9 +288,9 @@ export function LibrarySidebar() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除集合「{pendingDelete?.name}」？</AlertDialogTitle>
+            <AlertDialogTitle>删除合集「{pendingDelete?.name}」？</AlertDialogTitle>
             <AlertDialogDescription>
-              只删除这个集合本身，集合里的素材不受影响。
+              只删除这个合集本身，合集里的素材不受影响。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

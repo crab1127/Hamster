@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { FolderPlus, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -13,8 +13,10 @@ import {
 } from "@hdm/ui/components/alert-dialog";
 import { Button } from "@hdm/ui/components/button";
 import { toast } from "@hdm/ui/components/toast";
-import { assetsApi } from "@/api/assets";
-import type { BatchRequest, BatchResponse, TagDTO } from "@/api/types";
+import { assetsApi, virtualFoldersApi } from "@/api/assets";
+import type { BatchRequest, BatchResponse, TagDTO, VirtualFolderNodeDTO } from "@/api/types";
+import { queryKeys } from "@/features/assets/hooks";
+import { flattenVirtualFolders } from "@/features/library/virtualFolderTree";
 import { TagPicker } from "@/features/tags/TagPicker";
 import { chunkIds } from "@/lib/batch";
 import { describeError } from "@/lib/errors";
@@ -22,17 +24,29 @@ import { describeError } from "@/lib/errors";
 interface SelectionBarProps {
   selectedIds: string[];
   tags: TagDTO[];
+  virtualFolders?: VirtualFolderNodeDTO[];
+  /** 当前正在浏览的虚拟夹：可「移出」。 */
+  currentVirtualFolderId?: string;
   onClear: () => void;
   /** 操作成功：刷新列表由 mutation 做，这里只负责收尾（清空选择）。 */
   onDone: () => void;
 }
 
-export function SelectionBar({ selectedIds, tags, onClear, onDone }: SelectionBarProps) {
+export function SelectionBar({
+  selectedIds,
+  tags,
+  virtualFolders = [],
+  currentVirtualFolderId,
+  onClear,
+  onDone,
+}: SelectionBarProps) {
   const queryClient = useQueryClient();
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteFile, setDeleteFile] = useState(false);
+
+  const folderOptions = useMemo(() => flattenVirtualFolders(virtualFolders), [virtualFolders]);
 
   const run = async (action: "add_tags" | "remove_tags" | "delete" | "update", extra: Record<string, unknown>) => {
     setError(null);
@@ -66,7 +80,51 @@ export function SelectionBar({ selectedIds, tags, onClear, onDone }: SelectionBa
     onError: (cause) => setError(describeError(cause)),
   });
 
-  const busy = mutation.isPending;
+  const addToFolder = useMutation({
+    mutationFn: async (folderId: string) => {
+      const chunks = chunkIds(selectedIds);
+      let affected = 0;
+      let skipped = 0;
+      for (const chunk of chunks) {
+        const response = await virtualFoldersApi.addMembers(folderId, chunk);
+        affected += response.affected;
+        skipped += response.skipped;
+      }
+      return { affected, skipped };
+    },
+    onSuccess: async (summary) => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.virtualFolders() });
+      await queryClient.invalidateQueries({ queryKey: ["assets"] });
+      const text = `已加入 ${summary.affected} 项${summary.skipped > 0 ? `，跳过 ${summary.skipped} 项` : ""}`;
+      toast.add({ title: "已添加到虚拟文件夹", description: text, type: "success" });
+      onDone();
+    },
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const removeFromFolder = useMutation({
+    mutationFn: async (folderId: string) => {
+      const chunks = chunkIds(selectedIds);
+      let affected = 0;
+      let skipped = 0;
+      for (const chunk of chunks) {
+        const response = await virtualFoldersApi.removeMembers(folderId, chunk);
+        affected += response.affected;
+        skipped += response.skipped;
+      }
+      return { affected, skipped };
+    },
+    onSuccess: async (summary) => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.virtualFolders() });
+      await queryClient.invalidateQueries({ queryKey: ["assets"] });
+      const text = `已移出 ${summary.affected} 项${summary.skipped > 0 ? `，跳过 ${summary.skipped} 项` : ""}`;
+      toast.add({ title: "已移出虚拟文件夹", description: text, type: "success" });
+      onDone();
+    },
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const busy = mutation.isPending || addToFolder.isPending || removeFromFolder.isPending;
 
   // 选中状态下按 Delete 直接弹确认框；焦点在输入框里时不抢键。
   useEffect(() => {
@@ -135,6 +193,44 @@ export function SelectionBar({ selectedIds, tags, onClear, onDone }: SelectionBa
           <option value="1">标为已使用</option>
           <option value="2">标为已导出</option>
         </select>
+
+        <label className="flex h-8 items-center gap-1 border border-input px-2">
+          <FolderPlus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <select
+            aria-label="添加到虚拟文件夹"
+            disabled={busy || folderOptions.length === 0}
+            value=""
+            onChange={(event) => {
+              const folderId = event.target.value;
+              if (folderId) {
+                addToFolder.mutate(folderId);
+              }
+              event.target.value = "";
+            }}
+            className="max-w-[140px] bg-transparent text-xs outline-none disabled:opacity-50"
+            title={folderOptions.length === 0 ? "先在侧栏新建虚拟文件夹" : "添加到虚拟文件夹"}
+          >
+            <option value="">加入虚拟夹…</option>
+            {folderOptions.map((folder) => (
+              <option key={folder.id} value={folder.id}>
+                {"··".repeat(folder.depth)}
+                {folder.depth > 0 ? " " : ""}
+                {folder.name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {currentVirtualFolderId && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => removeFromFolder.mutate(currentVirtualFolderId)}
+          >
+            移出当前夹
+          </Button>
+        )}
 
         <Button
           variant="ghost"

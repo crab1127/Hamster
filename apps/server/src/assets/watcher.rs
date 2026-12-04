@@ -451,6 +451,98 @@ pub async fn list_roots(db: &Db) -> anyhow::Result<Vec<WatchRootDTO>> {
         .collect())
 }
 
+/// 侧栏懒展开：用已入库 `file_path` 聚合某前缀下的下一级子目录（不扫磁盘）。
+pub async fn list_subfolders(
+    db: &Db,
+    root_id: &str,
+    rel: Option<&str>,
+) -> Result<Vec<hdm_api_contract::WatchSubfolderDTO>, ApiError> {
+    let root: Option<(String,)> = sqlx::query_as("SELECT path FROM watch_roots WHERE id = ?")
+        .bind(root_id)
+        .fetch_optional(db.pool())
+        .await
+        .map_err(anyhow::Error::from)?;
+    let Some((root_path,)) = root else {
+        return Err(ApiError::InvalidRequest("监控目录不存在".to_string()));
+    };
+
+    let base = match rel.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(rel) => {
+            let mut joined = PathBuf::from(&root_path);
+            for segment in rel.split(['/', '\\']) {
+                if segment.is_empty() || segment == "." {
+                    continue;
+                }
+                if segment == ".." {
+                    return Err(ApiError::InvalidRequest(
+                        "相对路径不能包含 ..".to_string(),
+                    ));
+                }
+                joined.push(segment);
+            }
+            path_utils::normalize_for_db(&joined)
+        }
+        None => root_path,
+    };
+    let prefix = with_dir_trailing_sep(&base);
+    let sep = if prefix.contains('\\') { '\\' } else { '/' };
+    let like = format!("{}%", escape_like_literal(&prefix));
+
+    let paths: Vec<(String,)> = sqlx::query_as(
+        "SELECT file_path FROM assets \
+         WHERE deleted_at IS NULL AND file_path LIKE ? ESCAPE '\\' \
+         LIMIT 10000",
+    )
+    .bind(&like)
+    .fetch_all(db.pool())
+    .await
+    .map_err(anyhow::Error::from)?;
+
+    use std::collections::BTreeMap;
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for (file_path,) in paths {
+        let Some(rest) = file_path.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some(segment) = rest.split(sep).next().filter(|part| !part.is_empty()) else {
+            continue;
+        };
+        // 只统计“下一段是目录”的路径：rest 里还必须再有一层分隔符，或该段不是最终文件名。
+        // 更简单：若 rest 含 sep，则第一段是子目录名。
+        if !rest.contains(sep) {
+            continue;
+        }
+        *counts.entry(segment.to_string()).or_insert(0) += 1;
+    }
+
+    Ok(counts
+        .into_iter()
+        .map(|(name, asset_count)| {
+            let child = path_utils::normalize_for_db(&Path::new(&base).join(&name));
+            hdm_api_contract::WatchSubfolderDTO {
+                name,
+                path_prefix: child,
+                asset_count,
+            }
+        })
+        .collect())
+}
+
+fn with_dir_trailing_sep(path: &str) -> String {
+    if path.ends_with('\\') || path.ends_with('/') {
+        return path.to_string();
+    }
+    let sep = if path.contains('\\') { '\\' } else { '/' };
+    format!("{path}{sep}")
+}
+
+fn escape_like_literal(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 /// 添加监控目录：校验路径 → 落库 → 重启 watcher。
 ///
 /// watcher 启动失败时回滚这条记录：接口说成功就必须真的在监控。

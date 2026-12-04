@@ -5,6 +5,7 @@ pub mod assets;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod local_models;
 pub mod router;
 pub mod utils;
 
@@ -19,9 +20,14 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use assets::{
-    analysis::AnalysisWorker, events::SseEvent, scanner::ScanRegistry, watcher::WatchService,
+    analysis::AnalysisWorker,
+    embed::ClipService,
+    events::SseEvent,
+    scanner::ScanRegistry,
+    watcher::WatchService,
 };
 use db::Db;
+use model_runtime::ModelManager;
 
 /// 所有 handler 共享的状态。
 #[derive(Clone)]
@@ -34,10 +40,14 @@ pub struct AppState {
     pub events: broadcast::Sender<SseEvent>,
     /// 文件夹监控。构造时不挂任何目录，由 `start()` 读 `watch_roots` 挂载。
     pub watch: Arc<WatchService>,
+    /// 本地模型管理（D-056）。
+    pub models: Arc<ModelManager>,
+    /// CLIP 推理会话（D-057）；懒加载。
+    pub clip: Arc<ClipService>,
 }
 
 impl AppState {
-    pub fn new(db: Db, config: ServerConfig) -> Self {
+    pub fn new(db: Db, config: ServerConfig, models: Arc<ModelManager>) -> Self {
         let (events, _) = broadcast::channel(256);
         let config = Arc::new(config);
         let watch = Arc::new(WatchService::new(
@@ -45,12 +55,15 @@ impl AppState {
             config.clone(),
             events.clone(),
         ));
+        let clip = Arc::new(ClipService::new(Arc::clone(&models)));
         Self {
             db,
             config,
             scans: ScanRegistry::default(),
             events,
             watch,
+            models,
+            clip,
         }
     }
 }
@@ -79,6 +92,12 @@ pub async fn start(
     std::fs::create_dir_all(&thumbnails_dir)
         .map_err(|error| io::Error::other(format!("创建缩略图目录失败: {error}")))?;
 
+    let models_dir = config.models_dir();
+    std::fs::create_dir_all(&models_dir)
+        .map_err(|error| io::Error::other(format!("创建模型目录失败: {error}")))?;
+    let models = local_models::open_manager(&models_dir)
+        .map_err(|error| io::Error::other(format!("初始化模型管理失败: {error}")))?;
+
     // 进程被杀时残留的 running 任务先收回去，否则它们永远不会再被调度。
     assets::analysis::recover_stale_jobs(&db)
         .await
@@ -96,7 +115,24 @@ pub async fn start(
         tracing::warn!(error = %format!("{error:#}"), "颜色任务回填失败，颜色筛选可能不完整");
     }
 
-    let state = AppState::new(db.clone(), config.clone());
+    // 语义向量回填：仅在已启用 embedding_clip 时入队（D-057）。
+    if let Ok(prefs) = models.preferences() {
+        if let Some(model_id) = prefs
+            .enabled
+            .get(model_runtime::ModelRole::EmbeddingClip.as_str())
+        {
+            if let Err(error) =
+                assets::embed::enqueue_embed_backfill(&db, model_id, 1000).await
+            {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "embed 任务回填失败，语义搜索可能不完整"
+                );
+            }
+        }
+    }
+
+    let state = AppState::new(db.clone(), config.clone(), models);
 
     // 文件夹监控：`watch_roots` 为空时不创建 watcher。挂载失败只告警——
     // 手动扫描、搜索、缩略图都不依赖它，不该因为监控起不来就拒绝服务。
@@ -117,6 +153,7 @@ pub async fn start(
         config.resolve_ffmpeg(),
         thumbnails_dir,
         state.events.clone(),
+        Arc::clone(&state.clip),
     ));
     let worker_handle = tokio::spawn(worker.run(shutdown.clone()));
 

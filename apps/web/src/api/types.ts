@@ -74,12 +74,16 @@ export interface AssetDTO {
   /** Top 5 调色板，元素是小写 #rrggbb。 */
   color_palette?: string[];
   platform_source?: string;
+  /** 用户备注 / 描述。 */
+  description?: string;
   usage_status: number;
   tags: TagDTO[];
   projects: string[];
   has_thumbnail: boolean;
   created_at: string;
   updated_at: string;
+  /** 软删除时间；回收站列表会带上。 */
+  deleted_at?: string;
 }
 
 export interface AssetListResponse {
@@ -107,6 +111,8 @@ export interface AssetListQuery {
 export interface UpdateAssetRequest {
   usage_status?: number;
   platform_source?: string;
+  /** 传空串清空。 */
+  description?: string;
 }
 
 // ============ 批量操作 ============
@@ -156,6 +162,16 @@ export interface FilterCondition {
   usage_status?: number;
   platform_source?: string;
   color_dominant?: string;
+  /** 绝对路径前缀（与 watch root / 入库 normalize 一致）。 */
+  path_prefix?: string;
+  /** 缺省 true；false 时只含该目录下直接文件。 */
+  include_subfolders?: boolean;
+  /** 虚拟文件夹直接成员（不含子夹递归）。 */
+  virtual_folder_id?: string;
+  /** 自然语言语义检索；与 query 同时存在时服务端优先语义。 */
+  semantic_query?: string;
+  /** 以库内素材找相似。 */
+  similar_to_asset_id?: string;
 }
 
 export interface CollectionDTO {
@@ -198,6 +214,13 @@ export interface WatchRootDTO {
   created_at: string;
 }
 
+/** GET /api/watch-roots/{id}/subfolders */
+export interface WatchSubfolderDTO {
+  name: string;
+  path_prefix: string;
+  asset_count: number;
+}
+
 export interface CreateWatchRootRequest {
   path: string;
   /** 缺省 true。 */
@@ -208,4 +231,82 @@ export interface CreateWatchRootRequest {
 export interface WatchChangedPayload {
   path: string;
   kind: "created" | "updated" | "removed";
+}
+
+// ============ 虚拟文件夹（迭代 12） ============
+export interface VirtualFolderDTO {
+  id: string;
+  parent_id?: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+  /** 直接成员数（不含子夹递归）。 */
+  asset_count: number;
+}
+
+export interface VirtualFolderNodeDTO {
+  id: string;
+  parent_id?: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+  asset_count: number;
+  children: VirtualFolderNodeDTO[];
+}
+
+export interface CreateVirtualFolderRequest {
+  name: string;
+  parent_id?: string;
+}
+
+export interface UpdateVirtualFolderRequest {
+  name?: string;
+  /** 省略 = 不改；`null` = 挪到根；字符串 = 新父节点。 */
+  parent_id?: string | null;
+}
+
+export interface VirtualFolderMembersRequest {
+  asset_ids: string[];
+}
+
+export interface VirtualFolderMembersResponse {
+  affected: number;
+  skipped: number;
+}
+
+// ============ 本地模型（迭代 13） ============
+export type ModelState =
+  | "not_installed"
+  | "downloading"
+  | "verifying"
+  | "ready"
+  | "failed"
+  | "cancelled";
+
+export type DownloadSource = "official" | "domestic";
+
+export interface ModelStatusDTO {
+  id: string;
+  name: string;
+  role: string;
+  description: string;
+  license: string;
+  size_bytes: number;
+  state: ModelState;
+  progress: number;
+  enabled: boolean;
+  error?: string;
+}
+
+export interface ModelPreferencesDTO {
+  source: DownloadSource;
+  domestic_base: string;
+  enabled: Record<string, string>;
+}
+
+export interface UpdateModelPreferencesRequest {
+  source?: DownloadSource;
+  domestic_base?: string;
+  enable_model_id?: string;
+  disable_role?: string;
 }

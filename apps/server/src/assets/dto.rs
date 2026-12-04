@@ -51,12 +51,14 @@ pub fn asset_dto(
         color_dominant: row.color_dominant.clone(),
         color_palette: parse_palette(row.color_palette.as_deref()),
         platform_source: row.platform_source.clone(),
+        description: row.description.clone(),
         usage_status: row.usage_status,
         tags,
         projects,
         has_thumbnail,
         created_at: row.created_at.clone(),
         updated_at: row.updated_at.clone(),
+        deleted_at: row.deleted_at.clone(),
     }
 }
 

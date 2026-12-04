@@ -50,6 +50,8 @@ interface AssetDetailDrawerProps {
   onClose: () => void;
   baseUrl?: string;
   tags: TagDTO[];
+  /** 以当前素材找相似（G2）。 */
+  onFindSimilar?: (assetId: string) => void;
 }
 
 function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
@@ -69,11 +71,13 @@ export function AssetDetailDrawer({
   onClose,
   baseUrl,
   tags,
+  onFindSimilar,
 }: AssetDetailDrawerProps) {
   const queryClient = useQueryClient();
   const asset = useAsset(assetId);
   const [broken, setBroken] = useState(false);
   const [sourceDraft, setSourceDraft] = useState("");
+  const [descriptionDraft, setDescriptionDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -90,7 +94,16 @@ export function AssetDetailDrawer({
     setError(null);
     setConfirmDelete(false);
     setSourceDraft(current?.platform_source ?? "");
+    setDescriptionDraft(current?.description ?? "");
   }
+
+  // 详情异步回来后同步草稿（换素材时 current 可能还是旧的）。
+  useEffect(() => {
+    if (current && current.id === assetId) {
+      setSourceDraft(current.platform_source ?? "");
+      setDescriptionDraft(current.description ?? "");
+    }
+  }, [assetId, current]);
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["assets"] });
@@ -109,8 +122,11 @@ export function AssetDetailDrawer({
   });
 
   const updateMutation = useMutation({
-    mutationFn: (patch: { usage_status?: number; platform_source?: string }) =>
-      assetsApi.update(assetId as string, patch),
+    mutationFn: (patch: {
+      usage_status?: number;
+      platform_source?: string;
+      description?: string;
+    }) => assetsApi.update(assetId as string, patch),
     onSuccess: refresh,
     onError: (cause) => setError(describeError(cause)),
   });
@@ -298,6 +314,28 @@ export function AssetDetailDrawer({
 
               <section className="space-y-2">
                 <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                  描述
+                </h3>
+                <textarea
+                  aria-label="素材描述"
+                  rows={3}
+                  value={descriptionDraft}
+                  disabled={!current || updateMutation.isPending}
+                  placeholder="写一句备注，普通搜索也能搜到"
+                  onChange={(event) => setDescriptionDraft(event.target.value)}
+                  onBlur={() => {
+                    const next = descriptionDraft.trim();
+                    const previous = current?.description ?? "";
+                    if (next !== previous) {
+                      updateMutation.mutate({ description: next });
+                    }
+                  }}
+                  className="min-h-[4.5rem] w-full resize-y border border-input bg-transparent px-2 py-1.5 text-xs outline-none focus-visible:border-ring"
+                />
+              </section>
+
+              <section className="space-y-2">
+                <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground">
                   状态与来源
                 </h3>
                 <label className="flex items-center gap-2 text-xs">
@@ -348,6 +386,16 @@ export function AssetDetailDrawer({
                   >
                     <FolderOpen className="size-3.5" aria-hidden />
                     定位文件
+                  </Button>
+                )}
+                {current && onFindSimilar && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title="用当前素材的向量找相似图"
+                    onClick={() => onFindSimilar(current.id)}
+                  >
+                    找相似
                   </Button>
                 )}
                 {current && (

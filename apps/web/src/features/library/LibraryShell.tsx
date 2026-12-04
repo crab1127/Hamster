@@ -78,8 +78,7 @@ function LiveHint() {
 
 /**
  * 素材库的两栏壳：左侧一级导航 + 右侧内容区。
- * 每个菜单都是独立路由（`/library/index`、`/library/unused`、`/library/collections/:id`），
- * 壳只负责导航、扫描状态与实时通道，不掺业务数据。
+ * 视图即 pathname（全部 / 采集 / 回收站 / 文件夹 / 合集 / 设置）；壳只负责导航、扫描与实时通道。
  */
 export function LibraryShell() {
   return (

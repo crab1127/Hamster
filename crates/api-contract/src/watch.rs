@@ -21,6 +21,17 @@ pub struct CreateWatchRootRequest {
     pub recursive: Option<bool>,
 }
 
+/// `GET /api/watch-roots/{id}/subfolders` 的下一级子目录。
+///
+/// `path_prefix` 已是规范化绝对路径（可直接喂给 search 的 `path_prefix`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchSubfolderDTO {
+    pub name: String,
+    pub path_prefix: String,
+    /// 该前缀下（含子目录）未删除素材数。
+    pub asset_count: i64,
+}
+
 /// `watch://changed` 的变更类型。
 ///
 /// 由服务端在处理完事件后判定：磁盘上还在就是 created/updated，不在了就是 removed。

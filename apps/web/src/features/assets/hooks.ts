@@ -1,5 +1,13 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { assetsApi, collectionsApi, searchApi, tagsApi, watchRootsApi } from "@/api/assets";
+import {
+  assetsApi,
+  collectionsApi,
+  searchApi,
+  tagsApi,
+  trashApi,
+  virtualFoldersApi,
+  watchRootsApi,
+} from "@/api/assets";
 import type {
   AssetListResponse,
   AssetDTO,
@@ -7,6 +15,7 @@ import type {
   DuplicateListResponse,
   SearchRequest,
   TagDTO,
+  VirtualFolderNodeDTO,
   WatchRootDTO,
 } from "@/api/types";
 
@@ -29,7 +38,9 @@ export const queryKeys = {
   tags: () => ["tags"] as const,
   collections: () => ["collections"] as const,
   duplicates: (page: number, pageSize: number) => ["assets", "duplicates", page, pageSize] as const,
+  trash: (page: number, pageSize: number) => ["assets", "trash", page, pageSize] as const,
   watchRoots: () => ["watch-roots"] as const,
+  virtualFolders: () => ["virtual-folders"] as const,
 };
 
 /** 无限列表：`getNextPageParam` 用服务端返回的 total 判断还有没有下一页。 */
@@ -94,5 +105,22 @@ export function useWatchRoots() {
     queryKey: queryKeys.watchRoots(),
     queryFn: watchRootsApi.list,
     staleTime: 30_000,
+  });
+}
+
+export function useVirtualFolderTree() {
+  return useQuery<VirtualFolderNodeDTO[]>({
+    queryKey: queryKeys.virtualFolders(),
+    queryFn: virtualFoldersApi.tree,
+    staleTime: 30_000,
+  });
+}
+
+export function useTrash(page: number, pageSize = 50) {
+  return useQuery<AssetListResponse>({
+    queryKey: queryKeys.trash(page, pageSize),
+    queryFn: () => trashApi.list(page, pageSize),
+    placeholderData: keepPreviousData,
+    staleTime: 15_000,
   });
 }

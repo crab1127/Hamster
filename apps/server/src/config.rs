@@ -155,6 +155,11 @@ impl ServerConfig {
         self.data_dir.join("thumbnails")
     }
 
+    /// 本地模型根目录：`{data_dir}/models`（D-056）。
+    pub fn models_dir(&self) -> PathBuf {
+        self.data_dir.join("models")
+    }
+
     /// 解析 ffmpeg 可执行文件。
     ///
     /// 顺序：显式配置（`MEDIAFORGE_FFMPEG`）→ 可执行文件同级的 `sidecars/ffmpeg[.exe]` → `PATH`。

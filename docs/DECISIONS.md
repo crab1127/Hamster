@@ -397,6 +397,105 @@ where
 
 ---
 
+## D-052 v0.2 IA：侧栏定稿与监控并入文件夹
+
+- **日期**：2026-12-04
+- **背景**：`docs/desgin/ui与功能.md` 初稿偏 Eagle 默认导航；仓库已交付「未使用/已使用、监控目录、重复文件、智能集合」。需收敛下一阶段形态。
+- **决策**：
+  1. 侧栏固定项：全部素材 / 标签管理 / 素材采集（占位）/ 回收站；组织区：文件夹 + **仅用户**智能合集；底部：设置。
+  2. **去掉**一级导航「未使用」「已使用」；`usage_status` 可留库与筛选。
+  3. **不要系统合集**；智能合集继续用户 CRUD，AI 日后只助写规则并经确认写入同一表。
+  4. **监控目录不占侧栏**：物理文件夹以 `watch_roots` 为根，监控是属性；一期用 `path_prefix` 浏览，不建 `folders` 表（迭代 10）；虚拟夹放到迭代 12。
+  5. 重复检测入口迁到设置（或工具栏），能力保留。
+- **后果**：迭代 09–12 按该 IA 开发；旧路由需兼容重定向。与主规格 F-17「使用状态为 P1」不冲突——字段保留，只是不做侧栏入口。
+- **被否**：侧栏同时保留监控页与文件夹树；系统合集占位节点。
+
+---
+
+## D-053 文件夹一期：watch_roots 当物理根 + path_prefix，不建 folders 表
+
+- **日期**：2026-12-04
+- **背景**：IA 要求「文件夹」一等导航，与独立监控页重复；完整 folders/虚拟夹表成本高。
+- **决策**：
+  1. 侧栏文件夹根 = `watch_roots`；添加 = create + scan；移除 = 只停监控。
+  2. 浏览用 `SearchRequest.path_prefix`（`normalize_for_db` + 尾部分隔符 + LIKE ESCAPE）；`include_subfolders` 默认 true。
+  3. 子目录懒展开：`GET /api/watch-roots/{id}/subfolders?rel=`，按已入库 path 聚合，不扫盘、不挂多层 notify。
+  4. 路由 `/folders/:id?sub=`；`sub`/`deep` 与筛选 query 共存。
+- **后果**：一期无虚拟夹；素材量大时 subfolders 有 1 万 path 上限。虚拟夹见迭代 12。
+- **被否**：本轮新建 `folders` 表替换 `watch_roots`。
+
+---
+
+## D-054 回收站：软删列表 + restore/purge 分端点
+
+- **日期**：2026-12-04
+- **背景**：`DELETE /api/assets/{id}` 已是软删且对已删记录幂等；回收站需要列表、还原、彻底删除。
+- **决策**：
+  1. `GET /api/trash` 只列 `deleted_at IS NOT NULL`；`AssetDTO.deleted_at` 可选。
+  2. `POST /api/assets/{id}/restore`：清 `deleted_at`、重建 FTS、入队 thumbnail/color；若同 `file_path` 已有活跃素材 → `409 ASSET_PATH_CONFLICT`。
+  3. `DELETE /api/trash/{id}` / `POST /api/trash/empty`：硬删库行；`delete_file` 默认 false。
+  4. 禁止对未进回收站的素材直接 purge（`INVALID_REQUEST`）。
+- **后果**：软删仍会清缩略图行，还原后需等任务重生成；路径冲突需用户手动处理。
+- **被否**：给普通 DELETE 加 `purge=true` 兼做硬删（语义混杂）。
+
+---
+
+## D-055 虚拟文件夹：独立表 + 映射，不改 file_path
+
+- **日期**：2026-12-04
+- **背景**：迭代 10 用 watch_roots + path_prefix 解决物理浏览；整理仍需「不搬文件」的归类。
+- **决策**：
+  1. 表：`virtual_folders`（树，`parent_id` CASCADE）+ `asset_folder_members`（多对多）。
+  2. API：`/api/virtual-folders` CRUD、`/tree`、`/{id}/members` 增删；search 增加 `virtual_folder_id`（仅直接成员，不递归）。
+  3. 路由：物理 `/folders/:id`，虚拟 `/folders/v/:id`；侧栏同区用「监 / 虚」角标区分。
+  4. 拖入 / 批量「加入虚拟夹」只写映射；删除虚拟夹只清节点与映射。
+- **后果**：虚拟夹与磁盘树无关；同一素材可挂多个虚拟夹；成员浏览不含子孙夹。
+- **被否**：用 folders 表替换 watch_roots；拖拽改磁盘路径。
+
+---
+
+## D-056 本地模型：`model-runtime` crate + 文件校验即 ready
+
+- **日期**：2026-12-04
+- **背景**：语义搜索 / 合集 AI 需要可安装的本地权重；下载与业务域耦合会拖垮 server。
+- **决策**：
+  1. 新建 workspace crate **`model-runtime`**，负责 catalog、下载源、校验、本地 state；server 只注入 `{data_dir}/models` 并暴露 HTTP。
+  2. 下载源：`official` / `domestic`（国内镜像基址可配）；切换只影响新下载。
+  3. **Ready = 清单文件齐全且 sha256 通过**；本轮不做推理引擎烟测加载。
+  4. 模型按 `role`（如 `embedding_clip` / `llm_instruct`）分类，同 role 仅能启用一个。
+  5. 设置页 `/settings#models` 管理安装与启用，不占侧栏一级导航。
+- **后果**：真正 CLIP/LLM 推理在 G2/G3 再接；catalog 内 URL 可随镜像策略调整。
+- **被否**：把下载逻辑塞进 `apps/server/src/assets/`；安装完成必须成功 `load()` 才算 ready。
+
+---
+
+## D-057 语义搜索：CLIP ONNX + BLOB 向量 + 进程内 Top-K
+
+- **日期**：2026-12-04
+- **背景**：G1 已能安装/启用 Chinese-CLIP；需要把向量检索接到库与搜索栏。
+- **决策**：
+  1. 推理放在 `model-runtime`（`ort` + HF `tokenizer.json`）；图文共用 Xenova 联合 ONNX，dummy 另一侧输入。
+  2. 向量表 `asset_embeddings` 存 f32 little-endian BLOB（512 维，已 L2 normalize）；**本期不用 sqlite-vec**（与 sqlx 集成成本高，库规模先进程内余弦 Top-K）。
+  3. `analysis_jobs` 增加 `embed`；视频用 medium 缩略图；缺 tokenizer 文件时按下载源自动补齐。
+  4. 契约：`semantic_query`、`similar_to_asset_id`；与 FTS `query` 互斥优先语义（同时传则语义）。
+- **后果**：十万级素材后可能要迁 sqlite-vec 或 ANN；换 CLIP 模型需重算 embedding（按 `model_id` 区分）。
+- **被否**：本轮强绑 sqlite-vec；为语义搜另起微服务。
+
+---
+
+## D-058 素材用户描述：字段 + FTS，不做自动 caption
+
+- **日期**：2026-12-04
+- **背景**：希望入库有可读说明、搜索可命中；自动看图说话成本高（VLM）。
+- **决策**：
+  1. `assets.description`（可空，最长 2000 字）；`PATCH` 空串清空。
+  2. 重建 `assets_fts` 增加 `description` 列，改描述时同步 reindex。
+  3. **本期不做** VLM 自动描述 / 描述向量 / RAG。
+- **后果**：普通搜索可搜备注；语义搜仍走 CLIP 图向量。自动 caption 另立迭代。
+- **被否**：入库强制跑多模态 LLM；把描述塞进 `transcript` 列糊弄。
+
+---
+
 ## 待办决策（尚未定）
 
 | 编号 | 问题 | 触发条件 |

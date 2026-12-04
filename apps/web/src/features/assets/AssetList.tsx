@@ -10,6 +10,7 @@ import {
 import { Skeleton } from "@hdm/ui/components/skeleton";
 import { assetsApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
+import { HDM_ASSET_IDS_MIME } from "@/features/library/virtualFolderTree";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 
 /** 固定行高：虚拟滚动按这个值估算，不能因“列表就几列”改成不定高。 */
@@ -160,12 +161,18 @@ export function AssetList({
                 return null;
               }
               const selected = selectedIds.has(asset.id);
+              const dragIds = selected && selectedIds.size > 0 ? [...selectedIds] : [asset.id];
               return (
                 <div
                   key={row.key}
                   role="row"
+                  draggable
                   aria-selected={selected}
                   onClick={(event) => onSelect(asset.id, event)}
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData(HDM_ASSET_IDS_MIME, JSON.stringify(dragIds));
+                    event.dataTransfer.effectAllowed = "copy";
+                  }}
                   className={`absolute left-0 top-0 grid w-full cursor-pointer grid-cols-[32px_56px_minmax(160px,2fr)_72px_88px_100px_72px_72px_minmax(100px,1fr)_92px] items-center gap-2 border-b border-border px-4 text-xs hover:bg-muted/50 ${
                     selected ? "bg-primary/10" : ""
                   }`}

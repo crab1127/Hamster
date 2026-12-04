@@ -11,13 +11,20 @@
 //! `&SqlitePool`）。`Db::write` 不可重入，绝不能在这些闭包里再调用 [`reindex_asset`]。
 
 use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
 
 use hdm_api_contract::{AssetListResponse, SearchIdsResponse, SearchRequest, SortField, SortOrder};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
-use crate::{db::Db, error::ApiError, utils::sanitize::sanitize_fts_query};
+use crate::{
+    db::Db,
+    error::ApiError,
+    utils::{path as path_utils, sanitize::sanitize_fts_query},
+};
 
 use super::db::{order_clause, ASSET_COLUMNS};
+use super::embed::ClipService;
 
 /// 每页默认条数与上限。
 pub const DEFAULT_PAGE_SIZE: i64 = 50;
@@ -28,6 +35,10 @@ pub const MAX_PAGE_SIZE: i64 = 200;
 pub struct SearchFilter {
     /// 已经净化的 FTS 查询串；`None` 表示不加 MATCH 条件。
     pub fts: Option<String>,
+    /// 自然语言语义检索；与 FTS 互斥，优先语义。
+    pub semantic_query: Option<String>,
+    /// 以素材 embedding 找相似。
+    pub similar_to_asset_id: Option<String>,
     /// 标签名，AND 语义。
     pub tags: Vec<String>,
     pub extensions: Vec<String>,
@@ -41,6 +52,12 @@ pub struct SearchFilter {
     pub platform_source: Option<String>,
     /// 归一化的小写 `#rrggbb` 前缀。
     pub color_prefix: Option<String>,
+    /// 已带尾部分隔符、可供 LIKE 的路径前缀；`None` 表示不限路径。
+    pub path_prefix: Option<String>,
+    /// 为 false 时只匹配前缀下的直接文件（不含子目录）。
+    pub include_subfolders: bool,
+    /// 虚拟文件夹直接成员。
+    pub virtual_folder_id: Option<String>,
     pub sort: SortField,
     pub order: SortOrder,
     pub page: i64,
@@ -77,14 +94,34 @@ impl SearchFilter {
             }
         }
 
-        let fts = request
-            .query
+        let semantic_query = request
+            .semantic_query
             .as_deref()
-            .map(sanitize_fts_query)
-            .filter(|sanitized| !sanitized.is_empty());
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let similar_to_asset_id = request
+            .similar_to_asset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+
+        // 语义优先：有 semantic / similar 时不再走 FTS。
+        let fts = if semantic_query.is_some() || similar_to_asset_id.is_some() {
+            None
+        } else {
+            request
+                .query
+                .as_deref()
+                .map(sanitize_fts_query)
+                .filter(|sanitized| !sanitized.is_empty())
+        };
 
         Ok(Self {
             fts,
+            semantic_query,
+            similar_to_asset_id,
             tags: normalize_strings(request.tags, false),
             extensions: normalize_strings(request.extensions, true),
             min_width: request.min_width,
@@ -102,12 +139,25 @@ impl SearchFilter {
                 Some(raw) => Some(normalize_hex_prefix(raw)?),
                 None => None,
             },
+            path_prefix: match request.path_prefix.as_deref() {
+                Some(raw) => prepare_path_prefix(raw)?,
+                None => None,
+            },
+            include_subfolders: request.include_subfolders.unwrap_or(true),
+            virtual_folder_id: request
+                .virtual_folder_id
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
             // 非法排序值静默回落默认值：前端切排序不应整页报错。
             sort: request.sort.unwrap_or(SortField::CreatedAt),
             order: request.order.unwrap_or(SortOrder::Desc),
             page,
             page_size: page_size.min(MAX_PAGE_SIZE),
         })
+    }
+
+    pub fn is_semantic(&self) -> bool {
+        self.semantic_query.is_some() || self.similar_to_asset_id.is_some()
     }
 
     fn offset(&self) -> i64 {
@@ -227,6 +277,65 @@ fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
         query.push(" AND a.color_dominant LIKE ");
         query.push_bind(format!("{value}%"));
     }
+
+    if let Some(prefix) = &filter.path_prefix {
+        let escaped = escape_like_literal(prefix);
+        query.push(" AND a.file_path LIKE ");
+        query.push_bind(format!("{escaped}%"));
+        query.push(" ESCAPE '\\'");
+        if !filter.include_subfolders {
+            // 前缀已带尾部分隔符；再出现一层分隔符即视为子目录内文件。
+            let sep_escaped = escape_like_literal(&path_separator(prefix).to_string());
+            query.push(" AND a.file_path NOT LIKE ");
+            query.push_bind(format!("{escaped}%{sep_escaped}%"));
+            query.push(" ESCAPE '\\'");
+        }
+    }
+
+    if let Some(folder_id) = &filter.virtual_folder_id {
+        query.push(
+            " AND a.id IN (SELECT asset_id FROM asset_folder_members WHERE folder_id = ",
+        );
+        query.push_bind(folder_id.clone());
+        query.push(")");
+    }
+}
+
+/// 空串 → 不加条件；否则 `normalize_for_db` + 尾部分隔符，避免 `/foo` 命中 `/foobar`。
+fn prepare_path_prefix(raw: &str) -> Result<Option<String>, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let normalized = path_utils::normalize_for_db(Path::new(trimmed));
+    if normalized.is_empty() {
+        tracing::warn!(raw, "path_prefix 规范化后为空");
+        return Err(ApiError::InvalidFilter);
+    }
+    Ok(Some(with_trailing_separator(&normalized)))
+}
+
+fn with_trailing_separator(path: &str) -> String {
+    if path.ends_with('\\') || path.ends_with('/') {
+        return path.to_string();
+    }
+    format!("{path}{}", path_separator(path))
+}
+
+fn path_separator(path: &str) -> char {
+    if path.contains('\\') {
+        '\\'
+    } else {
+        '/'
+    }
+}
+
+/// LIKE 字面量转义：路径里偶发的 `%` `_` `\` 不能当通配符。
+fn escape_like_literal(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 /// 执行一次搜索：先 count 再取当页，两条 SQL 共用 [`push_where`]。
@@ -265,7 +374,20 @@ pub async fn execute_search(
     db: &Db,
     request: SearchRequest,
 ) -> Result<AssetListResponse, ApiError> {
+    execute_search_with_clip(db, request, None).await
+}
+
+/// 带 CLIP 的搜索入口；语义检索需要 `clip`。
+pub async fn execute_search_with_clip(
+    db: &Db,
+    request: SearchRequest,
+    clip: Option<Arc<ClipService>>,
+) -> Result<AssetListResponse, ApiError> {
     let filter = SearchFilter::from_request(request)?;
+    if filter.is_semantic() {
+        return execute_semantic_search(db, &filter, clip).await;
+    }
+
     let (rows, total) = run_search(db, &filter).await?;
     let items = super::dto::load_asset_dtos(db, &rows).await?;
 
@@ -275,6 +397,117 @@ pub async fn execute_search(
         page: filter.page,
         page_size: filter.page_size,
     })
+}
+
+async fn execute_semantic_search(
+    db: &Db,
+    filter: &SearchFilter,
+    clip: Option<Arc<ClipService>>,
+) -> Result<AssetListResponse, ApiError> {
+    let ranked = semantic_rank(db, filter, clip).await?;
+    let total = ranked.len() as i64;
+    let start = filter.offset().max(0) as usize;
+    let end = (start + filter.page_size as usize).min(ranked.len());
+    let page_ids: Vec<String> = if start >= ranked.len() {
+        Vec::new()
+    } else {
+        ranked[start..end]
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+
+    let rows = if page_ids.is_empty() {
+        Vec::new()
+    } else {
+        load_assets_by_ids_ordered(db, &page_ids).await?
+    };
+    let items = super::dto::load_asset_dtos(db, &rows).await?;
+
+    Ok(AssetListResponse {
+        items,
+        total,
+        page: filter.page,
+        page_size: filter.page_size,
+    })
+}
+
+async fn semantic_rank(
+    db: &Db,
+    filter: &SearchFilter,
+    clip: Option<Arc<ClipService>>,
+) -> Result<Vec<(String, f32)>, ApiError> {
+    let clip = clip.ok_or(ApiError::ModelNotReady)?;
+    if !clip.is_clip_enabled() {
+        return Err(ApiError::ModelNotReady);
+    }
+
+    let model_id = clip
+        .enabled_model_id()
+        .map_err(ApiError::Internal)?
+        .ok_or(ApiError::ModelNotReady)?;
+
+    let query_vec = if let Some(text) = &filter.semantic_query {
+        let text = text.clone();
+        let clip = Arc::clone(&clip);
+        tokio::task::spawn_blocking(move || clip.encode_text(&text))
+            .await
+            .map_err(|error| ApiError::Internal(anyhow::anyhow!("语义编码 panic: {error}")))?
+            .map_err(|_| ApiError::ModelNotReady)?
+    } else if let Some(asset_id) = &filter.similar_to_asset_id {
+        super::embed::load_embedding(db, asset_id, &model_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::InvalidRequest("该素材尚无向量，请等待 embed 完成".into())
+            })?
+    } else {
+        return Err(ApiError::InvalidFilter);
+    };
+
+    let candidate_ids = run_search_ids(db, filter).await?.ids;
+    let candidate_set: HashSet<&str> = candidate_ids.iter().map(String::as_str).collect();
+
+    let all = super::embed::load_embeddings_for_model(db, &model_id).await?;
+    let items: Vec<(String, Vec<f32>)> = all
+        .into_iter()
+        .filter(|(id, _)| candidate_set.contains(id.as_str()))
+        .collect();
+
+    let exclude = filter.similar_to_asset_id.as_deref();
+    Ok(super::embed::rank_by_query(
+        &query_vec,
+        &items,
+        items.len().max(1),
+        exclude,
+    ))
+}
+
+/// 按给定 id 顺序取行（语义排序不能交给 SQL ORDER BY）。
+async fn load_assets_by_ids_ordered(
+    db: &Db,
+    ids: &[String],
+) -> anyhow::Result<Vec<super::models::AssetRow>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = QueryBuilder::new(format!("SELECT {ASSET_COLUMNS} FROM assets a WHERE a.id IN ("));
+    {
+        let mut separated = query.separated(", ");
+        for id in ids {
+            separated.push_bind(id.clone());
+        }
+    }
+    query.push(")");
+    let rows = query
+        .build_query_as::<super::models::AssetRow>()
+        .fetch_all(db.pool())
+        .await?;
+    let mut by_id: std::collections::HashMap<String, super::models::AssetRow> =
+        rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+    Ok(ids
+        .iter()
+        .filter_map(|id| by_id.remove(id))
+        .collect())
 }
 
 /// “按筛选全选”：只取命中素材的 id，不拉 DTO、不分页。
@@ -299,7 +532,21 @@ pub async fn execute_search_ids(
     db: &Db,
     request: SearchRequest,
 ) -> Result<SearchIdsResponse, ApiError> {
+    execute_search_ids_with_clip(db, request, None).await
+}
+
+pub async fn execute_search_ids_with_clip(
+    db: &Db,
+    request: SearchRequest,
+    clip: Option<Arc<ClipService>>,
+) -> Result<SearchIdsResponse, ApiError> {
     let filter = SearchFilter::from_request(request)?;
+    if filter.is_semantic() {
+        let ranked = semantic_rank(db, &filter, clip).await?;
+        let ids: Vec<String> = ranked.into_iter().map(|(id, _)| id).collect();
+        let total = ids.len() as i64;
+        return Ok(SearchIdsResponse { ids, total });
+    }
     Ok(run_search_ids(db, &filter).await?)
 }
 
@@ -315,14 +562,15 @@ pub async fn reindex_asset_in(pool: &SqlitePool, asset_id: &str) -> Result<(), s
         .await?;
 
     sqlx::query(
-        "INSERT INTO assets_fts (asset_id, file_name, file_path, tags_text, transcript)
+        "INSERT INTO assets_fts (asset_id, file_name, file_path, tags_text, transcript, description)
          SELECT a.id, a.file_name, a.file_path,
                 COALESCE((SELECT GROUP_CONCAT(t.name, ' ')
                           FROM asset_tags at JOIN tags t ON t.id = at.tag_id
                           WHERE at.asset_id = a.id), ''),
                 COALESCE((SELECT result_json FROM analysis_jobs
                           WHERE asset_id = a.id AND job_type = 'transcribe' AND state = 'done'
-                          LIMIT 1), '')
+                          LIMIT 1), ''),
+                COALESCE(a.description, '')
          FROM assets a
          WHERE a.id = ? AND a.deleted_at IS NULL",
     )
@@ -377,14 +625,15 @@ pub async fn reindex_all(db: &Db) -> anyhow::Result<()> {
     db.write(|pool| async move {
         sqlx::query("DELETE FROM assets_fts").execute(&pool).await?;
         sqlx::query(
-            "INSERT INTO assets_fts (asset_id, file_name, file_path, tags_text, transcript)
+            "INSERT INTO assets_fts (asset_id, file_name, file_path, tags_text, transcript, description)
              SELECT a.id, a.file_name, a.file_path,
                     COALESCE((SELECT GROUP_CONCAT(t.name, ' ')
                               FROM asset_tags at JOIN tags t ON t.id = at.tag_id
                               WHERE at.asset_id = a.id), ''),
                     COALESCE((SELECT result_json FROM analysis_jobs
                               WHERE asset_id = a.id AND job_type = 'transcribe' AND state = 'done'
-                              LIMIT 1), '')
+                              LIMIT 1), ''),
+                    COALESCE(a.description, '')
              FROM assets a
              WHERE a.deleted_at IS NULL",
         )
@@ -614,6 +863,76 @@ mod tests {
             SearchFilter::from_request(request).unwrap().page_size,
             MAX_PAGE_SIZE
         );
+    }
+
+    async fn insert_asset_at(db: &Db, file_path: &str, name: &str) -> String {
+        let id = Uuid::now_v7().to_string();
+        let now = now_rfc3339();
+        let normalized = path_utils::normalize_for_db(Path::new(file_path));
+        sqlx::query(
+            "INSERT INTO assets (id, file_path, file_name, extension, file_size, width,
+                                 usage_status, created_at, updated_at)
+             VALUES (?, ?, ?, 'png', 10, 100, 0, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&normalized)
+        .bind(name)
+        .bind(&now)
+        .bind(&now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        reindex_asset(db, &id).await.unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn path_prefix_matches_and_excludes_sibling() {
+        let fx = fixture().await;
+        insert_asset_at(&fx.db, "C:/media/travel/a.png", "a.png").await;
+        insert_asset_at(&fx.db, "C:/media/travel/japan/b.png", "b.png").await;
+        insert_asset_at(&fx.db, "C:/media/travel_backup/c.png", "c.png").await;
+
+        let response = search(&fx.db, r#"{"path_prefix":"C:/media/travel"}"#).await;
+        let mut got = names(&response);
+        got.sort();
+        assert_eq!(got, vec!["a.png", "b.png"]);
+        assert_eq!(response.total, 2);
+
+        let shallow = search(
+            &fx.db,
+            r#"{"path_prefix":"C:/media/travel","include_subfolders":false}"#,
+        )
+        .await;
+        assert_eq!(names(&shallow), vec!["a.png"]);
+        assert_eq!(shallow.total, 1);
+    }
+
+    #[tokio::test]
+    async fn path_prefix_respects_soft_delete_and_ids() {
+        let fx = fixture().await;
+        let alive = insert_asset_at(&fx.db, "C:/media/box/alive.png", "alive.png").await;
+        let gone = insert_asset_at(&fx.db, "C:/media/box/gone.png", "gone.png").await;
+        sqlx::query("UPDATE assets SET deleted_at = ? WHERE id = ?")
+            .bind(now_rfc3339())
+            .bind(&gone)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        remove_from_fts_in(fx.db.pool(), &gone).await.unwrap();
+
+        let response = search(&fx.db, r#"{"path_prefix":"C:/media/box"}"#).await;
+        assert_eq!(response.total, 1);
+        assert_eq!(response.items[0].id, alive);
+
+        let ids = execute_search_ids(
+            &fx.db,
+            serde_json::from_str(r#"{"path_prefix":"C:/media/box"}"#).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids.total, 1);
+        assert_eq!(ids.ids, vec![alive]);
     }
 
     #[tokio::test]

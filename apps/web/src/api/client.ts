@@ -97,9 +97,18 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
   if (!response.ok) {
     throw await toApiError(response);
   }
-  // 204 / 空 body 的接口（取消扫描、删除资源）没有 JSON 可解析。
-  if (response.status === 204) {
+  // 204 / 202 等无 body 的接口（删除、异步安装）没有 JSON 可解析。
+  if (response.status === 204 || response.status === 205) {
     return undefined as T;
   }
-  return (await response.json()) as T;
+  const contentLength = response.headers.get("content-length");
+  if (contentLength === "0") {
+    return undefined as T;
+  }
+  // 部分网关不带 Content-Length；空体时 json() 会抛 Unexpected end of JSON input。
+  const text = await response.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }

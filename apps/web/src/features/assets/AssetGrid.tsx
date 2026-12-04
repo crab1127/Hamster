@@ -175,15 +175,21 @@ export function AssetGrid({
                     gap: CARD_GAP,
                   }}
                 >
-                  {rowAssets.map((asset) => (
-                    <AssetCard
-                      key={asset.id}
-                      asset={asset}
-                      baseUrl={baseUrl}
-                      selected={selectedIds.has(asset.id)}
-                      onSelect={onSelect}
-                    />
-                  ))}
+                  {rowAssets.map((asset) => {
+                    const selected = selectedIds.has(asset.id);
+                    const dragIds =
+                      selected && selectedIds.size > 0 ? [...selectedIds] : [asset.id];
+                    return (
+                      <AssetCard
+                        key={asset.id}
+                        asset={asset}
+                        baseUrl={baseUrl}
+                        selected={selected}
+                        dragIds={dragIds}
+                        onSelect={onSelect}
+                      />
+                    );
+                  })}
                 </div>
               );
             })}

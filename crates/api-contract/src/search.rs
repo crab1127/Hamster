@@ -48,6 +48,15 @@ pub struct FilterCondition {
     /// HEX 前缀匹配，如 `#ff`。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_dominant: Option<String>,
+    /// 绝对路径前缀（与入库 `normalize_for_db` 一致）。用于文件夹浏览。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_prefix: Option<String>,
+    /// 是否包含子目录；缺省 / `null` 视为 `true`。仅在 `path_prefix` 有值时生效。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_subfolders: Option<bool>,
+    /// 虚拟文件夹直接成员（不含子夹递归）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub virtual_folder_id: Option<String>,
 }
 
 /// `POST /api/search` 请求体。全部字段可选，`{}` 等价于“全部未删除素材”。
@@ -66,6 +75,13 @@ pub struct SearchRequest {
     pub usage_status: Option<i32>,
     pub platform_source: Option<String>,
     pub color_dominant: Option<String>,
+    pub path_prefix: Option<String>,
+    pub include_subfolders: Option<bool>,
+    pub virtual_folder_id: Option<String>,
+    /// 自然语言语义检索（D-057）。与 `query` 同时传时优先语义，忽略 FTS。
+    pub semantic_query: Option<String>,
+    /// 以库内素材为 query 找相似图；与 `semantic_query` 同时传时优先 `semantic_query`。
+    pub similar_to_asset_id: Option<String>,
     /// 非法排序值**不报错**，反序列化成 `None` 由服务端回落默认值。
     #[serde(default, deserialize_with = "lenient_sort")]
     pub sort: Option<SortField>,
@@ -127,6 +143,11 @@ impl From<FilterCondition> for SearchRequest {
             usage_status: filter.usage_status,
             platform_source: filter.platform_source,
             color_dominant: filter.color_dominant,
+            path_prefix: filter.path_prefix,
+            include_subfolders: filter.include_subfolders,
+            virtual_folder_id: filter.virtual_folder_id,
+            semantic_query: None,
+            similar_to_asset_id: None,
             // 分页与排序由调用方决定，集合本身不保存。
             sort: None,
             order: None,

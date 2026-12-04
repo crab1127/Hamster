@@ -25,7 +25,17 @@ import type {
   UpdateAssetRequest,
   UpdateCollectionRequest,
   UpdateTagRequest,
+  UpdateVirtualFolderRequest,
+  VirtualFolderDTO,
+  VirtualFolderMembersRequest,
+  VirtualFolderMembersResponse,
+  VirtualFolderNodeDTO,
   WatchRootDTO,
+  WatchSubfolderDTO,
+  CreateVirtualFolderRequest,
+  ModelPreferencesDTO,
+  ModelStatusDTO,
+  UpdateModelPreferencesRequest,
 } from "./types";
 
 const PREFIX = "/api";
@@ -37,6 +47,10 @@ const PATHS = {
   batch: `${PREFIX}/assets/batch`,
   duplicates: `${PREFIX}/assets/duplicates`,
   asset: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}`,
+  assetRestore: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/restore`,
+  trash: `${PREFIX}/trash`,
+  trashEmpty: `${PREFIX}/trash/empty`,
+  trashItem: (id: string) => `${PREFIX}/trash/${encodeURIComponent(id)}`,
   thumbnail: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/thumbnail`,
   assetTags: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/tags`,
   assetTag: (id: string, tagId: string) =>
@@ -50,6 +64,19 @@ const PATHS = {
   searchIds: `${PREFIX}/search/ids`,
   watchRoots: `${PREFIX}/watch-roots`,
   watchRoot: (id: string) => `${PREFIX}/watch-roots/${encodeURIComponent(id)}`,
+  watchSubfolders: (id: string) =>
+    `${PREFIX}/watch-roots/${encodeURIComponent(id)}/subfolders`,
+  virtualFolders: `${PREFIX}/virtual-folders`,
+  virtualFoldersTree: `${PREFIX}/virtual-folders/tree`,
+  virtualFolder: (id: string) => `${PREFIX}/virtual-folders/${encodeURIComponent(id)}`,
+  virtualFolderMembers: (id: string) =>
+    `${PREFIX}/virtual-folders/${encodeURIComponent(id)}/members`,
+  models: `${PREFIX}/models`,
+  modelsPreferences: `${PREFIX}/models/preferences`,
+  model: (id: string) => `${PREFIX}/models/${encodeURIComponent(id)}`,
+  modelInstall: (id: string) => `${PREFIX}/models/${encodeURIComponent(id)}/install`,
+  modelCancel: (id: string) => `${PREFIX}/models/${encodeURIComponent(id)}/cancel`,
+  modelStatus: (id: string) => `${PREFIX}/models/${encodeURIComponent(id)}/status`,
   scan: `${PREFIX}/assets/scan`,
   scanStatus: (scanId: string) =>
     `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/status`,
@@ -98,6 +125,10 @@ export const assetsApi = {
       method: "DELETE",
       query: { delete_file: deleteFile },
     }),
+
+  /** 从回收站还原。 */
+  restore: (id: string) =>
+    apiFetch<AssetDTO>(PATHS.assetRestore(id), { method: "POST" }),
 
   batch: (request: BatchRequest) =>
     apiFetch<BatchResponse>(PATHS.batch, { method: "POST", body: request }),
@@ -160,6 +191,26 @@ export const searchApi = {
     apiFetch<SearchIdsResponse>(PATHS.searchIds, { method: "POST", body: request }),
 };
 
+export const trashApi = {
+  list: (page = 1, pageSize = 50) =>
+    apiFetch<AssetListResponse>(PATHS.trash, {
+      query: { page, page_size: pageSize },
+    }),
+
+  /** 彻底删除回收站条目；默认不删磁盘。 */
+  purge: (id: string, deleteFile = false) =>
+    apiFetch<void>(PATHS.trashItem(id), {
+      method: "DELETE",
+      query: { delete_file: deleteFile },
+    }),
+
+  empty: (deleteFile = false) =>
+    apiFetch<{ purged: number }>(PATHS.trashEmpty, {
+      method: "POST",
+      body: { delete_file: deleteFile },
+    }),
+};
+
 export const watchRootsApi = {
   list: () => apiFetch<WatchRootDTO[]>(PATHS.watchRoots),
 
@@ -167,6 +218,59 @@ export const watchRootsApi = {
     apiFetch<WatchRootDTO>(PATHS.watchRoots, { method: "POST", body: req }),
 
   remove: (id: string) => apiFetch<void>(PATHS.watchRoot(id), { method: "DELETE" }),
+
+  /** 已入库路径聚合的下一级子目录；`rel` 为相对监控根的路径。 */
+  subfolders: (id: string, rel?: string) =>
+    apiFetch<WatchSubfolderDTO[]>(PATHS.watchSubfolders(id), {
+      query: { rel: rel || undefined },
+    }),
+};
+
+export const virtualFoldersApi = {
+  tree: () => apiFetch<VirtualFolderNodeDTO[]>(PATHS.virtualFoldersTree),
+
+  create: (req: CreateVirtualFolderRequest) =>
+    apiFetch<VirtualFolderDTO>(PATHS.virtualFolders, { method: "POST", body: req }),
+
+  update: (id: string, patch: UpdateVirtualFolderRequest) =>
+    apiFetch<VirtualFolderDTO>(PATHS.virtualFolder(id), { method: "PATCH", body: patch }),
+
+  remove: (id: string) => apiFetch<void>(PATHS.virtualFolder(id), { method: "DELETE" }),
+
+  addMembers: (id: string, assetIds: string[]) =>
+    apiFetch<VirtualFolderMembersResponse>(PATHS.virtualFolderMembers(id), {
+      method: "POST",
+      body: { asset_ids: assetIds } satisfies VirtualFolderMembersRequest,
+    }),
+
+  removeMembers: (id: string, assetIds: string[]) =>
+    apiFetch<VirtualFolderMembersResponse>(PATHS.virtualFolderMembers(id), {
+      method: "DELETE",
+      body: { asset_ids: assetIds } satisfies VirtualFolderMembersRequest,
+    }),
+};
+
+export const modelsApi = {
+  list: () => apiFetch<ModelStatusDTO[]>(PATHS.models),
+
+  preferences: () => apiFetch<ModelPreferencesDTO>(PATHS.modelsPreferences),
+
+  updatePreferences: (patch: UpdateModelPreferencesRequest) =>
+    apiFetch<ModelPreferencesDTO>(PATHS.modelsPreferences, {
+      method: "PATCH",
+      body: patch,
+    }),
+
+  status: (id: string) => apiFetch<ModelStatusDTO>(PATHS.modelStatus(id)),
+
+  install: (id: string) =>
+    apiFetch<void>(PATHS.modelInstall(id), { method: "POST" }),
+
+  cancel: (id: string) =>
+    apiFetch<void>(PATHS.modelCancel(id), { method: "POST" }),
+
+  uninstall: (id: string) =>
+    apiFetch<void>(PATHS.model(id), { method: "DELETE" }),
 };
 
 export const systemApi = {

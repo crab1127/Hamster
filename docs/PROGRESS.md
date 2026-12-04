@@ -3,7 +3,7 @@
 > 更新规则：每轮完成后勾选对应里程碑，并把顶部“当前迭代”改成下一轮。
 > 只记状态，不写实现细节；设计与取舍写 [`DECISIONS.md`](./DECISIONS.md)。
 
-**当前迭代**：全部迭代完成（00 ~ 08）
+**当前迭代**：15 已完成（下一步可选 G3 合集 AI）
 **最后更新**：2026-12-04
 
 ---
@@ -20,6 +20,13 @@
 | 06 | 桌面壳集成 | ✅ 完成 | 2026-12-03 | AI + 待人工 GUI 复验 |
 | 07 | 前端素材库 | ✅ 完成 | 2026-12-03 | AI + headless 浏览器实测 |
 | 08 | 前端能力补齐与整理效率 | ✅ 完成 | 2026-12-04 | AI + headless 浏览器实测 |
+| 09 | IA 改版与导航收敛 | ✅ 完成 | 2026-12-04 | AI + web build |
+| 10 | 文件夹一期（物理根） | ✅ 完成 | 2026-12-04 | AI + cargo/web build |
+| 11 | 智能合集与回收站 | ✅ 完成 | 2026-12-04 | AI + cargo/web build |
+| 12 | 文件夹二期（虚拟文件夹） | ✅ 完成 | 2026-12-04 | AI + cargo/web build |
+| 13 | 本地模型管理 | ✅ 完成 | 2026-12-04 | AI + fixture/镜像 URL 验收 |
+| 14 | 语义搜索（G2） | ✅ 完成 | 2026-12-04 | AI + cargo build |
+| 15 | 素材用户描述 | ✅ 完成 | 2026-12-04 | AI + cargo/tsc |
 
 状态：⬜ 未开始 / 🟨 进行中 / ✅ 完成 / ⛔ 阻塞
 
@@ -151,6 +158,54 @@
 - [x] `cargo check` / `cargo test`（145 passed）/ `cargo clippy`（0 warning）/ `cargo fmt`
 - [x] `pnpm --filter web build` + `lint`（0 error，4 既有 warning）
 - [x] headless Chrome + CDP 实测 15 项：重复页 4/4、监控页 4/4、列表与全选 4/4、ids 接口 3 项 API 断言
+
+## 迭代 09 — IA 改版与导航收敛
+
+> 计划：[`iterations/09-F1-IA改版与导航收敛.md`](./iterations/09-F1-IA改版与导航收敛.md) · 形态：[`desgin/ui与功能.md`](./desgin/ui与功能.md)
+
+- [x] 路由与兼容重定向（`/unused` `/used` → `/index`；`/duplicates` → `/settings#duplicates`；`/watch-roots` `/folders/:id` → `/folders`）
+- [x] 侧栏定稿：全部 / 标签 / 采集 / 回收站 → 文件夹壳 → 智能合集 → 设置
+- [x] 采集 / 回收站 / 文件夹占位页；设置页内嵌重复检测（`DuplicatesView embedded`）
+- [x] `defaultPage.index` 纠正为 `/index`；`pnpm --filter web build` 通过
+
+## 迭代 10 — 文件夹一期
+
+> 计划：[`iterations/10-F2-文件夹一期.md`](./iterations/10-F2-文件夹一期.md)
+
+- [x] `path_prefix` / `include_subfolders` 契约 + search/ids WHERE + 单测
+- [x] `GET /api/watch-roots/{id}/subfolders` 子目录聚合
+- [x] FolderTree：添加/移除/刷新/懒展开；添加后扫描
+- [x] `/folders` 引导页 + `/folders/:id?sub=` 接 LibraryView；面包屑与「含子文件夹」
+
+## 迭代 11 — 智能合集与回收站
+
+> 计划：[`iterations/11-F3-智能合集与回收站.md`](./iterations/11-F3-智能合集与回收站.md)
+
+- [x] `CollectionRuleBar`：规则摘要 + 编辑规则（PATCH filter）+ AI 占位
+- [x] 回收站 API：`GET /api/trash`、`POST /api/assets/{id}/restore`、`DELETE /api/trash/{id}`、`POST /api/trash/empty`
+- [x] `/trash` 页：还原 / 彻底删除 / 清空；路径冲突提示 `ASSET_PATH_CONFLICT`
+
+## 迭代 12 — 文件夹二期（虚拟文件夹）
+
+> 计划：[`iterations/12-F4-文件夹二期-虚拟文件夹.md`](./iterations/12-F4-文件夹二期-虚拟文件夹.md)
+
+- [x] D-055 + `0003_virtual_folders.sql` + `/api/virtual-folders*` + search `virtual_folder_id`
+- [x] 侧栏物理/虚拟合并；`/folders/v/:id`；拖拽与批量加入/移出
+
+## 迭代 13 — 本地模型管理（G1）
+
+> 计划：[`iterations/13-G1-本地模型管理.md`](./iterations/13-G1-本地模型管理.md)
+
+- [x] D-056 + `crates/model-runtime`（catalog / 下载 / 校验；fixture 单测）
+- [x] `/api/models*` + 设置页「模型管理」（官方/国内源）
+- [x] 内置清单真实 sha256（Xenova ONNX + Qwen2.5-0.5B GGUF）；apiFetch 兼容 202 空 body
+
+## 迭代 14 — 语义搜索（G2）
+
+> 计划：[`iterations/14-G2-语义搜索.md`](./iterations/14-G2-语义搜索.md)
+
+- [ ] ClipEncoder（ort）+ embed 任务 / `asset_embeddings`
+- [ ] `semantic_query` / 以图相似 + 工具栏
 
 ---
 

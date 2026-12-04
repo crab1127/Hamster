@@ -91,6 +91,22 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
     });
   }
 
+  if (filter.similarTo.trim()) {
+    chips.push({
+      key: "similar",
+      label: "以图找相似",
+      onRemove: () => onChange({ similarTo: "" }),
+    });
+  }
+
+  if (filter.semantic && filter.query.trim()) {
+    chips.push({
+      key: "semantic",
+      label: `语义：${filter.query.trim()}`,
+      onRemove: () => onChange({ query: "", semantic: false }),
+    });
+  }
+
   if (chips.length === 0) {
     return null;
   }

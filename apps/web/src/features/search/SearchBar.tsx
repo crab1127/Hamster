@@ -74,7 +74,7 @@ export function SearchBar({ value, onChange, placeholder, className }: SearchBar
       <input
         type="search"
         value={text}
-        placeholder={placeholder ?? "搜索文件名，回车立即搜索"}
+        placeholder={placeholder ?? "搜索文件名 / 描述 / 标签"}
         aria-label="搜索素材"
         onChange={(event) => handleChange(event.target.value)}
         onKeyDown={(event) => {

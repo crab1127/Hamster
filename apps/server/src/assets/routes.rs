@@ -2,7 +2,7 @@
 //!
 //! 路径参数使用 axum 0.8 的 `{name}` 语法，全部来自 `hdm_api_contract`。
 
-use std::{convert::Infallible, time::Duration};
+use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -21,14 +21,19 @@ use axum::{
 use futures_util::StreamExt;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
-    CollectionDTO, CreateCollectionRequest, CreateTagRequest, CreateWatchRootRequest,
-    DuplicateListResponse, ScanRequest, ScanResponse, ScanStatusResponse, SearchIdsResponse,
-    SearchRequest, SortField, SortOrder, TagDTO, ThumbnailSize, UpdateAssetRequest,
-    UpdateCollectionRequest, UpdateTagRequest, WatchRootDTO, ASSETS_BATCH_PATH,
-    ASSETS_DUPLICATES_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_TAGS_PATH, ASSET_TAG_BY_ID_PATH,
-    ASSET_THUMBNAIL_PATH, COLLECTIONS_PATH, COLLECTION_ASSETS_PATH, COLLECTION_BY_ID_PATH,
-    EVENTS_PATH, SCAN_CANCEL_PATH, SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
-    TAGS_PATH, TAG_BY_ID_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH,
+    CollectionDTO, CreateCollectionRequest, CreateTagRequest, CreateVirtualFolderRequest,
+    CreateWatchRootRequest, DuplicateListResponse, ScanRequest, ScanResponse, ScanStatusResponse,
+    SearchIdsResponse, SearchRequest, SortField, SortOrder, TagDTO, ThumbnailSize,
+    UpdateAssetRequest, UpdateCollectionRequest, UpdateTagRequest, UpdateVirtualFolderRequest,
+    VirtualFolderDTO, VirtualFolderMembersRequest, VirtualFolderMembersResponse,
+    VirtualFolderNodeDTO, WatchRootDTO, WatchSubfolderDTO, ASSETS_BATCH_PATH,
+    ASSETS_DUPLICATES_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH, ASSET_TAGS_PATH,
+    ASSET_TAG_BY_ID_PATH, ASSET_THUMBNAIL_PATH, COLLECTIONS_PATH, COLLECTION_ASSETS_PATH,
+    COLLECTION_BY_ID_PATH, EVENTS_PATH, SCAN_CANCEL_PATH, SCAN_PATH, SCAN_STATUS_PATH,
+    SEARCH_IDS_PATH, SEARCH_PATH, TAGS_PATH, TAG_BY_ID_PATH, TRASH_EMPTY_PATH, TRASH_ITEM_PATH,
+    TRASH_PATH, VIRTUAL_FOLDERS_PATH, VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH,
+    VIRTUAL_FOLDER_MEMBERS_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH,
+    WATCH_ROOT_SUBFOLDERS_PATH,
 };
 use serde::Deserialize;
 use tokio_stream::{wrappers::errors::BroadcastStreamRecvError, wrappers::BroadcastStream};
@@ -38,7 +43,7 @@ use crate::{
         batch, collection,
         db::{self, AssetListParams},
         dto::{load_asset_dtos, Pagination},
-        duplicate, scanner, search, tags, watcher,
+        duplicate, scanner, search, tags, trash, virtual_folder, watcher,
     },
     error::ApiError,
     AppState,
@@ -76,9 +81,14 @@ pub fn router() -> Router<AppState> {
             ASSET_BY_ID_PATH,
             get(asset_detail).patch(update_asset).delete(delete_asset),
         )
+        .route(ASSET_RESTORE_PATH, post(restore_asset))
         .route(ASSET_THUMBNAIL_PATH, get(asset_thumbnail))
         .route(ASSET_TAGS_PATH, get(list_asset_tags).post(attach_tags))
         .route(ASSET_TAG_BY_ID_PATH, delete(detach_tag))
+        // ============ 回收站 ============
+        .route(TRASH_PATH, get(list_trash))
+        .route(TRASH_EMPTY_PATH, post(empty_trash))
+        .route(TRASH_ITEM_PATH, delete(purge_trash_item))
         // ============ 标签 ============
         .route(TAGS_PATH, get(list_tags).post(create_tag))
         .route(TAG_BY_ID_PATH, patch(update_tag).delete(delete_tag))
@@ -102,6 +112,21 @@ pub fn router() -> Router<AppState> {
             get(list_watch_roots).post(create_watch_root),
         )
         .route(WATCH_ROOT_BY_ID_PATH, delete(delete_watch_root))
+        .route(WATCH_ROOT_SUBFOLDERS_PATH, get(list_watch_subfolders))
+        // ============ 虚拟文件夹 ============
+        .route(VIRTUAL_FOLDERS_TREE_PATH, get(list_virtual_folder_tree))
+        .route(
+            VIRTUAL_FOLDERS_PATH,
+            post(create_virtual_folder),
+        )
+        .route(
+            VIRTUAL_FOLDER_BY_ID_PATH,
+            patch(update_virtual_folder).delete(delete_virtual_folder),
+        )
+        .route(
+            VIRTUAL_FOLDER_MEMBERS_PATH,
+            post(add_virtual_folder_members).delete(remove_virtual_folder_members),
+        )
 }
 
 /// `POST /api/assets/scan`：校验路径后立即返回 202，扫描在后台跑。
@@ -209,6 +234,68 @@ async fn delete_asset(
     let Query(query) = query.map_err(invalid_query)?;
     db::delete_asset(&state.db, &id, query.delete_file).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/assets/{id}/restore`：从回收站还原。
+async fn restore_asset(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<AssetDTO>, ApiError> {
+    Ok(Json(trash::restore_asset(&state.db, &id).await?))
+}
+
+#[derive(Debug, Deserialize)]
+struct TrashListQuery {
+    page: Option<i64>,
+    page_size: Option<i64>,
+}
+
+async fn list_trash(
+    State(state): State<AppState>,
+    query: Result<Query<TrashListQuery>, QueryRejection>,
+) -> Result<Json<AssetListResponse>, ApiError> {
+    let Query(query) = query.map_err(invalid_query)?;
+    Ok(Json(
+        trash::list_trash(&state.db, query.page, query.page_size).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct TrashPurgeQuery {
+    #[serde(default)]
+    delete_file: bool,
+}
+
+async fn purge_trash_item(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: Result<Query<TrashPurgeQuery>, QueryRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Query(query) = query.map_err(invalid_query)?;
+    trash::purge_asset(&state.db, &id, query.delete_file).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct EmptyTrashBody {
+    #[serde(default)]
+    delete_file: bool,
+}
+
+/// `POST /api/trash/empty`：清空回收站。空 body 视为不删磁盘文件。
+async fn empty_trash(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let delete_file = if body.is_empty() {
+        false
+    } else {
+        serde_json::from_slice::<EmptyTrashBody>(&body)
+            .map_err(|error| ApiError::InvalidRequest(error.to_string()))?
+            .delete_file
+    };
+    let purged = trash::empty_trash(&state.db, delete_file).await?;
+    Ok(Json(serde_json::json!({ "purged": purged })))
 }
 
 /// `POST /api/assets/batch`：单事务处理一批素材，返回 `affected` / `skipped`。
@@ -422,7 +509,9 @@ async fn search_assets(
     body: Bytes,
 ) -> Result<Json<AssetListResponse>, ApiError> {
     let request = parse_search_request(&body)?;
-    Ok(Json(search::execute_search(&state.db, request).await?))
+    Ok(Json(
+        search::execute_search_with_clip(&state.db, request, Some(Arc::clone(&state.clip))).await?,
+    ))
 }
 
 /// `POST /api/search/ids`：只返回当前筛选命中的素材 id，供“按筛选全选”使用。
@@ -432,7 +521,14 @@ async fn search_asset_ids(
     body: Bytes,
 ) -> Result<Json<SearchIdsResponse>, ApiError> {
     let request = parse_search_request(&body)?;
-    Ok(Json(search::execute_search_ids(&state.db, request).await?))
+    Ok(Json(
+        search::execute_search_ids_with_clip(
+            &state.db,
+            request,
+            Some(Arc::clone(&state.clip)),
+        )
+        .await?,
+    ))
 }
 
 // ============ 监控目录 ============
@@ -461,6 +557,82 @@ async fn delete_watch_root(
 ) -> Result<StatusCode, ApiError> {
     watcher::remove_root(&state.watch, &id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct SubfoldersQuery {
+    /// 相对监控根的子路径；缺省列出根下一级。
+    rel: Option<String>,
+}
+
+/// `GET /api/watch-roots/{id}/subfolders`：按已入库路径聚合下一级子目录。
+async fn list_watch_subfolders(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: Result<Query<SubfoldersQuery>, QueryRejection>,
+) -> Result<Json<Vec<WatchSubfolderDTO>>, ApiError> {
+    let Query(params) = query.map_err(invalid_query)?;
+    Ok(Json(
+        watcher::list_subfolders(&state.db, &id, params.rel.as_deref()).await?,
+    ))
+}
+
+// ============ 虚拟文件夹 ============
+
+async fn list_virtual_folder_tree(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<VirtualFolderNodeDTO>>, ApiError> {
+    Ok(Json(virtual_folder::list_tree(&state.db).await?))
+}
+
+async fn create_virtual_folder(
+    State(state): State<AppState>,
+    payload: Result<Json<CreateVirtualFolderRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<VirtualFolderDTO>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let dto = virtual_folder::create_folder(&state.db, request).await?;
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+async fn update_virtual_folder(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<UpdateVirtualFolderRequest>, JsonRejection>,
+) -> Result<Json<VirtualFolderDTO>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(
+        virtual_folder::update_folder(&state.db, &id, request).await?,
+    ))
+}
+
+async fn delete_virtual_folder(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    virtual_folder::delete_folder(&state.db, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn add_virtual_folder_members(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<VirtualFolderMembersRequest>, JsonRejection>,
+) -> Result<Json<VirtualFolderMembersResponse>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(
+        virtual_folder::add_members(&state.db, &id, request).await?,
+    ))
+}
+
+async fn remove_virtual_folder_members(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<VirtualFolderMembersRequest>, JsonRejection>,
+) -> Result<Json<VirtualFolderMembersResponse>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(
+        virtual_folder::remove_members(&state.db, &id, request).await?,
+    ))
 }
 
 /// SSE：广播通道容量 256，落后的客户端只记 warn，不断流。
@@ -492,13 +664,22 @@ mod tests {
             SCAN_STATUS_PATH,
             SCAN_CANCEL_PATH,
             ASSET_BY_ID_PATH,
+            ASSET_RESTORE_PATH,
             ASSET_THUMBNAIL_PATH,
             ASSET_TAGS_PATH,
             ASSET_TAG_BY_ID_PATH,
             TAG_BY_ID_PATH,
             COLLECTION_BY_ID_PATH,
             COLLECTION_ASSETS_PATH,
+            TRASH_ITEM_PATH,
+            VIRTUAL_FOLDER_BY_ID_PATH,
+            VIRTUAL_FOLDER_MEMBERS_PATH,
+            MODEL_BY_ID_PATH,
+            MODEL_INSTALL_PATH,
+            MODEL_CANCEL_PATH,
+            MODEL_STATUS_PATH,
             WATCH_ROOT_BY_ID_PATH,
+            WATCH_ROOT_SUBFOLDERS_PATH,
         ] {
             assert!(!path.contains(':'), "路径不能用 `:param` 语法: {path}");
         }

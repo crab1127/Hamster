@@ -37,6 +37,7 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
         .route("/", get(root))
         .route(HEALTH_PATH, get(health))
         .merge(crate::assets::routes::router())
+        .merge(crate::local_models::router())
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state))
@@ -97,7 +98,9 @@ mod tests {
         let db = Db::connect(&dir.path().join("test.db"))
             .await
             .expect("db connect");
-        let state = AppState::new(db, ServerConfig::default());
+        let models = crate::local_models::open_manager(&dir.path().join("models"))
+            .expect("models");
+        let state = AppState::new(db, ServerConfig::default(), models);
         (state, dir)
     }
 

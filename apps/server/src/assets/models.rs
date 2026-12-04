@@ -23,6 +23,7 @@ pub struct AssetRow {
     pub color_dominant: Option<String>,
     pub color_palette: Option<String>,
     pub platform_source: Option<String>,
+    pub description: Option<String>,
     pub usage_status: i32,
     pub created_at: String,
     pub updated_at: String,

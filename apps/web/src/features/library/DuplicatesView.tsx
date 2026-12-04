@@ -32,14 +32,16 @@ interface PendingDelete {
 /**
  * 重复检测页：只按 `full_hash` 分组（不做感知相似）。
  * 每组预选第一条为“保留项”，其余走批量删除；默认只从库移除，勾了才删磁盘文件。
+ * `embedded`：嵌在设置页时用 div、弱化页头，避免双重 `<main>` / 标题。
  */
-export function DuplicatesView() {
+export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}) {
   const baseUrl = useApiBaseUrl();
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [keepByHash, setKeepByHash] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<PendingDelete | null>(null);
   const [deleteFile, setDeleteFile] = useState(false);
+  const Root = embedded ? "div" : "main";
 
   const query = useDuplicateGroups(page, PAGE_SIZE);
   const groups = useMemo(() => query.data?.groups ?? [], [query.data]);
@@ -86,10 +88,10 @@ export function DuplicatesView() {
   };
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col">
+    <Root className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border px-4 py-2.5">
         <div className="min-w-0">
-          <h1 className="text-sm font-semibold">重复文件</h1>
+          {!embedded && <h1 className="text-sm font-semibold">重复文件</h1>}
           <p className="text-[11px] text-muted-foreground">
             {query.isLoading
               ? "加载中…"
@@ -209,7 +211,7 @@ export function DuplicatesView() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </main>
+    </Root>
   );
 }
 

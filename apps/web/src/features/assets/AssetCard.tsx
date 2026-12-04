@@ -1,7 +1,8 @@
-import { useState, type MouseEvent } from "react";
+import { useState, type DragEvent, type MouseEvent } from "react";
 import { AudioLines, Check, File, Film, Image as ImageIcon, ImageOff } from "lucide-react";
 import { assetsApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
+import { HDM_ASSET_IDS_MIME } from "@/features/library/virtualFolderTree";
 import { formatBytes, formatDuration } from "@/lib/format";
 
 /** 卡片总高固定，虚拟滚动才能按固定行高估算。 */
@@ -13,6 +14,8 @@ interface AssetCardProps {
   /** 服务端基址；未就绪时不渲染 `<img>`，避免拼出无效 URL。 */
   baseUrl?: string;
   selected: boolean;
+  /** 拖到虚拟夹时带上的 id 列表（通常为当前多选，否则仅自身）。 */
+  dragIds?: string[];
   onSelect: (id: string, event: MouseEvent) => void;
 }
 
@@ -35,18 +38,26 @@ function renderFallbackIcon(asset: AssetDTO) {
   return <File className={className} aria-hidden />;
 }
 
-export function AssetCard({ asset, baseUrl, selected, onSelect }: AssetCardProps) {
+export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: AssetCardProps) {
   // 缩略图 404（还没生成）与加载失败都退化成占位；SSE 刷新后组件重挂会重新尝试。
   const [broken, setBroken] = useState(false);
   const showImage = Boolean(baseUrl) && asset.has_thumbnail && !broken;
   const duration = formatDuration(asset.duration_ms);
 
+  const onDragStart = (event: DragEvent) => {
+    const ids = dragIds && dragIds.length > 0 ? dragIds : [asset.id];
+    event.dataTransfer.setData(HDM_ASSET_IDS_MIME, JSON.stringify(ids));
+    event.dataTransfer.effectAllowed = "copy";
+  };
+
   return (
     <button
       type="button"
+      draggable
       aria-pressed={selected}
       aria-label={`${asset.file_name}${selected ? "（已选中）" : ""}`}
       onClick={(event) => onSelect(asset.id, event)}
+      onDragStart={onDragStart}
       className={
         "group flex h-full flex-col overflow-hidden rounded-md border bg-card text-left transition-colors " +
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring " +
