@@ -2,13 +2,15 @@ import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { DuplicatesView } from "./DuplicatesView";
 import { ModelsSettings } from "./ModelsSettings";
+import { ToolsSettings } from "./ToolsSettings";
 import {
   LIBRARY_SETTINGS_DUPLICATES_HASH,
   LIBRARY_SETTINGS_MODELS_HASH,
+  LIBRARY_SETTINGS_TOOLS_HASH,
 } from "./paths";
 
 /**
- * 设置页：素材说明、模型管理、重复文件。
+ * 设置页：素材说明、模型管理、外部工具、重复文件。
  */
 export function SettingsView() {
   const location = useLocation();
@@ -17,7 +19,8 @@ export function SettingsView() {
     const hash = location.hash.replace(/^#/, "");
     if (
       hash !== LIBRARY_SETTINGS_DUPLICATES_HASH &&
-      hash !== LIBRARY_SETTINGS_MODELS_HASH
+      hash !== LIBRARY_SETTINGS_MODELS_HASH &&
+      hash !== LIBRARY_SETTINGS_TOOLS_HASH
     ) {
       return;
     }
@@ -31,7 +34,7 @@ export function SettingsView() {
         <div className="min-w-0">
           <h1 className="text-sm font-semibold">设置</h1>
           <p className="text-[11px] text-muted-foreground">
-            维护类能力集中在这里：模型、重复文件等。
+            维护类能力集中在这里：模型、外部工具、重复文件等。
           </p>
         </div>
       </header>
@@ -55,6 +58,19 @@ export function SettingsView() {
             </p>
           </div>
           <ModelsSettings />
+        </section>
+
+        <section
+          id={LIBRARY_SETTINGS_TOOLS_HASH}
+          className="scroll-mt-2 border-b border-border"
+        >
+          <div className="border-b border-border px-4 py-3">
+            <h2 className="text-xs font-medium">外部工具</h2>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              ffmpeg 与 yt-dlp 不进安装包，用到时按需下载、可原地更新。
+            </p>
+          </div>
+          <ToolsSettings />
         </section>
 
         <section id={LIBRARY_SETTINGS_DUPLICATES_HASH} className="scroll-mt-2">

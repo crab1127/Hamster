@@ -20,6 +20,14 @@ pub enum ModelError {
     Cancelled,
     #[error("invalid preferences: {0}")]
     InvalidPreferences(String),
+    #[error("empty input: {0}")]
+    EmptyInput(String),
+    #[error("unknown tool id: {0}")]
+    UnknownTool(String),
+    #[error("tool is not supported on this platform: {0}")]
+    UnsupportedTool(String),
+    #[error("cannot resolve release for {tool}: {reason}")]
+    ReleaseUnavailable { tool: String, reason: String },
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("http error: {0}")]

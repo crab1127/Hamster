@@ -48,9 +48,13 @@ pub fn asset_dto(
         height: row.height,
         duration_ms: row.duration_ms,
         fps: row.fps,
+        sample_rate: row.sample_rate,
+        channels: row.channels,
         color_dominant: row.color_dominant.clone(),
         color_palette: parse_palette(row.color_palette.as_deref()),
         platform_source: row.platform_source.clone(),
+        source_url: row.source_url.clone(),
+        rating: row.rating,
         description: row.description.clone(),
         usage_status: row.usage_status,
         tags,
@@ -59,6 +63,8 @@ pub fn asset_dto(
         created_at: row.created_at.clone(),
         updated_at: row.updated_at.clone(),
         deleted_at: row.deleted_at.clone(),
+        // 相似度只有语义检索知道，由搜索分支自己回填。
+        score: None,
     }
 }
 

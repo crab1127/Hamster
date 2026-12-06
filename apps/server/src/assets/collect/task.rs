@@ -1,0 +1,328 @@
+//! `download_tasks` 的 SQL 层（迭代 18 / D-061）。
+//!
+//! 这里只管「表怎么读写」，不关心进程与状态机的业务判断——
+//! 那些在 `runner.rs` 与 `mod.rs` 的 `CollectService` 里。
+
+use crate::{db::Db, utils::now_rfc3339};
+
+pub const STATE_QUEUED: &str = "queued";
+pub const STATE_PREPARING: &str = "preparing";
+pub const STATE_DOWNLOADING: &str = "downloading";
+pub const STATE_PAUSED: &str = "paused";
+pub const STATE_COMPLETED: &str = "completed";
+pub const STATE_FAILED: &str = "failed";
+pub const STATE_CANCELLED: &str = "cancelled";
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct TaskRow {
+    pub id: String,
+    pub source: String,
+    pub provider: Option<String>,
+    pub video_id: Option<String>,
+    pub url: String,
+    pub title: Option<String>,
+    pub uploader: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub thumbnail_url: Option<String>,
+    pub quality: String,
+    pub state: String,
+    pub progress: f64,
+    pub bytes_downloaded: i64,
+    pub bytes_total: i64,
+    pub error_message: Option<String>,
+    pub file_path: Option<String>,
+    pub asset_id: Option<String>,
+    #[allow(dead_code)]
+    pub attempts: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+/// 新建任务的入参。`id` 由调用方生成（`Uuid::now_v7`，与其它表一致）。
+pub struct NewTask {
+    pub id: String,
+    pub source: String,
+    pub provider: Option<String>,
+    pub video_id: Option<String>,
+    pub url: String,
+    pub title: Option<String>,
+    pub uploader: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub thumbnail_url: Option<String>,
+    pub quality: String,
+}
+
+pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
+    db.write(move |pool| async move {
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO download_tasks
+                 (id, source, provider, video_id, url, title, uploader, duration_ms,
+                  thumbnail_url, quality, state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+        )
+        .bind(&task.id)
+        .bind(&task.source)
+        .bind(&task.provider)
+        .bind(&task.video_id)
+        .bind(&task.url)
+        .bind(&task.title)
+        .bind(&task.uploader)
+        .bind(task.duration_ms)
+        .bind(&task.thumbnail_url)
+        .bind(&task.quality)
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await?;
+
+        let row = sqlx::query_as::<_, TaskRow>("SELECT * FROM download_tasks WHERE id = ?")
+            .bind(&task.id)
+            .fetch_one(&pool)
+            .await?;
+        Ok(row)
+    })
+    .await
+}
+
+/// 新任务在前（列表页要看最近的）。
+pub async fn list(db: &Db, limit: i64) -> anyhow::Result<Vec<TaskRow>> {
+    let rows = sqlx::query_as::<_, TaskRow>(
+        "SELECT * FROM download_tasks ORDER BY created_at DESC LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(db.pool())
+    .await?;
+    Ok(rows)
+}
+
+pub async fn get(db: &Db, id: &str) -> anyhow::Result<Option<TaskRow>> {
+    let row = sqlx::query_as::<_, TaskRow>("SELECT * FROM download_tasks WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db.pool())
+        .await?;
+    Ok(row)
+}
+
+/// 取最早排队的任务并**原子地**转成 `preparing`。
+///
+/// 返回 `None` 表示队列空了。`Db::write` 是串行写，条件更新再兜一层，
+/// 保证同一个任务不会被两个调度循环同时领走。
+pub async fn claim_next_queued(db: &Db) -> anyhow::Result<Option<TaskRow>> {
+    db.write(|pool| async move {
+        let candidate = sqlx::query_as::<_, TaskRow>(
+            "SELECT * FROM download_tasks WHERE state = 'queued'
+             ORDER BY created_at ASC LIMIT 1",
+        )
+        .fetch_optional(&pool)
+        .await?;
+
+        let Some(row) = candidate else {
+            return Ok(None);
+        };
+
+        let now = now_rfc3339();
+        let result = sqlx::query(
+            "UPDATE download_tasks
+             SET state = 'preparing', started_at = ?, updated_at = ?, attempts = attempts + 1
+             WHERE id = ? AND state = 'queued'",
+        )
+        .bind(&now)
+        .bind(&now)
+        .bind(&row.id)
+        .execute(&pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+
+        let claimed = sqlx::query_as::<_, TaskRow>("SELECT * FROM download_tasks WHERE id = ?")
+            .bind(&row.id)
+            .fetch_one(&pool)
+            .await?;
+        Ok(Some(claimed))
+    })
+    .await
+}
+
+/// 只改状态（可同时清错误）。不动进度。
+pub async fn set_state(db: &Db, id: &str, state: &str, clear_error: bool) -> anyhow::Result<()> {
+    let id = id.to_string();
+    let state = state.to_string();
+    let finished = matches!(state.as_str(), STATE_COMPLETED | STATE_FAILED | STATE_CANCELLED);
+    db.write(move |pool| async move {
+        let now = now_rfc3339();
+        let sql = match (clear_error, finished) {
+            (true, true) => {
+                "UPDATE download_tasks
+                 SET state = ?, error_message = NULL, updated_at = ?, finished_at = ?
+                 WHERE id = ?"
+            }
+            (true, false) => {
+                "UPDATE download_tasks
+                 SET state = ?, error_message = NULL, updated_at = ?
+                 WHERE id = ?"
+            }
+            (false, true) => {
+                "UPDATE download_tasks
+                 SET state = ?, updated_at = ?, finished_at = ?
+                 WHERE id = ?"
+            }
+            (false, false) => {
+                "UPDATE download_tasks SET state = ?, updated_at = ? WHERE id = ?"
+            }
+        };
+
+        let mut query = sqlx::query(sql).bind(&state).bind(&now);
+        if finished {
+            query = query.bind(&now);
+        }
+        query.bind(&id).execute(&pool).await?;
+        Ok(())
+    })
+    .await
+}
+
+pub async fn fail(db: &Db, id: &str, message: &str) -> anyhow::Result<()> {
+    let id = id.to_string();
+    let message = message.to_string();
+    db.write(move |pool| async move {
+        let now = now_rfc3339();
+        sqlx::query(
+            "UPDATE download_tasks
+             SET state = 'failed', error_message = ?, updated_at = ?, finished_at = ?
+             WHERE id = ?",
+        )
+        .bind(&message)
+        .bind(&now)
+        .bind(&now)
+        .bind(&id)
+        .execute(&pool)
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 完成：写最终路径与入库后的素材 id。`note` 用于「下载成功但没入库」这类情况。
+pub async fn complete(
+    db: &Db,
+    id: &str,
+    file_path: &str,
+    asset_id: Option<&str>,
+    note: Option<&str>,
+) -> anyhow::Result<()> {
+    let id = id.to_string();
+    let file_path = file_path.to_string();
+    let asset_id = asset_id.map(str::to_string);
+    let note = note.map(str::to_string);
+    db.write(move |pool| async move {
+        let now = now_rfc3339();
+        sqlx::query(
+            "UPDATE download_tasks
+             SET state = 'completed', progress = 1.0, file_path = ?, asset_id = ?,
+                 error_message = ?, updated_at = ?, finished_at = ?
+             WHERE id = ?",
+        )
+        .bind(&file_path)
+        .bind(&asset_id)
+        .bind(&note)
+        .bind(&now)
+        .bind(&now)
+        .bind(&id)
+        .execute(&pool)
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 批量落进度。用一条事务包住，避免每个任务一次写事务。
+pub async fn save_progress(
+    db: &Db,
+    updates: Vec<(String, f64, i64, i64)>,
+) -> anyhow::Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    db.write(move |pool| async move {
+        let now = now_rfc3339();
+        let mut tx = pool.begin().await?;
+        for (id, progress, downloaded, total) in updates {
+            sqlx::query(
+                "UPDATE download_tasks
+                 SET progress = ?, bytes_downloaded = ?, bytes_total = ?, updated_at = ?
+                 WHERE id = ?",
+            )
+            .bind(progress)
+            .bind(downloaded)
+            .bind(total)
+            .bind(&now)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 继续下载：`paused` / `failed` → `queued`。状态不对返回 `false`。
+pub async fn requeue(db: &Db, id: &str) -> anyhow::Result<bool> {
+    let id = id.to_string();
+    db.write(move |pool| async move {
+        let now = now_rfc3339();
+        let result = sqlx::query(
+            "UPDATE download_tasks
+             SET state = 'queued', error_message = NULL, finished_at = NULL, updated_at = ?
+             WHERE id = ? AND state IN ('paused', 'failed')",
+        )
+        .bind(&now)
+        .bind(&id)
+        .execute(&pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    })
+    .await
+}
+
+/// 删除记录。正在跑的不让删（调用方先取消）。
+pub async fn remove(db: &Db, id: &str) -> anyhow::Result<bool> {
+    let id = id.to_string();
+    db.write(move |pool| async move {
+        let result = sqlx::query(
+            "DELETE FROM download_tasks
+             WHERE id = ? AND state NOT IN ('preparing', 'downloading')",
+        )
+        .bind(&id)
+        .execute(&pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    })
+    .await
+}
+
+/// 进程被杀时残留的 `preparing` / `downloading` 收回成 `paused`。
+///
+/// 与 D-021「残留 running 记一次尝试」不同：下载有 `.part`，恢复零成本，
+/// 所以这里**不**记失败，只标成可继续。
+pub async fn recover_stale(db: &Db) -> anyhow::Result<u64> {
+    db.write(|pool| async move {
+        let now = now_rfc3339();
+        let result = sqlx::query(
+            "UPDATE download_tasks
+             SET state = 'paused', error_message = '服务重启，已暂停（点继续可接着下载）',
+                 updated_at = ?
+             WHERE state IN ('preparing', 'downloading')",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await?;
+        Ok(result.rows_affected())
+    })
+    .await
+}

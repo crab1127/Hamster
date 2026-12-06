@@ -36,6 +36,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 blake3 = "1"
 walkdir = "2"
+# 远程 URL 导入（迭代 20）。只要 rustls + stream：no native openssl，
+# `chunk()` 流式读响应体用来卡 100MB 上限。
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 # 文件夹监控。网络盘不在支持范围（D-036）。
 notify = "6"
 # 只开真正用到的解码器，避免把整个 formats 全家桶编进来。
@@ -49,7 +52,7 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 uuid = { version = "1", features = ["v7"] }
 time = { version = "0.3", features = ["formatting"] }
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["io"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 parking_lot = "0.12"

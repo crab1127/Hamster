@@ -13,6 +13,8 @@
   "scripts": {
     "dev:desktop": "pnpm --filter hdm-desktop dev",
     "dev:web": "pnpm --filter web dev",
+    "dev:ext": "pnpm --filter browser-extension dev",
+    "build:ext": "pnpm --filter browser-extension build",
     "dev:server": "cargo run -p server",
     "build:server": "cargo build -p server --release",
     "check:rust": "cargo check --workspace",

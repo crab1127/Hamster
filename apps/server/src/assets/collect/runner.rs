@@ -1,0 +1,178 @@
+//! 下载任务的执行器：起 yt-dlp 进程、读进度、按控制位收尾（迭代 18 / D-061）。
+
+use std::sync::Arc;
+
+use model_runtime::{parse_done_line, parse_progress_line, ToolId};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    sync::OwnedSemaphorePermit,
+};
+
+use super::{task, CollectService};
+
+/// 拿一个已 `preparing` 的任务跑到底。返回时保证状态已落库、许可已释放。
+pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSemaphorePermit) {
+    execute(svc, &row).await;
+    svc.drop_control(&row.id);
+    // 许可在函数末尾释放；随后立刻看看队列里还在排队的任务
+    drop(permit);
+    svc.pump();
+}
+
+async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
+    let Some(ytdlp) = svc.tools().executable(ToolId::YtDlp) else {
+        svc.fail(row_id(row), "还缺 yt-dlp：去 设置 → 外部工具 点「下载」。")
+            .await;
+        return;
+    };
+
+    let quality = super::quality_of(row);
+    let ffmpeg_dir = svc.tools().ffmpeg_dir();
+    if quality.needs_ffmpeg() && ffmpeg_dir.is_none() {
+        svc.fail(row_id(row), "仅音频需要 ffmpeg：去 设置 → 外部工具 安装。")
+            .await;
+        return;
+    }
+
+    if let Err(error) = tokio::fs::create_dir_all(svc.download_dir()).await {
+        svc.fail(row_id(row), &format!("创建下载目录失败: {error}"))
+            .await;
+        return;
+    }
+
+    let control = svc.control_for(&row.id);
+    // 接着上次的进度显示（`.part` 里已有字节），否则界面会先掉回 0
+    svc.seed_live(&row.id, row.progress as f32);
+
+    // 字幕先落暂存目录：yt-dlp 用 video id 命名，入库拿到 asset_id 后才定终名（D-066）
+    let subtitle_dir = svc.subtitle_staging_dir(&row.id);
+    if let Err(error) = tokio::fs::create_dir_all(&subtitle_dir).await {
+        tracing::warn!(task_id = row_id(row), %error, "创建字幕暂存目录失败，本轮不下字幕");
+    }
+    let subtitle_dir = subtitle_dir.exists().then_some(subtitle_dir);
+
+    let args = model_runtime::download_args(
+        &row.url,
+        quality,
+        svc.download_dir(),
+        ffmpeg_dir.as_deref(),
+        subtitle_dir.as_deref(),
+    );
+
+    // debug 级别留一份完整参数：出问题时能直接照着复现，不用猜
+    tracing::debug!(
+        task_id = row_id(row),
+        exe = %ytdlp.display(),
+        args = ?args,
+        "启动 yt-dlp"
+    );
+    let mut command = tokio::process::Command::new(&ytdlp);
+    command
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            svc.fail(row_id(row), &format!("启动 yt-dlp 失败: {error}"))
+                .await;
+            return;
+        }
+    };
+    if let Some(pid) = child.id() {
+        control.set_pid(pid);
+    }
+    svc.set_state(row_id(row), task::STATE_DOWNLOADING).await;
+
+    // stdout / stderr 先各取一份，再把 stderr 交给独立任务读——child 要留给 wait()
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    // stderr 单独读：yt-dlp 的失败原因只在这里
+    let stderr_handle = tokio::spawn(async move {
+        let mut last_error = None;
+        // 最后一句非空 stderr：退出码非 0 又没打 `ERROR:` 前缀时，这是唯一的失败线索
+        let mut tail: Option<String> = None;
+        if let Some(stderr) = stderr {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                tracing::debug!(line = %line, "yt-dlp stderr");
+                if let Some(message) = model_runtime::parse_error_line(&line) {
+                    last_error = Some(message);
+                } else if !line.trim().is_empty() {
+                    tail = Some(line.trim().to_string());
+                }
+            }
+        }
+        (last_error, tail)
+    });
+
+    let mut final_path: Option<String> = None;
+    if let Some(stdout) = stdout {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(path) = parse_done_line(&line) {
+                final_path = Some(path);
+                continue;
+            }
+            if let Some(progress) = parse_progress_line(&line) {
+                svc.on_progress(row_id(row), &progress);
+            }
+        }
+    }
+
+    let status = child.wait().await;
+    control.clear_pid();
+    let (parsed_error, stderr_tail) = stderr_handle
+        .await
+        .ok()
+        .unwrap_or((None, None));
+    let stderr_message = parsed_error.or(stderr_tail);
+
+    // 控制位优先于进程退出码：暂停/取消本来就会让退出码非 0
+    if control.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        svc.flush().await;
+        svc.cleanup_partials(row).await;
+        svc.set_state(row_id(row), task::STATE_CANCELLED).await;
+        return;
+    }
+    if control.pause.load(std::sync::atomic::Ordering::SeqCst) {
+        // 保留 `.part` 与已记录进度，用户点继续会从断点接着下
+        svc.flush().await;
+        svc.set_state(row_id(row), task::STATE_PAUSED).await;
+        return;
+    }
+
+    match status {
+        Ok(status) if status.success() => match final_path {
+            Some(path) => {
+                svc.flush().await;
+                svc.ingest(row_id(row), &path).await;
+            }
+            None => {
+                svc.fail(row_id(row), "下载进程正常结束，但没有拿到最终文件路径")
+                    .await
+            }
+        },
+        Ok(status) => {
+            let message = stderr_message
+                .unwrap_or_else(|| format!("yt-dlp 退出码 {:?}", status.code()));
+            svc.fail(row_id(row), &message).await;
+        }
+        Err(error) => {
+            svc.fail(row_id(row), &format!("等待下载进程失败: {error}"))
+                .await
+        }
+    }
+}
+
+fn row_id(row: &task::TaskRow) -> &str {
+    &row.id
+}

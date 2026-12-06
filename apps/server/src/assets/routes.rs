@@ -19,21 +19,29 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
+use model_runtime::ToolId;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
     CollectionDTO, CreateCollectionRequest, CreateTagRequest, CreateVirtualFolderRequest,
-    CreateWatchRootRequest, DuplicateListResponse, ScanRequest, ScanResponse, ScanStatusResponse,
-    SearchIdsResponse, SearchRequest, SortField, SortOrder, TagDTO, ThumbnailSize,
-    UpdateAssetRequest, UpdateCollectionRequest, UpdateTagRequest, UpdateVirtualFolderRequest,
-    VirtualFolderDTO, VirtualFolderMembersRequest, VirtualFolderMembersResponse,
-    VirtualFolderNodeDTO, WatchRootDTO, WatchSubfolderDTO, ASSETS_BATCH_PATH,
-    ASSETS_DUPLICATES_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH, ASSET_TAGS_PATH,
-    ASSET_TAG_BY_ID_PATH, ASSET_THUMBNAIL_PATH, COLLECTIONS_PATH, COLLECTION_ASSETS_PATH,
-    COLLECTION_BY_ID_PATH, EVENTS_PATH, SCAN_CANCEL_PATH, SCAN_PATH, SCAN_STATUS_PATH,
-    SEARCH_IDS_PATH, SEARCH_PATH, TAGS_PATH, TAG_BY_ID_PATH, TRASH_EMPTY_PATH, TRASH_ITEM_PATH,
-    TRASH_PATH, VIRTUAL_FOLDERS_PATH, VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH,
-    VIRTUAL_FOLDER_MEMBERS_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH,
-    WATCH_ROOT_SUBFOLDERS_PATH,
+    CreateWatchRootRequest, DuplicateListResponse, FetchSubtitleResponse, ImportUrlRequest,
+    ImportUrlResponse, ScanRequest, ScanResponse, ScanStatusResponse, SearchIdsResponse,
+    SearchRequest, SortField, SortOrder, SubtitleSearchRequest, SubtitleSearchResponse,
+    SubtitleSegmentsDTO, SubtitleTrackDTO, TagDTO, ThumbnailSize, TranscribeStartResponse,
+    TranscribeStatusDTO, UpdateAssetRequest,
+    UpdateCollectionRequest, UpdateTagRequest,
+    UpdateVirtualFolderRequest, VirtualFolderDTO, VirtualFolderMembersRequest,
+    VirtualFolderMembersResponse, VirtualFolderNodeDTO, WatchRootDTO, WatchSubfolderDTO,
+    ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH,
+    ASSET_CONTENT_PATH, ASSET_SUBTITLES_PATH, ASSET_SUBTITLE_BY_LANG_PATH,
+    ASSET_SUBTITLE_FETCH_PATH, ASSET_SUBTITLE_TRANSCRIBE_PATH, ASSET_TAGS_PATH,
+    ASSET_TAG_BY_ID_PATH, ASSET_THUMBNAIL_PATH,
+    COLLECTIONS_PATH,
+    COLLECTION_ASSETS_PATH, COLLECTION_BY_ID_PATH, EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH,
+    SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH, SUBTITLES_SEARCH_PATH, TAGS_PATH,
+    TAG_BY_ID_PATH,
+    TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_PATH,
+    VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH, VIRTUAL_FOLDER_MEMBERS_PATH,
+    WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH, WATCH_ROOT_SUBFOLDERS_PATH,
 };
 use serde::Deserialize;
 use tokio_stream::{wrappers::errors::BroadcastStreamRecvError, wrappers::BroadcastStream};
@@ -43,7 +51,9 @@ use crate::{
         batch, collection,
         db::{self, AssetListParams},
         dto::{load_asset_dtos, Pagination},
-        duplicate, scanner, search, tags, trash, virtual_folder, watcher,
+        analysis, asr, content, duplicate, import, scanner, search, subtitle, tags, text_embed, thumbnail,
+        trash,
+        virtual_folder, watcher,
     },
     error::ApiError,
     AppState,
@@ -69,6 +79,8 @@ fn invalid_collection_json(rejection: JsonRejection) -> ApiError {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        // ============ 远程 URL 导入（迭代 20） ============
+        .route(IMPORT_URL_PATH, post(import_url))
         // ============ 扫描 ============
         .route(SCAN_PATH, post(start_scan))
         .route(SCAN_STATUS_PATH, get(scan_status))
@@ -85,6 +97,16 @@ pub fn router() -> Router<AppState> {
         .route(ASSET_THUMBNAIL_PATH, get(asset_thumbnail))
         .route(ASSET_TAGS_PATH, get(list_asset_tags).post(attach_tags))
         .route(ASSET_TAG_BY_ID_PATH, delete(detach_tag))
+        .route(ASSET_CONTENT_PATH, get(content::asset_content))
+        // ============ 字幕（迭代 21） ============
+        .route(ASSET_SUBTITLES_PATH, get(list_asset_subtitles))
+        .route(ASSET_SUBTITLE_FETCH_PATH, post(fetch_asset_subtitles))
+        .route(
+            ASSET_SUBTITLE_TRANSCRIBE_PATH,
+            post(transcribe_asset_subtitles).get(transcribe_status),
+        )
+        .route(ASSET_SUBTITLE_BY_LANG_PATH, get(get_asset_subtitle))
+        .route(SUBTITLES_SEARCH_PATH, post(search_subtitles))
         // ============ 回收站 ============
         .route(TRASH_PATH, get(list_trash))
         .route(TRASH_EMPTY_PATH, post(empty_trash))
@@ -127,6 +149,19 @@ pub fn router() -> Router<AppState> {
             VIRTUAL_FOLDER_MEMBERS_PATH,
             post(add_virtual_folder_members).delete(remove_virtual_folder_members),
         )
+}
+
+/// `POST /api/import/url`：把远程图片下载并入库（迭代 20 / D-064）。
+///
+/// 同步完成：图片体积小，客户端需要立刻拿到 `asset_id` 与 `deduped`。
+/// 视频 / 音频不走这里，见 `/api/collect/tasks`。
+async fn import_url(
+    State(state): State<AppState>,
+    payload: Result<Json<ImportUrlRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ImportUrlResponse>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let response = import::import_url(&state.db, &state.config, request).await?;
+    Ok((StatusCode::CREATED, Json(response)))
 }
 
 /// `POST /api/assets/scan`：校验路径后立即返回 202，扫描在后台跑。
@@ -215,7 +250,17 @@ async fn update_asset(
     payload: Result<Json<UpdateAssetRequest>, JsonRejection>,
 ) -> Result<Json<AssetDTO>, ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
+    // 描述变更要维护文本向量：先记下原始值，request 会被 move 进 db 层。
+    let description = request.description.clone();
     db::update_asset(&state.db, &id, request).await?;
+
+    if let Some(raw) = description {
+        // 清空要清向量（即使模型已停用，旧行也是脏的）；写入只在启用时入队。
+        if raw.trim().is_empty() || state.text.is_enabled() {
+            text_embed::sync_after_description_change(&state.db, &id, Some(raw.as_str())).await;
+        }
+    }
+
     asset_detail(State(state), Path(id)).await
 }
 
@@ -234,6 +279,175 @@ async fn delete_asset(
     let Query(query) = query.map_err(invalid_query)?;
     db::delete_asset(&state.db, &id, query.delete_file).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ============ 字幕（迭代 21 / D-066） ============
+
+async fn list_asset_subtitles(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<SubtitleTrackDTO>>, ApiError> {
+    if db::get_asset(&state.db, &id).await?.is_none() {
+        return Err(ApiError::AssetNotFound);
+    }
+    Ok(Json(subtitle::list_tracks(&state.db, &id).await?))
+}
+
+async fn get_asset_subtitle(
+    State(state): State<AppState>,
+    Path((id, lang)): Path<(String, String)>,
+) -> Result<Json<SubtitleSegmentsDTO>, ApiError> {
+    if db::get_asset(&state.db, &id).await?.is_none() {
+        return Err(ApiError::AssetNotFound);
+    }
+    let segments = subtitle::get_segments(&state.db, &id, &lang)
+        .await?
+        .ok_or(ApiError::SubtitleNotFound)?;
+    Ok(Json(segments))
+}
+
+/// `POST /api/assets/{id}/subtitles/fetch`：用 `source_url` 回原站补拉字幕。
+///
+/// 同步完成：只取字幕通常几秒，前端等得起；失败也能立刻告诉用户原因。
+async fn fetch_asset_subtitles(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<FetchSubtitleResponse>, ApiError> {
+    let asset = db::get_asset(&state.db, &id)
+        .await?
+        .ok_or(ApiError::AssetNotFound)?;
+
+    let existing = subtitle::list_tracks(&state.db, &id).await?;
+    if !existing.is_empty() {
+        return Ok(Json(FetchSubtitleResponse {
+            status: "exists".to_string(),
+            tracks: existing,
+        }));
+    }
+
+    let Some(url) = asset.source_url.clone() else {
+        return Err(ApiError::NoSourceUrl);
+    };
+    let executable = state.tools.executable(ToolId::YtDlp).ok_or(ApiError::ToolNotReady {
+        tool: "yt-dlp".to_string(),
+        hint: "去 设置 → 外部工具 点「下载」。".to_string(),
+    })?;
+
+    let ffmpeg_dir = state.tools.ffmpeg_dir();
+    let subtitles_dir = state.config.subtitles_dir();
+    let created = subtitle::fetch_from_source(
+        &executable,
+        ffmpeg_dir.as_deref(),
+        &state.db,
+        &subtitles_dir,
+        &id,
+        &url,
+    )
+    .await
+    .map_err(|error| ApiError::SubtitleFetchFailed(format!("{error:#}")))?;
+
+    let tracks = subtitle::list_tracks(&state.db, &id).await?;
+    Ok(Json(FetchSubtitleResponse {
+        status: if created { "created" } else { "none" }.to_string(),
+        tracks,
+    }))
+}
+
+async fn search_subtitles(
+    State(state): State<AppState>,
+    payload: Result<Json<SubtitleSearchRequest>, JsonRejection>,
+) -> Result<Json<SubtitleSearchResponse>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    if request.query.trim().is_empty() {
+        return Err(ApiError::InvalidFilter);
+    }
+    if !request.semantic {
+        return Ok(Json(subtitle::search(&state.db, request).await?));
+    }
+
+    // 语义检索：query 用文本模型编码，候选来自 `subtitle_windows`（D-069）。
+    if !state.text.is_enabled() {
+        return Err(ApiError::ModelNotReady);
+    }
+    let model_id = state
+        .text
+        .enabled_model_id()
+        .map_err(ApiError::Internal)?
+        .ok_or(ApiError::ModelNotReady)?;
+    let query = request.query.clone();
+    let service = Arc::clone(&state.text);
+    let query_vec = tokio::task::spawn_blocking(move || service.encode_query(&query))
+        .await
+        .map_err(|error| ApiError::Internal(anyhow::anyhow!("文本编码 panic: {error}")))?
+        .map_err(|_| ApiError::ModelNotReady)?;
+
+    Ok(Json(
+        subtitle::search_semantic(&state.db, &request, &model_id, &query_vec).await?,
+    ))
+}
+
+/// `POST /api/assets/{id}/subtitles/transcribe`：本地 whisper 转写（迭代 22 / D-069）。
+///
+/// 只入队不等待：转写是分钟级的活，同步请求必然超时。前端轮询 `GET` 同一路径看状态。
+async fn transcribe_asset_subtitles(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TranscribeStartResponse>, ApiError> {
+    let asset = db::get_asset(&state.db, &id)
+        .await?
+        .ok_or(ApiError::AssetNotFound)?;
+
+    let kind = thumbnail::media_kind(asset.extension.as_deref());
+    if !matches!(
+        kind,
+        thumbnail::MediaKind::Video | thumbnail::MediaKind::Audio
+    ) {
+        return Ok(Json(TranscribeStartResponse {
+            status: "unsupported".to_string(),
+            job_id: None,
+            message: Some("只有视频 / 音频可以转写".to_string()),
+            tracks: Vec::new(),
+        }));
+    }
+
+    // 依赖先查：缺什么就明确告诉用户去装什么，而不是入队后失败。
+    let models = state.text.models();
+    if let Err(missing) = asr::AsrEngine::resolve(&state.tools, models) {
+        return Ok(Json(TranscribeStartResponse {
+            status: match missing {
+                asr::AsrUnavailable::NoTool => "no_tool",
+                asr::AsrUnavailable::NoModel => "no_model",
+                asr::AsrUnavailable::NoFfmpeg => "no_tool",
+            }
+            .to_string(),
+            job_id: None,
+            message: Some(missing.message().to_string()),
+            tracks: Vec::new(),
+        }));
+    }
+
+    let tracks = subtitle::list_tracks(&state.db, &id).await?;
+    analysis::enqueue_job(&state.db, &id, analysis::JOB_TRANSCRIBE, 6).await?;
+
+    Ok(Json(TranscribeStartResponse {
+        status: "queued".to_string(),
+        job_id: None,
+        message: None,
+        tracks,
+    }))
+}
+
+/// `GET /api/assets/{id}/subtitles/transcribe`：最近一次转写任务的状态。
+async fn transcribe_status(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TranscribeStatusDTO>, ApiError> {
+    if db::get_asset(&state.db, &id).await?.is_none() {
+        return Err(ApiError::AssetNotFound);
+    }
+    Ok(Json(
+        analysis::transcribe_status(&state.db, &id).await?,
+    ))
 }
 
 /// `POST /api/assets/{id}/restore`：从回收站还原。
@@ -510,7 +724,13 @@ async fn search_assets(
 ) -> Result<Json<AssetListResponse>, ApiError> {
     let request = parse_search_request(&body)?;
     Ok(Json(
-        search::execute_search_with_clip(&state.db, request, Some(Arc::clone(&state.clip))).await?,
+        search::execute_search_with_engines(
+            &state.db,
+            request,
+            Some(Arc::clone(&state.clip)),
+            Some(Arc::clone(&state.text)),
+        )
+        .await?,
     ))
 }
 
@@ -522,10 +742,11 @@ async fn search_asset_ids(
 ) -> Result<Json<SearchIdsResponse>, ApiError> {
     let request = parse_search_request(&body)?;
     Ok(Json(
-        search::execute_search_ids_with_clip(
+        search::execute_search_ids_with_engines(
             &state.db,
             request,
             Some(Arc::clone(&state.clip)),
+            Some(Arc::clone(&state.text)),
         )
         .await?,
     ))

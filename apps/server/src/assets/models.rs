@@ -23,6 +23,10 @@ pub struct AssetRow {
     pub color_dominant: Option<String>,
     pub color_palette: Option<String>,
     pub platform_source: Option<String>,
+    /// 采集下载的原始链接（迭代 19）。
+    pub source_url: Option<String>,
+    /// 1–5 星；NULL = 未评分。
+    pub rating: Option<i32>,
     pub description: Option<String>,
     pub usage_status: i32,
     pub created_at: String,

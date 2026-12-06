@@ -38,3 +38,11 @@ export function formatDate(iso?: string): string {
   }
   return date.toISOString().slice(0, 10);
 }
+
+/** 语义相似度：0~1 的余弦值保留两位；非语义结果（无分数）返回 undefined。 */
+export function formatScore(score?: number): string | undefined {
+  if (score === undefined || !Number.isFinite(score)) {
+    return undefined;
+  }
+  return score.toFixed(2);
+}

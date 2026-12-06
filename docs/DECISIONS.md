@@ -496,12 +496,273 @@ where
 
 ---
 
+## D-059 描述文本 RAG 一期：独立文本向量，不替换 CLIP
+
+- **日期**：2026-12-04
+- **背景**：D-057 的 CLIP 跨模态检索上线后，实测短中文词（如「女」）召回不准：文本→图片余弦普遍只有 0.3 上下，且男人像得分高于女生图；同模态的文本→文本匹配更可控。D-058 已限定「当期不做描述向量 / RAG」，本决策**另立 G4 迭代**只做文本向量检索部分，VLM 自动描述仍未开工。
+- **决策**：
+  1. 新增 `embedding_text` 角色与中文文本 embedding 模型，复用 `asset_embeddings` 表按 `model_id` 隔离；不建新表、不加 migration。
+  2. 文本向量输入**仅 `assets.description`**；空描述素材不建向量、不进入文本召回候选。文件名 / 标签 / transcript 暂不拼入。
+  3. `SearchRequest.semantic_engine`（`clip` / `text`，默认 `clip`）决定 `semantic_query` 走哪路；`similar_to_asset_id` 恒走 CLIP；关键词 FTS 路径不变。
+  4. `analysis_jobs` 增加 `embed_text`；description 变更入队、启动回填；任务执行时重读最新 description；清空描述删对应向量行。
+  5. CLIP 与文本 RAG 两路并存，本轮不做融合，保留回退与 A/B 对比能力。
+- **后果**：文本召回覆盖率受 description 填充率限制，需用户手填或后续 G5 上 VLM；多一个模型要下载 / 启用，未启用时 `text` 引擎报 `ModelNotReady`；换文本模型须按 `model_id` 全量重算；T-01（关键词搜不到中间词）仍未关闭。
+- **被否**：直接替换 CLIP（会丢以图搜图能力）；用 FTS 前缀匹配冒充 RAG（同义词泛化差）；用 CLIP 文本塔做纯文本检索；本轮上 VLM（成本高且 caption 写错是硬漏召回，另立 G5）。
+
+---
+
+## D-060 外部工具按需在线安装：ffmpeg / yt-dlp 走托管目录 + 版本指针
+
+- **日期**：2026-12-05
+- **背景**：视频缩略图依赖 ffmpeg（D-042 起只走 `PATH` 与 `sidecars/`），用户机器上没装就报 `FFMPEG_UNAVAILABLE`；后续「从链接下载视频」还要 yt-dlp。T-02 一直悬着「内置 sidecar 还是首次启动下载」。两者都是单个可执行文件、版本迭代快、体积 20MB~120MB，塞进安装包既拖慢发布又很快过期。
+- **决策**：
+  1. 用户在设置页**按需下载**，托管到 `{data_dir}/tools/<id>/<version>/<exe>`，用 `{data_dir}/tools/<id>/current`（纯文本版本号）切换当前生效副本。卸载只删托管副本，`PATH` / `sidecars/` 里的一律不动。
+  2. ffmpeg 解析顺序改为：显式 `MEDIAFORGE_FFMPEG` → **托管副本** → 可执行文件同级 `sidecars/` → `PATH`；解析放到任务执行时，**装完即生效**，不需要重启服务。
+  3. 版本号以实测或安装记录为准，不猜：yt-dlp 取自 GitHub release 的 `tag_name`，ffmpeg 取自 gyan.dev 重定向后的文件名（`ffmpeg-9.1-essentials_build.zip`），安装后再跑一次 `-version` 烟测，失败即判安装失败。
+  4. 完整性：yt-dlp 用 release 资产自带的 `digest`（sha256）校验；ffmpeg 上游不提供校验文件，退化为「解压后烟测通过」。
+  5. 下载源只提供「官方 + 可选 GitHub 加速前缀」，前缀存 `{data_dir}/tools/preferences.json` 的 `github_proxy`，仅对 `github.com` 开头的 URL 生效；不复用模型那边的 `domestic_base`（那是 HF 镜像，语义不同）。
+  6. 本轮只做 Windows 的 ffmpeg 自动下载；Linux / macOS 只识别系统已有可执行文件，界面明确说明。
+- **后果**：T-02 关闭「内置 sidecar」分支，安装包不含二进制；首次使用视频缩略图前需要用户先装 ffmpeg（界面给出入口与错误码 `FFMPEG_UNAVAILABLE`）；托管目录多占 120MB 左右，可随时删除；ffmpeg 无上游哈希，最坏情况是下载到损坏包——烟测能拦住。
+- **被否**：打包内置 ffmpeg（体积 + 版本陈旧）；首次启动静默下载（用户不知情、慢网卡在启动期）；用 ffmpeg-static npm 包（Tauri 侧无 Node 运行时）；把 yt-dlp 每次调用都现下（每次 23MB）；复用模型 catalog（模型是固定 sha256，工具的版本是运行时才知道的）。
+
+---
+
+## D-061 素材采集：yt-dlp 子进程 + 独立下载任务表 + 杀进程式暂停
+
+- **日期**：2026-12-05
+- **背景**：`/collect` 从迭代 09 起就是占位页，注释写着「下载引擎未接前不提供表单」。迭代 17 把 yt-dlp 装好了，现在要消费它：关键词搜索 → 选中 → 下载 → 入库，且下载要能暂停/恢复。这条链路有三个容易做错的地方：B 站搜索的风控、进度写库的锁竞争、暂停的语义。
+- **决策**：
+  1. **只用 yt-dlp 一个引擎**，搜索也走它（`bilisearch:` / `ytsearch:`），不另写站点解析。搜索**不加** `--flat-playlist`：实测 flat 模式下 `title` / `duration` / `thumbnails` 全为 null，界面没法看；代价是每条 ~0.8s 顺序解析，所以默认 8 条、上限 20 条、5 分钟内存缓存。
+  2. **内置搜索请求头**：`Referer: https://www.bilibili.com/` + 固定浏览器 UA。实测裸跑 `bilisearch` 返回 412，加这两个头后正常；不做成用户配置项（用户无法理解，只会增加出错面）。
+  3. **暂停 = 杀掉进程树**（`taskkill /T /F`，Unix 上按进程组），**恢复 = 同命令重跑**。yt-dlp 的 `.part` 文件天然是断点，`--continue` 是默认行为，实测续传日志为 `Resuming download at byte 1488595`。不用「挂起进程」：Windows 无 `SIGSTOP`，且挂起会长期占着连接与文件句柄。
+  4. **下载任务独立表 `download_tasks`**，不复用 `analysis_jobs`——后者 `asset_id NOT NULL`，而下载发生在素材存在之前。状态机 `queued → preparing → downloading → completed`，另有 `paused` / `failed` / `cancelled`。**重启把在途任务改成 `paused` 而不记失败**（与 D-021 的 running 记一次尝试不同：下载有 `.part`，重试零成本）。
+  5. **进度只进内存，DB 节流**：yt-dlp 约每 100ms 一行进度，直写会撞上 `Db::write()` 的 `Semaphore(1)`，与扫描/缩略图抢锁。进度存内存 `HashMap`，每 2s 或状态变化才落库；读接口用内存值覆盖 DB 行。`bytes_total` 取已知总量的滚动最大、`progress` 取高水位，避免多格式文件（视频+音频）出现 100%→80% 的倒退。
+  6. **入库复用 `scanner::process_file`**；下载目录固定 `{data_dir}/downloads`，输出模板固定 `%(id)s.%(ext)s`（不接受用户模板，防路径穿越）；最终路径从 `--print after_move:filepath` 取，不靠 glob。
+  7. **URL 只作位置参数下发**，必须是 `http`/`https` 且不以 `-` 开头，避免被当成 yt-dlp 选项（`--exec` 之类能执行任意命令）。
+- **后果**：搜索强依赖 B 站可达性，YouTube 在本机网络下不可用（命令支持，但只做明确报错）；匿名下载最高 480P~720P，高清要 cookies（留作后续）；进度条在多格式场景是「近似值」，但保证单调；进程被杀后若正好停在 ffmpeg 合并阶段，会丢掉一次合并（`.part` 已改名），继续时重新下载——属可接受损耗；`download_tasks` 多一张表与一套状态机，与 `analysis_jobs` 的调度器不共用（下载是长任务，最多 2 并发，与 CPU 密集的分析任务限流维度不同）。
+- **被否**：用 `analysis_jobs` 复用队列（`asset_id NOT NULL`，且重试语义相反）；自己解析 B 站搜索 API（要 wbi 签名，且形状随版本变，yt-dlp 已在维护）；进度每行写库（锁竞争 + 无谓 IO）；`NtSuspendProcess` 挂起进程（未文档化、句柄泄漏）；搜索走 `--flat-playlist` + 逐条补详情（进程数翻倍、延迟叠加）；把搜索头做成设置项（用户无认知，等于把风控问题外抛）。
+
+---
+
+## D-062 媒体元数据用 `ffmpeg -i` 解析，探测挂在缩略图任务上
+
+- **日期**：2026-12-06
+- **背景**：详情面板的「尺寸 / 时长 / 帧率」自基线起就是空的。根因不是没字段（`assets` 表 `0001` 就有 `width/height/duration_ms/fps`），而是**没人写**：图片从 `image` 解码拿宽高，视频/音频的 `generate_all` 抽帧后主动把源尺寸置空，之后没有任何环节去探测源文件。同时采集来的素材丢掉了原链接（`download_tasks.url` 没有回填到 `assets`），也没有评分维度。
+- **决策**：
+  1. **用 `ffmpeg -i` 解析 stderr，不用 ffprobe**。托管目录只解压 `ffmpeg.exe`（迭代 17 的 `extract_executable` 只取一个文件），managed 场景下 ffprobe 不存在；一段 stderr 已足够拿到 `Duration` / `WxH` / `fps` / `Hz` / `stereo|mono`。注意**退出码是 1**（`At least one output file must be specified`），属正常，不能当失败。
+  2. **探测复用 `thumbnail` 任务，不新增 job type**。视频/音频缩略图本来就要跑 ffmpeg 并持有 `sem_video`，同一任务里探测不额外开并发；新建类型要多维护一份分派与限流，收益不足。
+  3. **探测失败不让任务失败**。缩略图有独立价值，元数据缺失只是显示为空；失败只 `warn`，返回空元数据。
+  4. **跳过 `attached_pic` 流**。mp3 内嵌封面会伪装成一条 Video 流，不跳过就会把 600×600 封面写成视频尺寸。
+  5. **`rotation of ±90` 时交换宽高**（手机竖拍），按 stderr 里的 displaymatrix 判断。
+  6. **历史素材靠启动回填**：把「视频/音频且 `duration_ms IS NULL`」的素材重新入队 `thumbnail`（缩略图文件已存在 → `is_reusable` 命中直接复用，实际只多一次探测），单次上限 200 条。迁移里做不到这件事——SQLite 无法解码媒体，回填必须是可重试的运行期行为。
+  7. **来源与评分落新列**：`source_url`（采集入库时从 `download_tasks.url` 回填，可手动改）、`rating`（NULL = 未评分，1–5 有效，传 0 = 清除）。`platform_source` **只在为空时**按 provider 写入，不覆盖用户手填。
+- **后果**：视频/音频入库到元数据可见之间隔一个任务周期（秒级）；探测依赖 ffmpeg 可用，纯 PATH-less 部署下元数据仍为空但缩略图任务本来就已失败，语义一致；回填上限 200 条意味着超大库首次启动可能要多轮才能补齐（用户再次启动即继续）；`rating` 与 `usage_status` 语义完全独立，不改既有批量 update 的行为。
+- **被否**：新增 `probe` job 类型（多一套分派与信号量，换来的只是「不跑缩略图」）；扫描阶段同步探测（扫描是长循环，每文件 +100ms 会明显拖慢首屏）；用 ffprobe（托管包不带）；评分用 0 表示未评分（与「0 星」含义冲突）；采集时直接覆盖 `platform_source`（会冲掉用户手改）。
+
+---
+
+## D-063 浏览器扩展用 CRXJS 3 + Vite 8，manifest 编译期生成
+
+- **日期**：2026-12-06
+- **背景**：`apps/browser-extension/` 此前只是 `create-vite` 模板（还留着根 `index.html` / `src/main.tsx`），既没有 manifest 也没有扩展入口，装上就跑不起来。目标是把开发环境配好：能加载、能热更新、能跟本地服务端联调，并且和 `apps/web` 的栈（Vite 8 + React 19 + Tailwind 4 + React Compiler）保持一致。
+- **决策**：
+  1. **`@crxjs/vite-plugin` 3.0.0**（peer 明确写了 `vite ^8`）。manifest 用 `defineManifest` 写在 `manifest.config.ts`，由 `crx({ manifest })` 自动把 popup / background / content 加成构建输入，并改写产物路径与 `web_accessible_resources`——`dist` 直出可加载目录，不手写 `rollupOptions.input`。
+  2. **dev server 固定 `127.0.0.1:5174` + `strictPort`**。HMR 的 websocket 地址会被写进扩展，端口漂移等于热更新静默失效；5173 留给 `apps/web`。
+  3. **`host_permissions` 由 `VITE_API_BASE_URL` / `VITE_WEB_BASE_URL` 编译期推导**，只放本机两个 origin。这样改了端口权限会跟着改，不会出现「请求能发出但被拦」的错位。代价是换地址必须重新 build。
+  4. **网络请求只走 background**：service worker 才有 `host_permissions`，popup / content script 一律不 fetch。消息协议集中到 `src/shared/messages.ts`，全部带 `mediaforge:` 前缀。
+  5. **content script 只读 DOM，不注入 UI**；计数用 `img.currentSrc !== ""` 判「已解析出真实地址」，不再按 `naturalWidth > 1` 过滤（会把 CSS 缩放的 1px 图算成追踪像素，规则过严）。
+  6. **图标用脚本生成纯 PNG**（黑底播放三角）落 `public/icons/`，不为了 4 个图标引入 `sharp` / `resvg`。
+- **后果**：dev 模式下 `dist/src/popup/index.html` 只是一个「加载页」，真页面从 dev server 取——dev server 不在就显示 `An unknown error occurred`，属预期不是 bug。CRXJS 在 dev 会额外往 manifest 塞一条 `vendor/crx-iife-reload-bridge.js` 的 content_scripts、并把 content script 换成 loader，都是正常产物。只适配 Chromium 116+，Firefox 未做。
+- **验收手法**（可复用）：headless Edge 带 `--load-extension=dist --disable-extensions-except=dist --remote-debugging-port`，扩展 id 从 `/json/list` 里的 service_worker target 取；**必须连 `/json/version` 给出的浏览器级 websocket** 才能发 `Target.createTarget`，连 service worker 的 target 会直接回 `Not allowed`。断言两件事：假 `/api/health` 返回的版本号能出现在 popup 文本里、popup → content script 的 `mediaforge:page-media` 能取到页面图片/视频数（实测 3/1，PASS）。
+- **被否**：手写 `rollupOptions.input` + 自己拼 manifest（路径改写、`web_accessible_resources` 全要自己维护）；MV2（Chrome 已不支持新发布）；把 popup 拆成独立 Vite 多页应用（多一层构建，热更新还得自己接）。
+
+---
+
+## D-064 浏览器扩展定位：侧栏资源嗅探 + 一键入库，不做第二个素材库
+
+- **日期**：2026-12-06
+- **背景**：扩展的开发环境已就绪（D-063），但"做什么、和软件怎么连"没定。盘现状时发现两个硬事实：服务端**没有**"远程 URL 导入"接口（只有本地扫描与 yt-dlp 下载），桌面壳的服务端是**随机端口**（`ServerConfig::embedded()` → `port: 0`），扩展即使装上也连不上。用户拍板：第一版只做采集，入口加一个侧栏页做资源嗅探。
+- **决策**：
+  1. **定位是"采集入口"，不是第二个素材库**。浏览 / 管理 / 删除一律留在 `apps/web`；扩展只做两件事：在网页上把素材送进库、告诉你"这条已经进过库了"。
+  2. **侧栏（Side Panel）为主入口，右键 + popup 为辅**。侧栏列出当前页全部图片 / 视频 / 音频，可筛选、可勾选、可批量入库；右键做单张收藏；popup 只放连接状态、最近入库与入口按钮。
+  3. **嗅探三路合并**：DOM（`img`/`video`/`audio`/`srcset`/`poster`）+ `webRequest.onHeadersReceived`（按 `tabId` 过滤 `content-type`，覆盖 XHR / 播放器加载）+ `performance` 资源条目（补 webRequest 装之前的历史请求）。合并键是规范化 URL，同 URL 取信息更全的那条。
+  4. **入库按体积分两路**：图片走新的 `POST /api/import/url`（同步、带 Referer / UA、并发 3）；视频 / 音频（含 HLS / DASH）复用 `POST /api/collect/tasks`，因为几十上百 MB 必须落在已有 `download_tasks` 的进度 / 暂停 / 断点状态机里，不能自己再写一套。
+  5. **去重先按 `source_url` 查，未命中再靠 `process_file` 的 `fast_hash`**；命中返回 `deduped: true` + 已有 `asset_id`，不报错（批量导入时重复是常态）。
+  6. **端口改成固定区间**：`embedded()` 从 3000 起 bind，占用则 +1 到 3010；扩展并探测这段区间，命中即缓存。**不上 Native Messaging**（要安装器写注册表 + 每浏览器注册清单，本轮性价比不足）。
+  7. **import 必须自带 SSRF 防护**：只允许 http/https，解析后拒绝回环 / 私网 / 链路本地地址，重定向每跳重新校验，大小上限 100MB，MIME 与扩展名白名单。
+- **后果**：manifest 要加 `webRequest` + `<all_urls>` host 权限，安装时提示"读取所有网站上的数据"（内容脚本本来就会触发同级提示）；`/api/health` 不能自证"是 MediaForge"，端口探测可能撞上别的本地服务（接受，真正解决要等鉴权，见 T-04）；3000–3010 全被占时扩展连不上，只能 App 内提示；`blob:` / `data:` 资源一律不可入库（服务端取不到），视频页统一走"整页采集"；`chrome.sidePanel.open()` 必须在用户手势中调用。
+- **被否**：把 `apps/web` 的库浏览塞进侧栏（重复实现 + 双份维护）；Native Messaging 拿端口（本轮成本过高，留作端口区间失效后的升级路径）；批量导入接口 + 任务态（扩展侧并发 3 足够，服务端多一套状态机不划算）；扩展内 `blob → base64` 上传（大文件内存爆炸、还绕过服务端的大小限制）；"只保存到浏览器下载目录"（脱离库，等于没这个产品）；把以图查库（CLIP）放进本轮（需要图片上传 + 向量化接口，先让采集闭环跑起来）。
+
+---
+
+## D-065 远程导入接口：同步 201、逐跳校验、魔数定扩展名
+
+- **日期**：2026-12-06
+- **背景**：迭代 20 批次 1 落地 `POST /api/import/url`（D-064 的第 3、4、5、7 条）。写代码时发现几处 D-064 没写到的细节，这里一次性钉住，避免后面凭感觉改。
+- **决策**：
+  1. **同步完成，返回 201**。图片是几百 KB 级，扩展需要立刻知道 `asset_id` 与 `deduped` 才能更新列表状态；不为它引入任务态（视频走 `download_tasks`）。
+  2. **重定向自己跟**：`redirect(Policy::none())` + 手工循环 ≤5 跳，每跳重新做私网校验。理由：reqwest 的 `redirect::Policy::custom` 回调是**同步**的，里面没法做 DNS 解析，用它等于漏掉「公网地址 302 到 127.0.0.1」这条 SSRF 路径。
+  3. **落盘 `{data_dir}/imports/{yyyymm}/{fast_hash前8}-{stem}.{ext}`**。名字带哈希前缀的好处：同内容重复导入落到同一路径，`process_file` 直接判 `Unchanged`，既不重复占盘也不用额外查重。先写 `.part` 再改名（同目录 `rename`）。
+  4. **扩展名以文件魔数为准**，`content-type` 只在下载前做一次预筛（`video/*`、`audio/*`、`text/*`、`application/json|xml` 直接 422），URL 后缀不可信。这样「HTML 错误页存成 `.jpg`」不会变成脏数据。
+  5. **判重顺序：先 `source_url`（命中就一次请求都不发）→ 再 `fast_hash`**。判重命中时把本次下载的副本删掉（否则 `imports/` 里会堆无人认领的图），库内那条只 `COALESCE` 回填 `source_url` / `platform_source`，不覆盖用户手改值（与 D-062 一致）。
+  6. **错误码复用**：大小超限沿用既有 `FileTooLarge`（`FILE_TOO_LARGE`），不按迭代文档再新造 `TOO_LARGE`；新增 `InvalidUrl`（400 `INVALID_URL`）、`UnsupportedType`（422 `UNSUPPORTED_TYPE`）、`FetchFailed`（502 `FETCH_FAILED`）。
+  7. **请求体只要 `url` / `referer` / `file_name`**，迭代文档里原本写的 `page_title` 砍掉：扩展自己的 UI 要用页面标题，服务端没有该字段的落点（塞 description 会污染用户数据）。
+  8. **宽高同步探测并 `COALESCE` 落库**：用户导入后立刻要在列表里看到尺寸，不能等缩略图任务调度。探测失败不影响导入成功。
+- **后果**：单次导入有 30s 总时限（防「连上了不吐字节」），超大图 / 极慢站点会以 `FETCH_FAILED` 失败，需要用户另存后扫描；DNS 解析与实际连接之间仍有 TOCTOU 窗口（本机场景接受，彻底解决要在连接层固定 IP）；`imports/` 按月分目录，长期使用需要跟回收站一起考虑清理策略；`/api/health` 仍不能自证身份，端口探测可能撞别的本地服务（同 D-064）。
+- **被否**：把图片也塞进 `collect` 任务（只为了统一，白搭一套进度/暂停状态机）；扩展把字节 base64 上传（大图内存爆炸，还绕过服务端大小校验）；先落盘再让缩略图任务去发现「其实不是图片」（脏数据 + 用户看到空壳记录）；用 reqwest 自动重定向、只校验第一跳（SSRF 漏洞）。
+
+---
+
+## D-066 桌面版端口可预测（3000–3010），扩展并行探测并记忆
+
+- **日期**：2026-12-06
+- **背景**：D-064 定下「`embedded()` 从 3000 起、占用则 +1」，迭代 20 批次 2 落地。要同时解决两件事：用户的真实库已有服务端占着 3000（实测在跑），扩展必须能连上；服务端重启后端口可能漂到 3001/3005，扩展要能重新发现而不是让用户手填地址。
+- **决策**：
+  1. **`embedded()` 用 `port: 3000` + `port_attempts: 11`**，`port_candidates()` 生成 3000–3010。只有 `AddrInUse` 才试下一个；其它错误（权限、地址不可用）直接失败——否则会把配置错误伪装成端口冲突。
+  2. **`from_env()`（独立部署）保持 `port_attempts: 1`**。部署环境的端口是运维约定，静默漂移比启动失败更难排查；`HDM_SERVER_PORT` 指哪个就绑哪个。
+  3. **端口提前绑定**：`validate()` 之后立刻 bind，不再等到建库 / 回填 / worker 全部就绪之后。初始化在慢盘上要几十秒，最后才暴露端口冲突等于让用户白等一场。代价是启动期间连接会在 backlog 里排队（桌面壳本来就在显示加载态）。
+  4. **扩展侧候选地址由 `API_CANDIDATES` 生成**：`VITE_API_BASE_URL` 是本机地址 → 排第一、后面接 3000–3010（去重）；是远程地址 → 只认它，不做本机扫描。地址一律写 `127.0.0.1`（`localhost` 可能先解析到 `::1`）。
+  5. **并行探测 + `Promise.any`**：11 个候选同时发，单个 1.5s 超时，先应答者胜。串行最坏要 16s，用户会以为扩展坏了。
+  6. **命中条件包含字段校验**：`/api/health` 必须返回带 `version` 的 JSON，否则视为「不是 MediaForge」。别的进程占着 3000 也可能回 200。
+  7. **记住上次成功的地址**：存 `chrome.storage.local`（`mediaforge.serverBaseUrl`）。下次先单请求试它，失败才整段重扫——worker 被回收、服务端换端口两种情况都能自愈。
+  8. **「重新检测」= `force`**：跳过记忆地址直接扫全段，用于「用户刚把服务端换到别的端口」。
+  9. **`host_permissions` 覆盖整段 11 条 + web origin**。少写一个端口，那个端口上跑着的服务端就会被 CORS 拦住，表现为「明明开着却显示未启动」。区间可用 `VITE_API_PORT_START` / `VITE_API_PORT_ATTEMPTS` 编译期调整（服务端不在默认区间时用），**manifest 与 `src/shared/config.ts` 读同一对变量**。
+  10. **失败必须有信息量**：回包带 `tried`（试过的地址），界面显示「已探测端口 3000–3010，均无应答」，而不是一句「未连接」。
+- **后果**：`/api/health` 仍不能自证身份，同机别的服务若恰好返回 `{version}` 会被误认（彻底解决要等鉴权，T-04）；3000–3010 全被占用时扩展只能提示未连接；改区间必须重新 build（`host_permissions` 是编译期产物）；Windows 上被 Hyper-V / WSL 保留的端口段会让服务端落到区间后段，功能不受影响但要靠日志里的「首选端口被占用」提示排查。
+- **被否**：继续 `port: 0` + Native Messaging 问端口（要安装器写注册表，本轮性价比不足，留作区间失效后的升级路径）；死写 3000（用户开第二个实例就废）；串行探测（最坏 16s）；让 content script / popup 直接 fetch（无 `host_permissions`，且要把地址下发到每个页面）；只在启动时探测一次不记忆（每次开 popup 都扫 11 个端口）。
+
+---
+
+## D-067 字幕：sidecar 文件 + cue 级片段表 + trigram，播放器自绘字幕浮层
+
+- **日期**：2026-12-06
+- **背景**：迭代 21 要「有字幕就下、没字幕（迭代 22）就本地转写、按台词搜到并跳到那句话」。开工前实测三件事：① 前端**没有任何 `<video>`**，服务端也没有原始文件流接口，「跳到时间点」缺基座；② `.srt`/`.vtt` 落在 `MediaKind::Other`，扫描器只额外放行 `psd`，字幕天然不入库；③ 老 `assets_fts` 因 `unicode61` 只能前缀匹配中文（T-01），但字幕是全新表，不受这个包袱限制。
+- **决策**：
+  1. **字幕只做 sidecar，不进素材库**。落 `{data_dir}/subtitles/{asset_id}.{lang}.vtt`，固定命名（同 D-019 的缩略图风格）。理由：字幕不是「素材」，让它进库会污染网格、占配额、被当成可编辑媒体。
+  2. **新增 `GET /api/assets/{id}/content`，手写单段 Range**（`bytes=a-b` / `a-` / `-n`），206 + `Content-Range` + `Accept-Ranges` + `ETag`/`If-None-Match`→304，越界 416。**不用** `tower-http::ServeFile`：它错误响应绕过统一 `ErrorResponse`、要额外 feature，而手写 80 行可单测、错误格式与全站一致。写出走 `ReaderStream`，不整文件读内存（采集来的视频上百 MB）。
+  3. **片段表按 cue 级存，不做句级合并**。跳转精度等于 cue 起点，句级合并会让定位漂移；搜索展示需要的上下文在**读取时**把前后各 1 条拼上，不额外落库。
+  4. **新表用 `tokenize='trigram'`，短词（< 3 字符）回退 `LIKE`**。trigram 对 2 字中文词不产生 token、MATCH 恒空，这是 tokenizer 的硬限制而不是 bug；片段表万级、`LIKE` 毫秒级，兜底可接受。升级路径是自建 bigram 倒排，记进本文「后果」。
+  5. **老 `assets_fts` 一律不动**。字幕检索不碰 `assets_fts`，T-01 仍然挂着，等真有「文件名中间词搜不到」的反馈再单独立项。
+  6. **播放器自绘字幕浮层，不用 `<track>`**。`<track>` 跨 origin 要 `crossorigin` + 服务端 CORS 配合，且无法高亮检索命中的词、无法点击某行跳转。改为拉 JSON 片段、按 `timeupdate` 取当前 cue 渲染；顺带让「点字幕行 seek」这种交互变自然。
+  7. **seek 必须等 `loadedmetadata`**。`<video>` 在元数据就绪前设 `currentTime` 会被静默丢弃，表现为「点了没反应」。抽屉的 `seekMs` 只在 `readyState >= 1` 后消费一次。
+  8. **下载侧字幕走临时目录再搬**。yt-dlp 用 video id 命名字幕，拿不到 `asset_id` 之前无法定终名：先 `-P "subtitle:{tmp}"`，入库拿到 id 后按语言优先级搬到正式位置。**无字幕不算失败**（yt-dlp 只 warn），`--no-warnings` 下完全静默。
+  9. **视频输出改成 `-P home:DIR` + 相对 `-o`**。实测 yt-dlp 2026.07.04：`-o` 一旦是绝对路径，`-P subtitle:` 会被**直接吃掉**，字幕乖乖落到视频旁边（`downloads/{id}.{lang}.vtt`），暂存目录永远空 —— 表现为「字幕功能完全没生效」。相对 `-o` + 两条 `-P` 后各归各的目录。这条是踩出来的，别再改回绝对 `-o`。
+  10. **trigram 的短词限制按「词」而不是按「整句」判**。只要多词查询里有一个词 < 3 字符，整条 `MATCH` 就会空，所以必须「所有词都 ≥ 3 字符才走 trigram」，否则整句退 `LIKE`。`und` 这类认不出的语言码排在最后但仍然保留 —— 语言码不认识不等于字幕没用。
+- **后果**：B 站**匿名**只暴露 `danmaku`（弹幕），CC / 自动字幕要登录态，所以「原站有字幕」这条路在未登录场景基本是空的，本地 ASR（迭代 22）是必经之路而不是增强项；弹幕是滚动评论不是台词，不能当字幕入库。`subtitle_segments` 与 `subtitle_segments_fts` 双写，ingest 是「按 `(asset_id, lang)` 先删后插」所以幂等，但**必须包在既有 `Db::write` 闭包里**顺序调用，不能在外层再开事务（D-026 的可重入陷阱）。软删素材要同步清片段与 FTS 行，否则字幕检索会命中已删素材。2 字中文词走全表 `LIKE`，素材量上万后单次查询可能到几十毫秒。字幕语言只保首选一份（`zh-Hans/zh-CN/zh` 优先，其次 `en`），多语言并排留到后续。`base64`/`blob` 类来源没有 `source_url`，无法补拉字幕，只能等迭代 22 的 ASR。
+- **被否**：把字幕文本塞进 `assets.description`（截断、稀释文件名 FTS、与 PATCH 互相覆盖）；字幕文件当普通素材入库（污染网格与配额）；给 `assets_fts` 加 trigram（要重建虚表 + 回灌全库，风险高收益低）；用 `<track>` 加载 VTT（跨域 + 无法高亮）；句级合并存储（丢精度且不可逆）；本轮一并做 whisper ASR（二进制在 GitHub release，本机直连实测失败，与字幕闭环混在一轮会把风险叠加）。
+
+## D-068 侧栏 DOM 嗅探：锚点原图优先、尺寸只信 `w` 描述符、分页不做虚拟列表
+
+- **日期**：2026-12-06
+- **背景**：迭代 20 批次 3 落地侧栏骨架与 DOM 嗅探。写代码时实测出两件 D-064 没预见到的事：① `chrome.sidePanel.open()` 需要窗口 id，只能先在用户手势里异步取；② `<img srcset>` 的 `naturalWidth` 返回的是按 `sizes` 折算后的 **CSS 像素**（1600w 的图实测报 749），拿它当文件尺寸会骗人。
+- **决策**：
+  1. **侧栏是主入口，popup 保留但只做「状态 + 入口」**。`chrome.sidePanel.open()` 在 popup 按钮的点击里调用；失败（手势丢失 / 无窗口）把错误直接显示在按钮下方，不静默。manifest 加 `sidePanel` 权限与 `side_panel.default_path`，CRXJS 3 认这个字段，不需要手写 `rollupOptions.input`。
+  2. **目标标签页 = 面板所在窗口的激活页**：`chrome.windows.getCurrent()` → `tabs.query({ active, windowId })`，拿不到才退回 `lastFocusedWindow`。侧栏不是标签页，`currentWindow: true` 在面板上下文的语义不可靠。
+  3. **跟随标签页靠事件而不是轮询**：`tabs.onActivated` + `tabs.onUpdated`（只认当前 tabId）；同地址刷新（F5 / 页面自己 reload）不会改 URL，额外用一个 `nonce` 触发重扫。
+  4. **DOM 嗅探只读、不发请求、不注入 UI**：按文档顺序扫 `img / video / audio`，`kind|url` 去重（同 URL 取尺寸最大的一条），上限 600 条（超出标 `truncated`）。`blob:` / `data:` 一律不入库，但要计数并在列表底部说明「已忽略」——静默丢掉会让用户以为扩展瞎了。
+  5. **图片入库地址优先级：外层图片链接 → srcset 最大候选 → 懒加载 `data-src` → `currentSrc`**。缩略图网格的 `<a href="原图.jpg">` 是最常见的原图入口；srcset 取最大的那个（`<picture>` 的 source 一起参与比较），因为用户要收藏的是素材而不是页面挑的低分辨率版本。
+  6. **尺寸只在可信时显示**：有 `w` 描述符就以它作为文件像素宽度（高度按同一张图的宽高比推）；没有描述符且「入库地址 == 当前显示那张」时才用 `naturalWidth`（为 0 再退回布局尺寸）。原图链接、懒加载图的尺寸未知就留空，**不拿 1×1 占位图冒充**——按占位图判小图会把真图误过滤掉。
+  7. **列表分页 60 条，不引入虚拟列表**。200 条级别分页够用（验收 #8 明确允许分页），也少一个依赖；真实图库页靠「再显示 60 条」渐进展开。
+  8. **不预埋入库按钮与状态列**：入库在批次 5 接通，半成品的「入库」按钮比没有更糟。本批每行只提供「在新标签页打开原文件」。
+- **后果**：srcset 图的高度是估算值（宽高比来自 CSS 像素，实测 1600 宽会算出 1201），导入后由服务端回填真实尺寸；懒加载图与原图链接的尺寸要等入库后才显示；`blob:` 视频页只能等批次 5 的「整页采集」；侧栏 UI 在 headless 里用「面板页作为后台标签页 + 测试页为激活页」模拟（原生侧栏无法在 headless 打开），真实注册状态用 `chrome.sidePanel.getOptions({})` 断言。
+- **被否**：在 effect 里同步 `setState({status:"loading"})`（React Compiler 的 `set-state-in-effect` 会拦，且多一轮渲染；改为用 `key` 比对派生 loading）；把 `poster` 单独列成一条图片（噪音）；用 `currentSrc` 当入库地址（收藏到的是缩略图）；认识 CDN 的「无扩展名图片 URL」（无法判断格式，交给服务端魔数判定）；本批就上虚拟列表（为一个 200 条的场景引入滚动测量与行高维护）。
+
+---
+
+## D-069 本地 ASR：whisper.cpp 托管二进制 + ggml 模型 + `transcribe` 任务，窗口向量做字幕语义检索
+
+- **日期**：2026-12-06
+- **背景**：迭代 21 的字幕链路只有在「原站有字幕」时才有输入，而 B 站匿名只给弹幕、YouTube 本机不可达 —— 真实库里绝大多数视频没有字幕，字幕检索实际上一直是空的。迭代 22 要补上「本地转写」这一环，并让字幕能按**意思**搜。开工前实测：whisper.cpp 仓库已迁到 `ggml-org/whisper.cpp`，`releases/latest` 的 tag 资产为空，二进制包内 `whisper-cli.exe` 依赖同目录十几个 DLL；`ggml-small-q5_1.bin` 190MB，sha256 等于 HF LFS oid；11 秒音频 small-q5_1 4 线程耗时 8.7 秒。
+- **决策**：
+  1. **ASR 用 whisper.cpp 的托管二进制，不引 ONNX / Python 运行时**。体积 9.2MB 的 `whisper-bin-x64.zip` + 190MB 单文件模型，CPU 上 0.8× 实时，对一个本地素材库足够；不引入 Python 环境、不引 `ort` 的第二套推理栈。
+  2. **「最新版」= 最近 15 个 release 里第一个带 `whisper-bin-x64.zip` 的**。`releases/latest` 指向 `v1.9.6` 但资产为空（二进制只在 build 号 tag 上发布），直接用它会让「检查更新」永远拿不到下载地址。只发 CPU 包，CUDA / Vulkan 包 700MB+ 不在本轮。
+  3. **解压要保留 exe + 全部 DLL**。新增 `extract_bundle`：把包内 `Release/` 下的 `whisper-cli.exe` 与所有 `*.dll` 平铺到 `tools/whisper/<version>/`。ffmpeg 那条「从 zip 里抽单个 exe」的路径不能复用 —— 只抽 exe 会得到「双击闪退」的成品，而且报错是系统级的（找不到 DLL），排查成本高。
+  4. **模型进既有 `ModelManager`，新增 `ModelRole::AsrWhisper`**。ggml 不是 ONNX embedding，但安装 / 校验 / 启用 / 换源的流程与现有模型完全同构，没必要再造一套「模型仓库」；新角色让「同角色只能启用一个」的约束直接覆盖 ASR 模型。
+  5. **转写是独立 `analysis_jobs` kind（`transcribe`），不复用 `embed`**。执行时长（分钟级）、失败原因（进程超时 / 模型缺失）、并发（1 个）与 embed 完全不同；混在一起会污染 `recover_stale_jobs` 与重试策略。优先级 6（低于缩略图 10，高于 color 3），保证浏览体验优先；窗口编码 `embed_subtitle` 用 4，排在转写之后。
+  6. **先 ffmpeg 抽 16k 单声道 wav，再喂 whisper**。whisper-cli 只认 flac/mp3/ogg/wav，不认 mp4；抽出的 wav 落在 `{data_dir}/tmp/asr/`，转写完（成功或失败）都删——10 分钟视频约 19MB，堆着没意义。
+  7. **语言靠日志抓，不额外跑一次检测**。`-l auto` 会在日志里打 `auto-detected language: en (p = …)`；**`-np` 会连这行一起吞掉**，所以不加 `-np`，从输出里正则取语言码，抓不到落 `und`。单独跑一次 `--detect-language` 等于把音频解两遍。
+  8. **转写结果走迭代 21 的 `ingest_file(source="asr")`**，不另开一套落盘 / 索引逻辑。这样 ASR 字幕天然获得：字面检索、播放器浮层、时间点跳转、软删清理。
+  9. **空转写不写空字幕轨**。静音 / 纯音乐视频会得到零片段，此时任务 `done` + `skipped: "empty_transcript"`，避免库里出现「有字幕轨但 0 行」的假状态（前端会显示「字幕 und · 0 条」）。
+  10. **语义检索的召回单位是「窗口」而不是 cue**：相邻 cue 合并到 ≤12 秒且 ≤120 字后编码。cue 只有 2–5 秒，向量区分度低、召回碎；窗口独立成表（`subtitle_windows`），不往 `subtitle_segments` 加列 —— 策略调整时直接重建窗口表，cue 表不动。
+  11. **素材级语义新增 `semantic_engine = subtitle`**：窗口分数按 `asset_id` 取 max 当素材分。这样「按意思找视频」与「按台词定位到具体秒」是同一个向量空间，不用维护两套模型。
+  13. **抽轨后先做 PCM 静音检测，纯静音直接跳过 whisper**。实测 `anullsrc` 生成的 -91dB 静音视频，whisper-small-q5_1 仍幻觉出单字 "you" 并写成 1 条字幕轨；语义检索里这个短文本与长句的余弦虚高到 0.527，会挤进结果。检测方式是顺序扫 WAV chunk 取 `data` 段的 i16 峰值（≤64，约 -54dBFS），低于阈值就 `done + skipped: "silent_audio"`，不跑 whisper、不写轨、不编码窗口。解析不出 WAV 结构时**不判静音**，交给 whisper，宁可多跑一次也不误杀有声音的素材。whisper 真输出 0 条 cue 时另有 `skipped: "empty_transcript"` 兜底。
+  12. **缺依赖用 200 + `status` 表达，不用 409**。`POST .../transcribe` 返回 `no_tool` / `no_model` / `unsupported` 时仍然是 200，`message` 说明去设置页装什么。理由：与 `FetchSubtitleResponse` 的 `created` / `none` / `exists` 同构，前端把它当「可操作提示」而不是异常；且这三态都不是请求格式错误，用 409 会让 `ApiError` 横幅吞掉具体文案。真正入不了队的写错误（数据库异常）才走 5xx。
+- **后果**：CPU 转写是 0.8× 实时，1 小时视频要跑约 45 分钟，所以必须有任务队列 + 进度 + 可取消（而非同步请求）；转写期间 ffmpeg 与 whisper 各占一份 CPU，缩略图并发会互相挤，`semv_video`（2）与转写（1）需要分别限流。模型 190MB + 二进制 9MB 让「首次转写」有一次 ~200MB 下载，设置页必须把「模型未下载」与「工具未安装」分开提示。窗口向量随文本模型走，换模型后旧窗口向量作废（`model_id` 参与唯一键，换模型即重建）。`subtitle_windows` 不在外键体系之外——它有 `REFERENCES assets(id)`，但**软删时仍要显式删**，因为软删只是 `deleted_at` 置位（同 `asset_embeddings` 的坑）。中文 ASR 对专有名词、数字容易错（「二零二六」），字面检索因此会漏，这正是要做语义检索的原因之一。
+- **被否**：引 Python `faster-whisper`（要 Python 环境 + CTranslate2，桌面分发成本高）；引 `whisper-rs` 编译进服务端（体积与编译时间都涨，且模型加载不能跨版本复用官方二进制）；把 ASR 做成同步 HTTP 接口（分钟级请求必然超时）；用 `large-v3` 做默认（3GB，CPU 上 3–5× 实时，体验不可接受）；窗口向量塞进 `asset_embeddings`（维度/来源不同，会污染素材级语义）；只做 cue 级向量（编码量 5–10 倍，且召回更碎）；下载 CUDA 包（700MB，且要先探测显卡型号）。
+
+---
+
+## D-070 网络嗅探按标签页聚合：`webRequest` 只观察、侧栏开着才保活、体积不取最大值
+
+- **日期**：2026-12-06
+- **背景**：迭代 20 批次 4 接通 `webRequest`。落地时实测出一个 D-064 没算到的事实：**MV3 的 service worker 空闲约 30 秒就被回收，而 `webRequest` 事件不能唤醒已终止的 worker**。实测序列：扩展装好 → worker 处理完 `onInstalled` → 打开页面（此时 worker 已死）→ 首屏 `img` / `fetch` 请求一条都记录不到，`chrome.storage.session` 里空；用消息把 worker 唤醒后，同一页面再发的请求才进得来（被记到对应 tab 上）。另外 `performance` 条目的 `transferSize` 对 Range 请求只报**片段**大小（2MB 的 `<video>` 实测报 300B），拿它当文件体积会把「按大小排序」排反。
+- **决策**：
+  1. **三路合并键 = `kind|规范化 URL`，优先级 `dom > network > performance`**。规范化只去 fragment、保留 query（CDN 用 `?w=1600` 区分不同文件，D-068 已确认）。同 URL 合并时尺寸 / 时长取更大，**体积只沿用高优先级来源的值、不取最大**——网络来的 `content-length` 是文件本体，`performance` 的 `transferSize` 可能只是一个 Range 片段。
+  2. **`webRequest` 只观察，过滤三件事：`frameId === 0`、状态码 2xx、类型在 image/media/xmlhttprequest/other/object 里**。iframe 里的广告图 DOM 也扫不到（`all_frames: false`），两路保持一致；HTML / JSON / 字体的响应在这里就被丢掉，不占列表。
+  3. **类型判定以 `content-type` 为准，HLS / DASH 清单归 video**（`application/vnd.apple.mpegurl`、`application/x-mpegurl`、`application/dash+xml`）。判不出再退回 URL 后缀——无扩展名的 CDN 图（`/cdn/abc123`）只有响应头能认出来，这是网络这一路相对 `performance` 的核心增量。
+  4. **HLS `.ts` / DASH `.m4s` 分片只计数不列条目**。一个视频几百个分片，全列出来会把列表淹没；底部用「已忽略 N 个流分片」交代，不静默吞掉。
+  5. **状态放内存 Map，异步镜像到 `chrome.storage.session`**（800ms 去抖）。worker 冷启动时侧栏往往就是第一个来客，不落盘的话刚加载完的页面一条都没有；session 域浏览器重启自动清空，不用另写过期逻辑。导航（`tabs.onUpdated` 的 `loading` / url 变化）与关闭（`tabs.onRemoved`）都清掉该 tab 的记录，否则上一页的素材会串进新页面。
+  6. **侧栏打开期间用一条长连接保活 worker（20 秒 ping），卸载即断开**。这不是常驻：侧栏关掉后 worker 恢复正常的空闲回收。没有这条连接，网络这一路就只能在「恰好被别的消息唤醒」时工作，用户滚动画廊触发的懒加载、播放器新分片全都会漏。
+  7. **首屏靠 `performance` 条目兜底，来源单独标记**。内容脚本读 `performance.getEntriesByType("resource")`，按后缀粗筛（上限 300 条），`transferSize` 为 0 就留空（跨源没 `Timing-Allow-Origin` 时拿不到）。列表行上「网络」/「性能」两个徽标就是为了让用户知道这条是补出来的、可信度不同。
+  8. **排序三档：页面顺序（默认）/ 按大小 / 按尺寸**，未知值一律垫底。默认顺序必须先是 DOM 的文档顺序再追加补充条目——用户打开侧栏就是为了对照页面从上到下找图，按请求时间排会把人绕晕。
+- **后果**：**首屏请求仍可能只有 `performance` 覆盖**（没有 MIME、无扩展名的 CDN 图会漏到侧栏打开之后才出现），这是 MV3 的硬限制，不是 bug；侧栏自己的缩略图请求会被记到自己那个 tab 下（按 tabId 取用不会串页，只是多占几条 session 存储）；单 tab 上限 400 条，超出标 `truncated` 并在底部说明；`performance` 的碎片化体积会让「按大小」在没有网络记录时不准，所以徽标要区分来源。
+- **被否**：常驻 keepalive / 定时器（违反 MV3 生命周期设计，耗电且会被强制回收）；`chrome.debugger` 抓网络（要「调试」权限，页面顶部会常驻提示条）；把 `.ts` 分片列成素材（一页几百条）；用 `performance.transferSize` 覆盖 `content-length`（实测 2MB 视频报 300B）；DOM 与网络按文件名模糊匹配去重（同名的不同文件会被误合并，键必须用 URL）；把网络记录也写进 `chrome.storage.local`（浏览器重启后变成过期数据，还得自己写清理）。
+
+---
+
+## D-071 扩展入库两路：图片 import 并发 3 + 单条状态机，音视频整页采集 + 轮询进度
+
+- **日期**：2026-12-06
+- **背景**：迭代 20 批次 5 把侧栏从「只看」接通到「能收」。服务端已有 `POST /api/import/url`（同步 201，D-065）与 `POST /api/collect/tasks`（yt-dlp，D-061），但扩展侧此前只探活、不发业务请求。落地要回答三件事：请求从哪个上下文发、并发怎么控、失败怎么让用户看懂。
+- **决策**：
+  1. **所有入库 HTTP 一律走 service worker**（`background/api.ts`）。popup / 侧栏是扩展页面，没有 `127.0.0.1:3000~3010` 的 host 权限，从它们直接 `fetch` 会被 CORS 挡；sw 有 `host_permissions`，且 `connectServer()` 已经探出**实际连上的地址**（端口会漂移，D-066）。每个请求都重新 `connectServer()`：命中记忆时只多一个 `/api/health`，服务端换端口能自愈。
+  2. **图片 = `POST /api/import/url`，并发 3 队列**（`shared/importer.ts`）。N 个 worker 抢同一个游标，某条卡在慢图上时其它 worker 继续领活，比 `chunk(3)` 不会被一条慢请求拖住整批。单条状态机 `idle → queued → running → done / deduped / error`，`deduped`（重复导入）**不算失败**，单独给「已存在」徽标——批量导入撞到库里已有的图是常态。`referer` 传页面地址（绕防盗链 + 回填 `platform_source`），`file_name` 用 URL 末段，最终扩展名以服务端魔数为准。
+  3. **音视频 = `POST /api/collect/tasks` + 2s 轮询 `GET /api/collect/tasks`**。直链可采，但 B 站 / YouTube 的 `<video src>` 往往是 `blob:`（播放器自拼的流），所以另给「采集本页」按钮用**页面地址**建任务，服务端 yt-dlp 才能解析。任务状态与页面解耦：切页后进度条仍在（下载是异步的），只有全部任务进入终态才停轮询。
+  4. **错误码在扩展侧翻译成人话**（`shared/errors.ts`）。服务端 `ErrorBody.message` 是 `invalid url: ...` 这类内部文案，直接摆在素材行下看不懂；按 `code` 给确定中文（`INVALID_URL` → 「地址不合法：只允许公网 http(s)…」，`TOOL_NOT_READY` → 「yt-dlp 还没安装」）。`OFFLINE` / `NETWORK` / `BAD_RESPONSE` 是扩展侧自造码，未知码回落原始 message，不吞信息。
+  5. **右键菜单 4 项**（`background/context-menu.ts`）：image → 单张 import；link → 图片后缀就 import、否则整页采集；video/audio 与 page → 整页采集（视频右键一律用页面地址，不用没用的 `blob:`）。注册在 `onInstalled`（先 `removeAll` 保证更新不残留），MV3 没有「列出菜单」的 API，额外把菜单清单写进 `chrome.storage.local` 供诊断 / 验收读取。
+  6. **右键是无界面操作 → toolbar 徽标计数 + `chrome.storage.local` 的「最近入库」**。popup 打开时读这份记录并清徽标；侧栏批量入库也往里补（后台 `recentPush` 消息，fire-and-forget 不阻塞队列）。popup 对「采集中」的记录按任务 id 查实时进度，能走到「完成」。
+  7. **勾选 / 状态按 `scopeKey`（tabId + URL + 刷新序号）隔离**，换页或刷新后旧状态自然失效，不在 effect 里同步 `setState`（React Compiler / oxlint 会拦）。已 `done` / `deduped` 的条目不再重发，失败项可重新勾选重试。
+  8. **manifest 加 `contextMenus` 权限**，其余不变；`host_permissions` 仍是 3000–3010 + 站点通配（D-070）。
+- **后果**：图片导入是同步下载，单请求超时放宽到 45s（不能复用探活的 1.5s），创建 collect 与列表查询用 10s；import 失败不重试（重试由用户点），但 `deduped` 会让「再入库一次」变成零副作用；popup 的「最近入库」按 URL 去重、上限 20 条，同一张图反复收藏不刷屏；右键收藏的结果只有徽标 + popup 可见，没做系统通知（避免再申请 `notifications` 权限）。
+- **被否**：从 popup / 侧栏直接 `fetch` 服务端（无 host 权限、CORS 挡）；扩展侧自己做批量导入任务态（服务端明确不做批处理，D-064 已定并发 3 逐个调）；把 `deduped` 当错误显示（会让「重复收藏」看起来像失败）；音视频逐条对 CDN 直链建任务（带签名会过期、且 `blob:` 根本取不到地址）；用 `chrome.notifications` 反馈右键结果（多一个权限，popup 的记录已经够）；把入库状态写进 `chrome.storage`（按页面会话隔离更合适，刷新后本就该重新嗅探）。
+
+---
+
+## D-072 浏览器扩展：`<picture>` 的 AVIF 候选只用于预览，入库地址回退到 WebP / JPEG
+
+- **日期**：2026-12-06
+- **背景**：用户实测 B 站首页「浏览器明明加载了那么多图片，插件却只列出 3 条」。抓 DOM 确认：封面统一写成 `<picture><source type="image/avif" srcset="...avif"><source type="image/webp" srcset="...webp"><img src="//i0.hdslb.com/.../cover.jpg@672w_378h_1c_!web-home-common-cover"></picture>`，Edge / Chrome 实际加载 AVIF 分支。旧嗅探跟着 `currentSrc` 走，先把 `.avif` 按 D-068 的“不支持格式”拒掉，又没有再试同元素的 WebP / `img[src]`，于是整条封面被计入 `skipped.unsupported`。同时 B 站把裁剪参数写在扩展名后（`jpg@672w_...`），旧的后缀正则要求“以扩展名结尾”，连 `img[src]` 也认不出来。
+- **决策**：
+  1. **保持 D-068 不变：AVIF / SVG / ICO / HEIC 不入库**（服务端没有解码器）。但 `<picture>` 的多分支要逐个解析：按 `<source type>` 与 URL 后缀把不可入库候选标 `rejected`，`bestOfSrcset` 只在**可入库候选**里挑最大的；没有 `w` 描述符时不再被 AVIF 抢先。
+  2. **`currentSrc` 不可入库时回退到 `img[src]`**（B 站这里是 JPEG/WebP 内容），而不是丢弃整条。原图链接 / srcset / `data-src` 的既有优先级不变，兜底只在最后追加。
+  3. **预览地址与入库地址分开**：`currentSrc`（AVIF）仍可做侧栏缩略图，浏览器解得开；`url` 必须是服务端能解的地址。用 `img[src]` 兜底时 `naturalWidth` 描述的是同一张图，尺寸照常显示。
+  4. **图片后缀正则允许 `@...` 参数尾缀**（`\.(jpe?g|...)(?:@[^/]*)?$`）。`content/sniff.ts` 与 `shared/media.ts` 同步更新，让 `img[src]`、`performance` 资源、`kindFromUrl` 都能认出 B 站图床的 `cover.jpg@672w_378h_1c_!web-home-common-cover`。
+- **后果**：B 站首页实测从 3 条升到 36 条，入库地址是 `.webp` / `jpg@672w_...` 这类可解码内容，`image/avif` 仍被网络这一路拒绝；缩略图继续用浏览器实际加载的 AVIF，不额外增加一次下载。`@` 尾缀规则只放宽图片/音视频后缀识别，真正的类型仍由服务端魔数定。
+- **被否**：打开 AVIF 入库（要改服务端解码器，超出扩展范围）；直接跟着 `currentSrc` 把 AVIF 交给 `/api/import/url`（必然 415）；把所有 `<source>` 合并成一条 srcset 再按权重挑（AVIF 的 `type` 会串到 WebP 候选上）；为 B 站写专用域名分支（图床规则其它站点也在用，`@...` 是通用尾缀）。
+
+---
+
+## D-073 请求头透传：浏览器原请求的 Cookie / Referer / UA 随 import 送到本机服务端
+
+- **日期**：2026-12-06
+- **背景**：对照其它扩展的实现后确认，只靠页面地址当 `Referer` 不够：不少图床校验的是**原图片请求自己的** `Referer` 与 `Cookie`，拿不到就 403。用户明确要求把这两个头传给本机软件。
+- **决策**：
+  1. **后台用 `chrome.webRequest.onSendHeaders` + `extraHeaders` 抓请求头**，按 `requestId` 暂存，等 `onHeadersReceived` 确认是可入库媒体后才按规范化 URL 留住 `referer / cookie / user-agent`。普通 HTML / JSON 的头不留；5 分钟过期、上限 200 条；`onCompleted` / `onErrorOccurred` 立即丢掉 requestId 那份。
+  2. **请求头只存在 service worker 内存**：不进 `MediaItem`、不进 React state、不写 `storage.session` / `storage.local`，worker 回收即消失。侧栏发消息时只多带一个 `requestUrl`，真正的 cookie 由 `background/api.ts` 在发 HTTP 前补进请求体。
+  3. **`requestUrl` 必须区分“浏览器实际加载的地址”和“入库地址”**。B 站封面浏览器请求的是 AVIF，DOM 嗅探把它换成可入库的 WebP/JPEG；请求头挂在 AVIF 上，拿 WebP 去查会查不到。于是 `ImportJob.requestUrl = item.thumbnailUrl ?? item.url`，`ExtensionMessage.requestUrl` 单独传给后台，不污染 HTTP 契约。
+  4. **契约与服务端**：`ImportUrlRequest` 新增可选 `cookie` / `user_agent`，服务端 `fetch()` 逐跳使用；先做 CR/LF 与长度校验（Cookie ≤ 8192、UA ≤ 512），非法头当没传，不让一次导入失败。**Cookie / Referer 只对最初那个 host 使用**，跨站重定向立刻卸掉，防止把浏览器登录态带到第三方甚至被 SSRF 绕过。UA 缺省仍用服务端内置浏览器 UA。
+  5. **只覆盖图片 `POST /api/import/url`**。音视频走 yt-dlp，它需要的是 cookies.txt / `--cookies-from-browser`，不是裸 header，属于另一件事。
+- **后果**：防盗链资源成功率显著提高；扩展侧内存里短暂持有 cookie，但任何持久化层都看不到，服务端也不落盘、不记日志。真实 B 站首页端到端：侧栏 36 条，入库请求带 `cookie`（24 字符）、`referer=https://www.bilibili.com/`、`user_agent`（133 字符），入库 `url` 仍是可解码的 WebP。服务端单测 12/12、clippy 0 warning。
+- **被否**：把 cookie 写进 `storage.session` 随快照一起持久化（worker 重启后仍留着登录态）；把 cookie 挂到 `MediaItem` 上让侧栏直接发（React state 与 popup 都会碰到敏感值）；无条件跟随重定向继续带 cookie（典型凭据外泄路径）；把裸 cookie header 塞给 yt-dlp（它不认，且登录态应走独立 cookies 文件）；照搬 `chrome.webRequest.OnBeforeSendHeadersOptions.EXTRA_HEADERS` 的写法——Chrome 不把这些 enum 暴露成运行时对象，`.filter(Boolean)` 会把 `extraHeaders` 悄悄丢掉，必须用字符串字面量。
+
+---
+
 ## 待办决策（尚未定）
 
 | 编号 | 问题 | 触发条件 |
 |---|---|---|
 | T-01 | 中文搜索升级 trigram 还是短词 LIKE 兜底 | 用户反馈搜不到中间词 |
-| T-02 | ffmpeg 分发方式（内置 sidecar / 首次启动下载） | 准备发安装包前 |
+| T-02 | ~~ffmpeg 分发方式（内置 sidecar / 首次启动下载）~~ → 已定：按需在线安装 + 托管目录，见 D-060 | 已关闭 |
 | T-03 | 多副本支持（`asset_locations` 表） | 出现“同一素材要保留多份”的需求 |
 | T-04 | 远程部署鉴权方案 | 从本地工具转向多人/远程时 |
 | T-05 | 缩略图 LRU 清理策略落地 | 缩略图目录超过 5GB |

@@ -102,7 +102,8 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
   if (filter.semantic && filter.query.trim()) {
     chips.push({
       key: "semantic",
-      label: `语义：${filter.query.trim()}`,
+      // 引擎写进标签，避免「同一句话换个引擎结果全变」时看不出原因。
+      label: `${filter.engine === "text" ? "描述语义" : "视觉语义"}：${filter.query.trim()}`,
       onRemove: () => onChange({ query: "", semantic: false }),
     });
   }

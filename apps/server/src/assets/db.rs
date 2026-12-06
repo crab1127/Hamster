@@ -16,13 +16,15 @@ use super::search;
 pub const MAX_PLATFORM_SOURCE_CHARS: usize = 64;
 /// 用户描述长度上限（按字符计）。
 pub const MAX_DESCRIPTION_CHARS: usize = 2000;
+/// 来源链接长度上限（按字符计）。B 站分享链接实测 < 100，2048 给足空间。
+pub const MAX_SOURCE_URL_CHARS: usize = 2048;
 
 /// 列顺序必须与 [`AssetRow`] 的字段顺序一致，`FromRow` 才能按名匹配（这里显式列名，顺序无所谓，但保持整齐）。
 pub(crate) const ASSET_COLUMNS: &str =
     "a.id, a.file_path, a.file_name, a.extension, a.mime_type, a.file_size, \
      a.fast_hash, a.full_hash, a.width, a.height, a.duration_ms, a.fps, a.sample_rate, \
-     a.channels, a.color_dominant, a.color_palette, a.platform_source, a.description, \
-     a.usage_status, a.created_at, a.updated_at, a.deleted_at";
+     a.channels, a.color_dominant, a.color_palette, a.platform_source, a.source_url, \
+     a.rating, a.description, a.usage_status, a.created_at, a.updated_at, a.deleted_at";
 
 #[derive(Debug, Clone, Copy)]
 pub struct AssetListParams<'a> {
@@ -225,13 +227,48 @@ pub(crate) fn normalize_usage_status(status: i32) -> Result<i32, ApiError> {
     Ok(status)
 }
 
-/// `PATCH /api/assets/{id}`：可改 `usage_status` / `platform_source` / `description`。
+/// 来源链接归一化：trim 后为空 = 清空（`Some(None)`）。
 ///
-/// 语义：字段没传 = 不改；字符串字段传空串 = 清空成 NULL。
+/// 只接受 `http://` / `https://`：这条值会渲染成可点击外链，放 `javascript:` 之类进来就是 XSS。
+pub(crate) fn normalize_source_url(raw: &str) -> Result<Option<String>, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_SOURCE_URL_CHARS {
+        tracing::warn!(max = MAX_SOURCE_URL_CHARS, "source_url 过长");
+        return Err(ApiError::InvalidFilter);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        tracing::warn!(url = trimmed, "source_url 必须是 http(s) 地址");
+        return Err(ApiError::InvalidFilter);
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// 评分归一化：1–5 有效；`0` 表示清除（`Some(None)`）。
+pub(crate) fn normalize_rating(rating: i32) -> Result<Option<i32>, ApiError> {
+    if rating == 0 {
+        return Ok(None);
+    }
+    if !(1..=5).contains(&rating) {
+        tracing::warn!(rating, "rating 只允许 0–5");
+        return Err(ApiError::InvalidFilter);
+    }
+    Ok(Some(rating))
+}
+
+/// `PATCH /api/assets/{id}`：可改 `usage_status` / `platform_source` / `description` /
+/// `source_url` / `rating`。
+///
+/// 语义：字段没传 = 不改；字符串字段传空串 = 清空成 NULL；`rating` 传 0 = 清除。
 pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Result<(), ApiError> {
     if request.usage_status.is_none()
         && request.platform_source.is_none()
         && request.description.is_none()
+        && request.source_url.is_none()
+        && request.rating.is_none()
     {
         return Err(ApiError::InvalidFilter);
     }
@@ -249,6 +286,14 @@ pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Res
     let description = match request.description.as_deref() {
         None => None,
         Some(raw) => Some(normalize_description(raw)?),
+    };
+    let source_url = match request.source_url.as_deref() {
+        None => None,
+        Some(raw) => Some(normalize_source_url(raw)?),
+    };
+    let rating = match request.rating {
+        None => None,
+        Some(value) => Some(normalize_rating(value)?),
     };
     let need_reindex = description.is_some();
 
@@ -316,6 +361,44 @@ pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Res
                     .bind(&asset_id)
                     .execute(&pool)
                     .await?;
+                }
+                None => {}
+            }
+
+            match source_url {
+                Some(Some(value)) => {
+                    sqlx::query("UPDATE assets SET source_url = ?, updated_at = ? WHERE id = ?")
+                        .bind(value)
+                        .bind(&now)
+                        .bind(&asset_id)
+                        .execute(&pool)
+                        .await?;
+                }
+                Some(None) => {
+                    sqlx::query("UPDATE assets SET source_url = NULL, updated_at = ? WHERE id = ?")
+                        .bind(&now)
+                        .bind(&asset_id)
+                        .execute(&pool)
+                        .await?;
+                }
+                None => {}
+            }
+
+            match rating {
+                Some(Some(value)) => {
+                    sqlx::query("UPDATE assets SET rating = ?, updated_at = ? WHERE id = ?")
+                        .bind(value)
+                        .bind(&now)
+                        .bind(&asset_id)
+                        .execute(&pool)
+                        .await?;
+                }
+                Some(None) => {
+                    sqlx::query("UPDATE assets SET rating = NULL, updated_at = ? WHERE id = ?")
+                        .bind(&now)
+                        .bind(&asset_id)
+                        .execute(&pool)
+                        .await?;
                 }
                 None => {}
             }
@@ -421,7 +504,34 @@ async fn soft_delete_row(db: &Db, asset_id: &str) -> anyhow::Result<Vec<String>>
             .execute(&pool)
             .await?;
 
-        Ok(rows.into_iter().map(|(path,)| path).collect::<Vec<_>>())
+        // 字幕侧车一并摘掉（迭代 21 / D-066）：回收站还原时不恢复字幕，
+        // 但检索命中不能落到已删素材上。
+        let subtitle_rows: Vec<(String,)> =
+            sqlx::query_as("SELECT file_path FROM asset_subtitles WHERE asset_id = ?")
+                .bind(&asset_id)
+                .fetch_all(&pool)
+                .await?;
+        sqlx::query("DELETE FROM subtitle_segments_fts WHERE asset_id = ?")
+            .bind(&asset_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("DELETE FROM subtitle_segments WHERE asset_id = ?")
+            .bind(&asset_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("DELETE FROM asset_subtitles WHERE asset_id = ?")
+            .bind(&asset_id)
+            .execute(&pool)
+            .await?;
+        // 窗口向量有外键但软删只置 deleted_at，必须显式删（迭代 22 / D-069）。
+        sqlx::query("DELETE FROM subtitle_windows WHERE asset_id = ?")
+            .bind(&asset_id)
+            .execute(&pool)
+            .await?;
+
+        let mut stale: Vec<String> = rows.into_iter().map(|(path,)| path).collect();
+        stale.extend(subtitle_rows.into_iter().map(|(path,)| path));
+        Ok(stale)
     })
     .await
 }
@@ -472,5 +582,34 @@ mod tests {
     fn placeholders_match_count() {
         assert_eq!(placeholders(1), "?");
         assert_eq!(placeholders(3), "?,?,?");
+    }
+
+    #[test]
+    fn source_url_only_accepts_http_schemes() {
+        assert_eq!(
+            normalize_source_url("  https://www.bilibili.com/video/BV1xx  ").unwrap(),
+            Some("https://www.bilibili.com/video/BV1xx".to_string())
+        );
+        // 大小写不影响判定，但要按用户输入原样保存
+        assert_eq!(
+            normalize_source_url("HTTP://example.com/a").unwrap(),
+            Some("HTTP://example.com/a".to_string())
+        );
+        // 空串 = 清空
+        assert_eq!(normalize_source_url("   ").unwrap(), None);
+        // 这条值会渲染成可点击外链，非 http(s) 一律拒
+        assert!(normalize_source_url("javascript:alert(1)").is_err());
+        assert!(normalize_source_url("file:///C:/a.mp4").is_err());
+        assert!(normalize_source_url("www.bilibili.com/video/BV1").is_err());
+    }
+
+    #[test]
+    fn rating_accepts_one_to_five_and_zero_clears() {
+        assert_eq!(normalize_rating(3).unwrap(), Some(3));
+        assert_eq!(normalize_rating(1).unwrap(), Some(1));
+        assert_eq!(normalize_rating(5).unwrap(), Some(5));
+        assert_eq!(normalize_rating(0).unwrap(), None);
+        assert!(normalize_rating(-1).is_err());
+        assert!(normalize_rating(6).is_err());
     }
 }

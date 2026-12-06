@@ -1,7 +1,13 @@
 //! 筛选条件模型：只在这里做“表单字符串 ↔ SearchRequest ↔ URL query”的转换。
 //! 数字字段一律用字符串保存：用户输入 `1` 后还要接着打 `920`，中途不允许变成 NaN。
 
-import type { FilterCondition, SearchRequest, SortField, SortOrder } from "@/api/types";
+import type {
+  FilterCondition,
+  SearchRequest,
+  SemanticEngine,
+  SortField,
+  SortOrder,
+} from "@/api/types";
 
 /** 类型多选按“媒体大类”给，展开成扩展名交给服务端（服务端只认扩展名）。 */
 export type MediaKind = "image" | "video" | "audio";
@@ -44,10 +50,33 @@ export const DEFAULT_SORT: { sort: SortField; order: SortOrder } = {
   order: "desc",
 };
 
+/**
+ * 语义引擎三选一：`clip` 看画面（迭代 14）、`text` 读 `description`（迭代 16）、
+ * `subtitle` 读字幕窗口向量（迭代 22 / D-069）。三路向量空间不可比，只能选一路。
+ */
+export const SEMANTIC_ENGINES: ReadonlyArray<{
+  value: SemanticEngine;
+  label: string;
+  hint: string;
+}> = [
+  { value: "clip", label: "视觉", hint: "用画面跨模态匹配（需已启用 Chinese-CLIP）" },
+  { value: "text", label: "描述", hint: "用 description 文本向量匹配（需已启用 bge-small-zh）" },
+  { value: "subtitle", label: "台词", hint: "用字幕窗口向量匹配（需已启用 bge-small-zh 且素材有字幕）" },
+];
+
+export const DEFAULT_SEMANTIC_ENGINE: SemanticEngine = "clip";
+
+/** URL 里的引擎值：只认清单内的，非法值回落 clip（与服务端宽松解析一致）。 */
+function parseEngine(raw: string | null): SemanticEngine {
+  return SEMANTIC_ENGINES.find((option) => option.value === raw)?.value ?? DEFAULT_SEMANTIC_ENGINE;
+}
+
 export interface LibraryFilter {
   query: string;
   /** 工具栏「语义」开关：true 时 query 走 semantic_query。 */
   semantic: boolean;
+  /** 语义引擎：只在 semantic 时生效，URL 里非默认值才写（clip 是默认值）。 */
+  engine: SemanticEngine;
   /** 以图找相似：素材 id。 */
   similarTo: string;
   kinds: MediaKind[];
@@ -72,6 +101,7 @@ export interface LibraryFilter {
 export const EMPTY_FILTER: LibraryFilter = {
   query: "",
   semantic: false,
+  engine: DEFAULT_SEMANTIC_ENGINE,
   similarTo: "",
   kinds: [],
   minWidth: "",
@@ -113,6 +143,7 @@ export function sanitizeHex(raw: string): string {
 
 /** 面板里“有内容”的判断，空串/空数组都算没填。 */
 export function isFilterEmpty(filter: LibraryFilter): boolean {
+  // engine 不算条件：它只是语义检索的实现选择，单独改引擎不该触发一次筛选。
   return (
     filter.query.trim() === "" &&
     !filter.semantic &&
@@ -207,7 +238,12 @@ export function buildSearchRequest(
   sort: SortField,
   order: SortOrder,
 ): SearchRequest {
-  return { ...filterToCondition(filter), sort, order };
+  const request: SearchRequest = { ...filterToCondition(filter), sort, order };
+  // 只有语义查询真正生效时才带引擎：关键词 FTS 与 similar_to（服务端恒走 clip）都不需要。
+  if (request.semantic_query) {
+    request.semantic_engine = filter.engine;
+  }
+  return request;
 }
 
 /** 集合里存的条件回填到面板（扩展名无法完整还原成大类时会被丢掉）。 */
@@ -220,6 +256,8 @@ export function conditionToFilter(condition: FilterCondition): LibraryFilter {
   return {
     query: condition.semantic_query ?? condition.query ?? "",
     semantic: Boolean(condition.semantic_query),
+    // 集合只存 FilterCondition，不存引擎；回填一律按默认的视觉引擎。
+    engine: DEFAULT_SEMANTIC_ENGINE,
     similarTo: condition.similar_to_asset_id ?? "",
     kinds,
     minWidth: numberToInput(condition.min_width),
@@ -283,6 +321,8 @@ export function readUrlState(search: string): LibraryUrlState {
     filter: {
       query: params.get("q") ?? "",
       semantic: params.get("mode") === "semantic",
+      // 只认 text / subtitle；非法值/缺省一律回到 clip，与服务端的宽松解析保持一致。
+      engine: parseEngine(params.get("engine")),
       similarTo: params.get("similar") ?? "",
       kinds,
       minWidth: params.get("minw") ?? "",
@@ -309,6 +349,8 @@ export function mergeFilter(base: LibraryFilter, overlay: LibraryFilter): Librar
   const merged: LibraryFilter = { ...base, tags: [...base.tags] };
   if (overlay.query.trim()) merged.query = overlay.query;
   if (overlay.semantic) merged.semantic = true;
+  // 引擎是模式不是条件：集合里没有这个概念，URL（overlay）永远说了算。
+  merged.engine = overlay.engine;
   if (overlay.similarTo.trim()) merged.similarTo = overlay.similarTo;
   if (overlay.kinds.length > 0) merged.kinds = overlay.kinds;
   if (overlay.minWidth.trim()) merged.minWidth = overlay.minWidth;
@@ -330,6 +372,9 @@ export function urlStateToParams(state: LibraryUrlState): URLSearchParams {
 
   if (filter.query.trim()) params.set("q", filter.query.trim());
   if (filter.semantic) params.set("mode", "semantic");
+  if (filter.semantic && filter.engine !== DEFAULT_SEMANTIC_ENGINE) {
+    params.set("engine", filter.engine);
+  }
   if (filter.similarTo.trim()) params.set("similar", filter.similarTo.trim());
   for (const kind of filter.kinds) params.append("type", kind);
   if (filter.minWidth.trim()) params.set("minw", filter.minWidth.trim());

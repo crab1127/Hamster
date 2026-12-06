@@ -1,3 +1,4 @@
+import { ApiError } from "@/api/client";
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   assetsApi,
@@ -61,6 +62,10 @@ export function useLibraryAssets(source: LibrarySource) {
     },
     // 换筛选条件时保留上一屏，避免整页闪骨架。
     placeholderData: keepPreviousData,
+    // 服务端已经应答（4xx/5xx，含 MODEL_NOT_READY）时重试没有意义，只会让用户干等；
+    // 只有网络层异常（没有 ApiError，比如断连）才退避重试两次。
+    retry: (failureCount, error) =>
+      failureCount < 2 && !(error instanceof ApiError),
     staleTime: 30_000,
   });
 }

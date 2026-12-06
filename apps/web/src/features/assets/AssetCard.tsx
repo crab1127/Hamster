@@ -3,7 +3,7 @@ import { AudioLines, Check, File, Film, Image as ImageIcon, ImageOff } from "luc
 import { assetsApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
 import { HDM_ASSET_IDS_MIME } from "@/features/library/virtualFolderTree";
-import { formatBytes, formatDuration } from "@/lib/format";
+import { formatBytes, formatDuration, formatScore } from "@/lib/format";
 
 /** 卡片总高固定，虚拟滚动才能按固定行高估算。 */
 export const CARD_HEIGHT = 190;
@@ -43,6 +43,8 @@ export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: Asset
   const [broken, setBroken] = useState(false);
   const showImage = Boolean(baseUrl) && asset.has_thumbnail && !broken;
   const duration = formatDuration(asset.duration_ms);
+  // 只有语义检索结果带分数；关键词搜索 / 普通列表不显示徽标。
+  const score = formatScore(asset.score);
 
   const onDragStart = (event: DragEvent) => {
     const ids = dragIds && dragIds.length > 0 ? dragIds : [asset.id];
@@ -87,6 +89,15 @@ export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: Asset
         {duration && (
           <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] leading-4 text-white">
             {duration}
+          </span>
+        )}
+
+        {score && (
+          <span
+            title={`相似度 ${score}（越大越相似）`}
+            className="absolute left-1 top-1 rounded bg-background/90 px-1 text-[10px] font-medium leading-4 tabular-nums text-foreground shadow-sm"
+          >
+            {score}
           </span>
         )}
 

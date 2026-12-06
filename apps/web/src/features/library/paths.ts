@@ -10,6 +10,8 @@ export const LIBRARY_SETTINGS_PATH = "/settings";
 export const LIBRARY_SETTINGS_DUPLICATES_HASH = "duplicates";
 /** 设置页内「模型管理」锚点（`/settings#models`）。 */
 export const LIBRARY_SETTINGS_MODELS_HASH = "models";
+/** 设置页内「外部工具」锚点（`/settings#tools`）。 */
+export const LIBRARY_SETTINGS_TOOLS_HASH = "tools";
 
 /** @deprecated 迭代 09 起不再做一级导航，保留给旧书签重定向。 */
 export const LIBRARY_UNUSED_PATH = "/unused";

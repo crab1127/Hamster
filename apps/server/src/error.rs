@@ -25,6 +25,15 @@ pub enum ApiError {
     InvalidTagName(String),
     #[error("invalid request: {0}")]
     InvalidRequest(String),
+    /// 远程导入的 URL 非法（非 http(s)、解析失败、指向私网/回环）。
+    #[error("invalid url: {0}")]
+    InvalidUrl(String),
+    /// 远程资源不是受支持的图片格式（魔数不是 jpg/png/webp/gif/bmp/tiff）。
+    #[error("unsupported media type")]
+    UnsupportedType,
+    /// 下载远程资源失败：上游非 2xx、超时、连接中断。
+    #[error("fetch failed: {0}")]
+    FetchFailed(String),
     #[error("file too large")]
     FileTooLarge,
     #[error("duplicate tag")]
@@ -43,6 +52,28 @@ pub enum ApiError {
     DatabaseUnavailable,
     #[error("embedding model not ready")]
     ModelNotReady,
+    #[error("upstream unavailable: {0}")]
+    UpstreamUnavailable(String),
+    /// 采集依赖的外部工具（yt-dlp / ffmpeg）还没装好（迭代 18 / D-061）。
+    #[error("{tool} 尚未就绪")]
+    ToolNotReady { tool: String, hint: String },
+    #[error("download task not found")]
+    DownloadTaskNotFound,
+    /// `Range` 起点越界或结尾早于开头（迭代 21 / D-066）。
+    #[error("requested range not satisfiable")]
+    RangeNotSatisfiable,
+    /// 素材没有该语言的字幕。
+    #[error("subtitle not found")]
+    SubtitleNotFound,
+    /// 素材没有 `source_url`，无法回原站补拉字幕。
+    #[error("asset has no source url")]
+    NoSourceUrl,
+    /// 补拉字幕失败：yt-dlp 报错、上游拒绝、字幕文件解析不出片段。
+    #[error("subtitle fetch failed: {0}")]
+    SubtitleFetchFailed(String),
+    /// 只有 `preparing` / `downloading` 能暂停；只有 `paused` / `failed` 能继续。
+    #[error("download task is not in a state that allows this action: {0}")]
+    DownloadTaskState(String),
     #[error("not implemented")]
     NotImplemented,
     #[error(transparent)]
@@ -56,19 +87,29 @@ impl ApiError {
             | Self::InvalidFilter
             | Self::InvalidTagName(_)
             | Self::FileTooLarge
+            | Self::InvalidUrl(_)
             | Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
+            Self::UpstreamUnavailable(_)
+            | Self::FetchFailed(_)
+            | Self::SubtitleFetchFailed(_) => StatusCode::BAD_GATEWAY,
             Self::AssetNotFound
             | Self::TagNotFound
             | Self::ScanNotFound
             | Self::CollectionNotFound
+            | Self::DownloadTaskNotFound
+            | Self::SubtitleNotFound
             | Self::ThumbnailNotReady => StatusCode::NOT_FOUND,
-            Self::DuplicateTag | Self::DuplicateWatchRoot | Self::AssetPathConflict => {
-                StatusCode::CONFLICT
-            }
-            Self::UnsupportedFormat => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::DuplicateTag
+            | Self::DuplicateWatchRoot
+            | Self::AssetPathConflict
+            | Self::ToolNotReady { .. }
+            | Self::DownloadTaskState(_)
+            | Self::NoSourceUrl => StatusCode::CONFLICT,
+            Self::UnsupportedFormat | Self::UnsupportedType => StatusCode::UNPROCESSABLE_ENTITY,
             Self::FfmpegUnavailable | Self::DatabaseUnavailable | Self::ModelNotReady => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
+            Self::RangeNotSatisfiable => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -84,6 +125,9 @@ impl ApiError {
             Self::InvalidFilter => "INVALID_FILTER",
             Self::InvalidTagName(_) => "INVALID_TAG_NAME",
             Self::InvalidRequest(_) => "INVALID_REQUEST",
+            Self::InvalidUrl(_) => "INVALID_URL",
+            Self::UnsupportedType => "UNSUPPORTED_TYPE",
+            Self::FetchFailed(_) => "FETCH_FAILED",
             Self::FileTooLarge => "FILE_TOO_LARGE",
             Self::DuplicateTag => "DUPLICATE_TAG",
             Self::DuplicateWatchRoot => "DUPLICATE_WATCH_ROOT",
@@ -93,6 +137,14 @@ impl ApiError {
             Self::FfmpegUnavailable => "FFMPEG_UNAVAILABLE",
             Self::DatabaseUnavailable => "DATABASE_UNAVAILABLE",
             Self::ModelNotReady => "MODEL_NOT_READY",
+            Self::UpstreamUnavailable(_) => "UPSTREAM_UNAVAILABLE",
+            Self::ToolNotReady { .. } => "TOOL_NOT_READY",
+            Self::DownloadTaskNotFound => "DOWNLOAD_TASK_NOT_FOUND",
+            Self::DownloadTaskState(_) => "DOWNLOAD_TASK_STATE",
+            Self::RangeNotSatisfiable => "RANGE_NOT_SATISFIABLE",
+            Self::SubtitleNotFound => "SUBTITLE_NOT_FOUND",
+            Self::NoSourceUrl => "NO_SOURCE_URL",
+            Self::SubtitleFetchFailed(_) => "SUBTITLE_FETCH_FAILED",
             Self::NotImplemented => "NOT_IMPLEMENTED",
             Self::Internal(_) => "INTERNAL_ERROR",
         }

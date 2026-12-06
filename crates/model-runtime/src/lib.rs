@@ -1,6 +1,7 @@
-//! 本地模型目录、下载与启用（D-056）。
+//! 本地模型目录、下载与启用（D-056），以及外部工具 ffmpeg / yt-dlp 的安装与版本切换（D-060）。
 //!
-//! Ready = 文件齐全且 sha256 通过；不在本 crate 内加载推理引擎。
+//! 模型 Ready = 文件齐全且 sha256 通过；工具 Ready = 烟测能跑出 `-version`。
+//! 不在本 crate 内加载推理引擎。
 
 mod catalog;
 mod clip;
@@ -8,6 +9,9 @@ mod download;
 mod error;
 mod source;
 mod store;
+mod text;
+mod tool;
+mod ytdlp;
 
 pub use catalog::{builtin_catalog, find_in_catalog, ModelFileSpec, ModelRole, ModelSpec};
 pub use clip::{cosine_similarity, top_k, try_load, ClipEncoder};
@@ -15,6 +19,17 @@ pub use download::{sha256_file, InstallPhase, InstallProgress};
 pub use error::{ModelError, Result};
 pub use source::{parse_source_kind, DownloadSourceKind, DEFAULT_DOMESTIC_BASE};
 pub use store::{ModelPreferences, ModelStore};
+pub use text::TextEncoder;
+pub use tool::{
+    is_newer_version, normalize_version, probe_version, ToolId, ToolManager, ToolOrigin,
+    ToolPreferences, ToolProgress, ToolRelease, ToolState, ToolStatusDto,
+};
+pub use ytdlp::{
+    clamp_limit, download_args, parse_done_line, parse_error_line, parse_progress_line,
+    parse_search_json, search_args, search_target, subtitle_fetch_args, validate_url, ProgressLine,
+    Provider, Quality, SearchHit, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, SUBTITLE_FORMAT,
+    SUBTITLE_LANGS,
+};
 
 use std::{
     collections::HashMap,
@@ -275,6 +290,30 @@ impl ModelManager {
     }
 
     /// 返回已启用且 ready 的模型目录（供后续推理迭代使用）。
+    /// 该角色启用模型的**第一个文件**的绝对路径。
+    ///
+    /// whisper 的 ggml 权重是单文件模型，调用方只关心「模型文件在哪」，
+    /// 不该自己拼 `blob_dir + relative_path`（文件名属于 catalog 的私有知识）。
+    pub fn enabled_file(&self, role: ModelRole) -> Result<Option<PathBuf>> {
+        let dir = match self.enabled_model_dir(role)? {
+            Some(dir) => dir,
+            None => return Ok(None),
+        };
+        let guard = self.inner.lock();
+        let prefs = guard.store.load_preferences()?;
+        let Some(id) = prefs.enabled.get(role.as_str()) else {
+            return Ok(None);
+        };
+        let spec = find_in_catalog(&guard.catalog, id)
+            .ok_or_else(|| ModelError::UnknownModel(id.clone()))?;
+        Ok(spec.files.first().map(|file| dir.join(&file.relative_path)))
+    }
+
+    /// 该角色是否有「已启用且文件齐全」的模型（不返回路径，供就绪判断用）。
+    pub fn is_role_enabled(&self, role: ModelRole) -> bool {
+        matches!(self.enabled_model_dir(role), Ok(Some(_)))
+    }
+
     pub fn enabled_model_dir(&self, role: ModelRole) -> Result<Option<PathBuf>> {
         let guard = self.inner.lock();
         let prefs = guard.store.load_preferences()?;

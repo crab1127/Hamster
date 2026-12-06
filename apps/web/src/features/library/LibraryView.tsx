@@ -12,10 +12,13 @@ import {
 } from "@hdm/ui/components/dialog";
 import { Button } from "@hdm/ui/components/button";
 import { collectionsApi, searchApi } from "@/api/assets";
+import { ApiError } from "@/api/client";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import type { AssetDTO, SearchRequest } from "@/api/types";
 import { AddAssetsButton } from "@/features/assets/AddAssetsButton";
 import { AssetDetailDrawer } from "@/features/assets/AssetDetailDrawer";
+import type { SeekRequest } from "@/features/assets/AssetPlayer";
+import { SubtitleHits } from "@/features/library/SubtitleHits";
 import { AssetGrid } from "@/features/assets/AssetGrid";
 import { AssetList } from "@/features/assets/AssetList";
 import { SelectionBar } from "@/features/assets/SelectionBar";
@@ -41,8 +44,10 @@ import { FilterChips } from "@/features/search/FilterChips";
 import { FilterPanel } from "@/features/search/FilterPanel";
 import { SearchBar } from "@/features/search/SearchBar";
 import {
+  DEFAULT_SEMANTIC_ENGINE,
   DEFAULT_SORT,
   EMPTY_FILTER,
+  SEMANTIC_ENGINES,
   SORT_OPTIONS,
   buildSearchRequest,
   conditionToFilter,
@@ -217,6 +222,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
 
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [detailId, setDetailId] = useState<string | null>(null);
+  // 字幕命中带过来的时间点：token 保证「重复点同一条」也能再跳一次
+  const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -392,9 +399,29 @@ export function LibraryView({ scope }: LibraryViewProps) {
     Boolean(collection) ||
     scope === "folder" ||
     scope === "virtualFolder";
+  /** 语义检索固定按相似度排序，服务端不看 sort/order，所以不给可切换的排序下拉。 */
+  const semanticRanked =
+    source.kind === "search" && Boolean(source.request.semantic_query);
   const sortValue = `${urlState.sort}:${urlState.order}`;
   const knownSort = SORT_OPTIONS.some((option) => option.value === sortValue);
   const allLoadedSelected = assets.length > 0 && selectedIds.size === assets.length;
+
+  const semantic = urlState.filter.semantic;
+  const engine = urlState.filter.engine;
+  const textEngine = semantic && engine === "text";
+  /** 引擎选中的模型没就绪时服务端返 503 MODEL_NOT_READY，要直接说清该装哪个 / 怎么绕。 */
+  const modelNotReady =
+    semantic && query.error instanceof ApiError && query.error.code === "MODEL_NOT_READY";
+  const queryError = query.error ? describeError(query.error) : null;
+  const errorText =
+    queryError && modelNotReady
+      ? engine === "text"
+        ? `${queryError}。到「设置 → 模型」安装并启用 bge-small-zh-v1.5，或切到「视觉」引擎。`
+        : `${queryError}。到「设置 → 模型」安装并启用 Chinese-CLIP，或切到「描述」引擎。`
+      : queryError;
+  const emptyText = textEngine
+    ? "描述文本语义只搜「描述」字段：没有命中说明素材没写描述，或描述里没有相近的说法"
+    : "没有符合条件的素材";
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -488,11 +515,13 @@ export function LibraryView({ scope }: LibraryViewProps) {
                   ? "找不到该虚拟文件夹"
                   : query.isLoading
                     ? "加载中…"
-                    : total > 0
-                      ? `共 ${total} 个素材`
-                      : filtered
-                        ? "没有符合条件的素材"
-                        : "没有素材"}
+                    : query.error
+                      ? "查询失败"
+                      : total > 0
+                        ? `共 ${total} 个素材`
+                        : filtered
+                          ? emptyText
+                          : "没有素材"}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -548,28 +577,53 @@ export function LibraryView({ scope }: LibraryViewProps) {
             value={urlState.filter.query}
             onChange={(value) => updateFilter({ query: value, similarTo: "" })}
             placeholder={
-              urlState.filter.semantic
-                ? "语义搜索：描述画面内容，回车搜索"
-                : "搜索文件名 / 描述 / 标签"
+              !semantic
+                ? "搜索文件名 / 描述 / 标签"
+                : engine === "text"
+                  ? "描述语义：搜素材描述里的说法，如「年轻女性」"
+                  : "语义搜索：描述画面内容，回车搜索"
             }
             className="w-full max-w-xs"
           />
           <Button
             type="button"
-            variant={urlState.filter.semantic ? "default" : "outline"}
+            variant={semantic ? "default" : "outline"}
             size="sm"
             className="shrink-0"
-            aria-pressed={urlState.filter.semantic}
-            title="开启后用自然语言搜画面内容（需已启用 Chinese-CLIP）"
+            aria-pressed={semantic}
+            title="开启后用自然语言搜：视觉=CLIP 看画面，描述=文本向量读 description"
             onClick={() =>
               updateFilter({
-                semantic: !urlState.filter.semantic,
+                semantic: !semantic,
+                // 关掉语义时顺手把引擎归位：URL 只有在语义开启时才写 engine，
+                // 否则会出现“界面上是描述、链接里没有”的错位，刷新后行为又变了。
+                engine: DEFAULT_SEMANTIC_ENGINE,
                 similarTo: "",
               })
             }
           >
             语义
           </Button>
+          {semantic && (
+            <div className="flex shrink-0 border border-input" role="group" aria-label="语义引擎">
+              {SEMANTIC_ENGINES.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={engine === option.value}
+                  title={option.hint}
+                  onClick={() => updateFilter({ engine: option.value })}
+                  className={`flex h-8 items-center px-2 text-xs ${
+                    engine === option.value
+                      ? "bg-foreground text-background"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          )}
           <FilterPanel
             filter={urlState.filter}
             onChange={updateFilter}
@@ -577,19 +631,28 @@ export function LibraryView({ scope }: LibraryViewProps) {
             tags={tags}
             tagsLoading={tagsQuery.isLoading}
           />
-          <select
-            value={sortValue}
-            aria-label="排序方式"
-            onChange={(event) => changeSort(event.target.value)}
-            className="h-8 shrink-0 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50"
-          >
-            {!knownSort && <option value={sortValue}>自定义排序</option>}
-            {SORT_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+          {semanticRanked ? (
+            <span
+              title="语义检索按相似度排序，排序方式对结果无效"
+              className="flex h-8 shrink-0 items-center border border-input px-2 text-xs text-muted-foreground"
+            >
+              按相似度
+            </span>
+          ) : (
+            <select
+              value={sortValue}
+              aria-label="排序方式"
+              onChange={(event) => changeSort(event.target.value)}
+              className="h-8 shrink-0 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50"
+            >
+              {!knownSort && <option value={sortValue}>自定义排序</option>}
+              {SORT_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          )}
 
           <Button
             variant="outline"
@@ -612,6 +675,34 @@ export function LibraryView({ scope }: LibraryViewProps) {
           </span>
         </div>
       </header>
+
+      {/*
+        保留上一屏（keepPreviousData）时列表非空，AssetGrid 的错误空态不会出现，
+        错误就被“上一批结果”盖住了 —— 换引擎最容易踩这个，所以这里补一条横幅。
+        列表为空时由 AssetGrid/AssetList 的空态负责，不重复显示。
+      */}
+      {queryError && assets.length > 0 && (
+        <div className="flex shrink-0 items-start gap-2 border-b border-destructive/40 bg-destructive/5 px-4 py-2 text-[11px] text-destructive">
+          <span className="min-w-0 flex-1">{errorText}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 shrink-0 px-2 text-[11px]"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            重试
+          </Button>
+        </div>
+      )}
+
+      <SubtitleHits
+        query={urlState.filter.query}
+        onPick={(assetId, startMs) => {
+          setDetailId(assetId);
+          setSeekRequest({ assetId, ms: startMs, token: Date.now() });
+        }}
+      />
 
       {collection && (
         <CollectionRuleBar
@@ -641,7 +732,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             hasNextPage={Boolean(query.hasNextPage)}
             onLoadMore={() => void query.fetchNextPage()}
             onRetry={() => void query.refetch()}
-            error={query.error ? describeError(query.error) : null}
+            error={errorText}
             baseUrl={baseUrl}
             selectedIds={selectedIds}
             onSelect={handleSelect}
@@ -659,7 +750,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             hasNextPage={Boolean(query.hasNextPage)}
             onLoadMore={() => void query.fetchNextPage()}
             onRetry={() => void query.refetch()}
-            error={query.error ? describeError(query.error) : null}
+            error={errorText}
             baseUrl={baseUrl}
             selectedIds={selectedIds}
             onSelect={handleSelect}
@@ -688,6 +779,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
         onClose={() => setDetailId(null)}
         baseUrl={baseUrl}
         tags={tags}
+        seek={seekRequest}
         onFindSimilar={(id) => {
           setDetailId(null);
           updateFilter({ similarTo: id, query: "", semantic: false });

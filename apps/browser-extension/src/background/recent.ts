@@ -1,0 +1,52 @@
+import type { ApiReply, RecentItem } from "@/shared/messages";
+
+/**
+ * 「最近入库」记录（popup 收尾 / 右键单张收藏的反馈）。
+ *
+ * 放 `chrome.storage.local` 而不是内存：service worker 会被回收，右键收藏完
+ * 用户可能过一会儿才点开 popup；storage 是跨 worker 生命周期唯一可靠的地方。
+ */
+const STORAGE_KEY = "mediaforge.recent";
+const MAX_ITEMS = 20;
+
+async function read(): Promise<RecentItem[]> {
+  try {
+    const stored = await chrome.storage.local.get(STORAGE_KEY);
+    const value = stored[STORAGE_KEY];
+    return Array.isArray(value) ? (value as RecentItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function listRecent(): Promise<ApiReply<RecentItem[]>> {
+  return read().then(
+    (data): ApiReply<RecentItem[]> => ({ ok: true, data }),
+    (error): ApiReply<RecentItem[]> => ({
+      ok: false,
+      code: "STORAGE",
+      message: error instanceof Error ? error.message : String(error),
+      status: null,
+    }),
+  );
+}
+
+/**
+ * 追加 / 更新一条记录。
+ *
+ * 按 `key`（通常是资源 URL）去重：同一张图反复收藏不刷屏，后一次的结果
+ * （比如第一次失败、重试成功）覆盖前一次。最新的一条排在最前。
+ */
+export async function pushRecent(item: RecentItem): Promise<void> {
+  try {
+    const current = await read();
+    const next = [item, ...current.filter((entry) => entry.key !== item.key)].slice(0, MAX_ITEMS);
+    await chrome.storage.local.set({ [STORAGE_KEY]: next });
+  } catch {
+    // 存不下不影响入库本身：recent 只是反馈，不是主流程。
+  }
+}
+
+export function recentKey(url: string, kind: RecentItem["kind"]): string {
+  return `${kind}|${url}`;
+}

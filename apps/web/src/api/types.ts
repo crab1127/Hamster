@@ -70,10 +70,18 @@ export interface AssetDTO {
   height?: number;
   duration_ms?: number;
   fps?: number;
+  /** 音频采样率（Hz）。 */
+  sample_rate?: number;
+  /** 音频声道数。 */
+  channels?: number;
   color_dominant?: string;
   /** Top 5 调色板，元素是小写 #rrggbb。 */
   color_palette?: string[];
   platform_source?: string;
+  /** 采集下载的原始链接；手动导入的素材没有来源。 */
+  source_url?: string;
+  /** 1–5 星；未评分时省略。 */
+  rating?: number;
   /** 用户备注 / 描述。 */
   description?: string;
   usage_status: number;
@@ -84,6 +92,11 @@ export interface AssetDTO {
   updated_at: string;
   /** 软删除时间；回收站列表会带上。 */
   deleted_at?: string;
+  /**
+   * 语义检索命中分数（L2 归一后的点积 ≈ 余弦，越大越相似）。
+   * 只有 `/api/search` 的语义分支返回；列表/详情/回收站没有这个字段。
+   */
+  score?: number;
 }
 
 export interface AssetListResponse {
@@ -113,6 +126,10 @@ export interface UpdateAssetRequest {
   platform_source?: string;
   /** 传空串清空。 */
   description?: string;
+  /** 采集来源链接；传空串清空，非 http(s) 前缀会被拒。 */
+  source_url?: string;
+  /** 1–5；传 0 清除评分。 */
+  rating?: number;
 }
 
 // ============ 批量操作 ============
@@ -193,7 +210,16 @@ export interface UpdateCollectionRequest {
 }
 
 // ============ 搜索 ============
+/**
+ * 语义检索引擎：`clip` 走图片-文本跨模态，`text` 走 description 文本向量，
+ * `subtitle` 走字幕窗口向量（迭代 22 / D-069）。三个空间不可比，服务端按这个字段三选一；
+ * 非法值回落 `clip`。
+ */
+export type SemanticEngine = "clip" | "text" | "subtitle";
+
 export interface SearchRequest extends FilterCondition {
+  /** 缺省 `clip`；`similar_to_asset_id` 恒走 `clip`，传 text / subtitle 也会被忽略。 */
+  semantic_engine?: SemanticEngine;
   sort?: SortField;
   order?: SortOrder;
   page?: number;
@@ -309,4 +335,216 @@ export interface UpdateModelPreferencesRequest {
   domestic_base?: string;
   enable_model_id?: string;
   disable_role?: string;
+}
+
+// ============ 外部工具 ffmpeg / yt-dlp（迭代 17） ============
+export type ToolState =
+  | "not_installed"
+  | "downloading"
+  | "extracting"
+  | "verifying"
+  | "ready"
+  | "failed"
+  | "cancelled";
+
+/** managed = 设置页下的副本（可删）；sidecar / path / override 都是外部已有的。 */
+export type ToolOrigin = "managed" | "sidecar" | "path" | "override";
+
+export interface ToolStatusDTO {
+  id: string;
+  name: string;
+  description: string;
+  license: string;
+  homepage: string;
+  state: ToolState;
+  progress: number;
+  bytes_downloaded: number;
+  bytes_total: number;
+  supported: boolean;
+  support_note?: string;
+  installed_version?: string;
+  installed_path?: string;
+  origin?: ToolOrigin;
+  error?: string;
+}
+
+export interface ToolReleaseDTO {
+  version: string;
+  size_bytes: number;
+  url: string;
+  sha256?: string;
+  published_at?: string;
+}
+
+export interface ToolPreferencesDTO {
+  github_proxy: string;
+}
+
+export interface UpdateToolPreferencesRequest {
+  github_proxy?: string;
+}
+
+export interface InstallToolRequest {
+  version?: string;
+}
+
+// ============ 素材采集（迭代 18 / D-061） ============
+
+export type CollectProvider = "bilibili" | "youtube";
+
+export type CollectQuality = "best" | "p1080" | "p720" | "audio";
+
+export interface CollectSearchItemDTO {
+  id: string;
+  title: string;
+  url: string;
+  provider: string;
+  uploader?: string;
+  duration_ms?: number;
+  view_count?: number;
+  thumbnail_url?: string;
+}
+
+export interface CollectSearchResponseDTO {
+  provider: string;
+  keyword: string;
+  items: CollectSearchItemDTO[];
+  cached: boolean;
+  elapsed_ms: number;
+}
+
+export interface CollectStatusDTO {
+  ready: boolean;
+  ytdlp_version?: string;
+  ffmpeg_ready: boolean;
+  download_dir: string;
+  providers: string[];
+  max_concurrent: number;
+  note?: string;
+}
+
+export type DownloadState =
+  | "queued"
+  | "preparing"
+  | "downloading"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface DownloadTaskDTO {
+  id: string;
+  source: string;
+  provider?: string;
+  video_id?: string;
+  url: string;
+  title?: string;
+  uploader?: string;
+  duration_ms?: number;
+  thumbnail_url?: string;
+  quality: string;
+  state: DownloadState;
+  progress: number;
+  bytes_downloaded: number;
+  bytes_total: number;
+  speed_bps?: number;
+  eta_seconds?: number;
+  error?: string;
+  file_path?: string;
+  asset_id?: string;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string;
+}
+
+export interface CreateDownloadRequest {
+  url?: string;
+  video_id?: string;
+  provider?: string;
+  title?: string;
+  uploader?: string;
+  duration_ms?: number;
+  thumbnail_url?: string;
+  quality?: string;
+}
+
+// ============ 字幕（迭代 21 / D-066） ============
+
+export interface SubtitleTrackDTO {
+  lang: string;
+  /** `downloaded` = 原站字幕；`asr` = 本地转写（迭代 22）。 */
+  source: string;
+  segment_count: number;
+  created_at: string;
+}
+
+export interface SubtitleSegmentDTO {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+}
+
+export interface SubtitleSegmentsDTO {
+  lang: string;
+  source: string;
+  segments: SubtitleSegmentDTO[];
+}
+
+export interface SubtitleSearchRequest {
+  query: string;
+  /** `true` 走语义检索（窗口向量）；`false` / 缺省走字面（trigram / LIKE）。 */
+  semantic?: boolean;
+  asset_id?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SubtitleHitDTO {
+  asset_id: string;
+  file_name: string;
+  extension?: string;
+  mime_type?: string;
+  has_thumbnail: boolean;
+  lang: string;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  context_before?: string;
+  context_after?: string;
+  /** 余弦相似度；只有语义模式返回（与 /api/search 的 score 同约定）。 */
+  score?: number;
+}
+
+export interface SubtitleSearchResponse {
+  items: SubtitleHitDTO[];
+  total: number;
+  asset_total: number;
+  /** `trigram` / `like` / `semantic`，便于排查短词走的是哪条路径。 */
+  matcher: string;
+}
+
+export interface FetchSubtitleResponse {
+  /** `created` / `none` / `exists` */
+  status: string;
+  tracks: SubtitleTrackDTO[];
+}
+
+/** POST /api/assets/{id}/subtitles/transcribe 的启动结果（迭代 22）。 */
+export interface TranscribeStartResponse {
+  /** queued / running / exists / no_tool / no_model / unsupported */
+  status: string;
+  job_id?: string;
+  message?: string;
+  tracks: SubtitleTrackDTO[];
+}
+
+/** GET 同路径：最近一次转写任务的状态（前端按钮轮询用）。 */
+export interface TranscribeStatusDTO {
+  asset_id: string;
+  /** none / pending / running / done / failed */
+  state: string;
+  job_id?: string;
+  error?: string;
+  started_at?: string;
+  finished_at?: string;
 }

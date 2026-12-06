@@ -9,21 +9,28 @@ use crate::source::DownloadSourceKind;
 #[serde(rename_all = "snake_case")]
 pub enum ModelRole {
     EmbeddingClip,
+    EmbeddingText,
     LlmInstruct,
+    /// whisper.cpp 的 ggml 权重（迭代 22 / D-069）。不是 ONNX，也不由本进程加载。
+    AsrWhisper,
 }
 
 impl ModelRole {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::EmbeddingClip => "embedding_clip",
+            Self::EmbeddingText => "embedding_text",
             Self::LlmInstruct => "llm_instruct",
+            Self::AsrWhisper => "asr_whisper",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "embedding_clip" => Some(Self::EmbeddingClip),
+            "embedding_text" => Some(Self::EmbeddingText),
             "llm_instruct" => Some(Self::LlmInstruct),
+            "asr_whisper" => Some(Self::AsrWhisper),
             _ => None,
         }
     }
@@ -76,7 +83,7 @@ impl ModelSpec {
     }
 }
 
-/// 内置清单：Xenova ONNX + Qwen2.5-0.5B GGUF（体积可接受，checksum 为 HF LFS oid）。
+/// 内置清单：Xenova ONNX + Qwen2.5-0.5B GGUF + whisper.cpp ggml（checksum 均为 HF LFS oid）。
 pub fn builtin_catalog() -> Vec<ModelSpec> {
     vec![
         ModelSpec {
@@ -113,6 +120,35 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             }],
         },
         ModelSpec {
+            id: "bge-small-zh-v1.5".into(),
+            name: "BGE Small 中文 (quantized)".into(),
+            role: ModelRole::EmbeddingText,
+            description: "中文文本向量（Xenova ONNX 量化版，512 维），供描述文本检索。".into(),
+            license: "MIT".into(),
+            files: vec![
+                ModelFileSpec {
+                    relative_path: "model_quantized.onnx".into(),
+                    // HF LFS oid = 文件内容 sha256
+                    sha256: "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc".into(),
+                    size_bytes: 24_010_842,
+                    official_url: "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/onnx/model_quantized.onnx".into(),
+                    domestic_url: Some(
+                        "https://hf-mirror.com/Xenova/bge-small-zh-v1.5/resolve/main/onnx/model_quantized.onnx".into(),
+                    ),
+                },
+                ModelFileSpec {
+                    relative_path: "tokenizer.json".into(),
+                    // 非 LFS 文件，sha256 为实际下载内容校验值
+                    sha256: "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26".into(),
+                    size_bytes: 439_125,
+                    official_url: "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/tokenizer.json".into(),
+                    domestic_url: Some(
+                        "https://hf-mirror.com/Xenova/bge-small-zh-v1.5/resolve/main/tokenizer.json".into(),
+                    ),
+                },
+            ],
+        },
+        ModelSpec {
             id: "qwen2.5-instruct-0.5b-q4".into(),
             name: "Qwen2.5 Instruct 0.5B (Q4_K_M)".into(),
             role: ModelRole::LlmInstruct,
@@ -125,6 +161,23 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
                 official_url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf".into(),
                 domestic_url: Some(
                     "https://hf-mirror.com/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf".into(),
+                ),
+            }],
+        },
+        ModelSpec {
+            id: "whisper-small-q5_1".into(),
+            name: "Whisper Small 多语言 (q5_1)".into(),
+            role: ModelRole::AsrWhisper,
+            description: "whisper.cpp 的 ggml 权重（约 190MB），本地语音转写用；中文效果明显好于 base。".into(),
+            license: "MIT".into(),
+            files: vec![ModelFileSpec {
+                relative_path: "ggml-small-q5_1.bin".into(),
+                // HF LFS oid = 文件内容 sha256
+                sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb".into(),
+                size_bytes: 190_085_487,
+                official_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin".into(),
+                domestic_url: Some(
+                    "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin".into(),
                 ),
             }],
         },

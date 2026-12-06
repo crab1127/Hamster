@@ -1,0 +1,14 @@
+@import "@hdm/ui/globals.css";
+
+/* 扩展弹窗的尺寸由内容决定：宽度固定，高度自适应但不超过 600px。 */
+html,
+body {
+  width: 340px;
+  margin: 0;
+  overflow: hidden auto;
+  max-height: 600px;
+}
+
+body {
+  @apply bg-background text-foreground antialiased;
+}

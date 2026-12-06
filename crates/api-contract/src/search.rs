@@ -59,6 +59,20 @@ pub struct FilterCondition {
     pub virtual_folder_id: Option<String>,
 }
 
+/// 语义检索用哪个模型空间（D-059）。
+///
+/// `clip` 走图片-文本跨模态向量，`text` 走 `description` 的纯文本向量，
+/// `subtitle` 走字幕窗口向量（迭代 22 / D-069）。
+/// 三个空间的向量不可比，所以请求必须显式选一个，服务端不融合。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticEngine {
+    #[default]
+    Clip,
+    Text,
+    Subtitle,
+}
+
 /// `POST /api/search` 请求体。全部字段可选，`{}` 等价于“全部未删除素材”。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -82,6 +96,9 @@ pub struct SearchRequest {
     pub semantic_query: Option<String>,
     /// 以库内素材为 query 找相似图；与 `semantic_query` 同时传时优先 `semantic_query`。
     pub similar_to_asset_id: Option<String>,
+    /// 语义检索引擎；缺省 `clip`，非法值回落 `clip`。`similar_to_asset_id` 恒走 `clip`。
+    #[serde(default, deserialize_with = "lenient_engine")]
+    pub semantic_engine: Option<SemanticEngine>,
     /// 非法排序值**不报错**，反序列化成 `None` 由服务端回落默认值。
     #[serde(default, deserialize_with = "lenient_sort")]
     pub sort: Option<SortField>,
@@ -120,6 +137,21 @@ where
     )
 }
 
+/// 宽松反序列化：老前端 / 手写 curl 传了不认识的引擎名时按 `clip` 处理，不整页 400。
+fn lenient_engine<'de, D>(deserializer: D) -> Result<Option<SemanticEngine>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(
+        Option::<String>::deserialize(deserializer)?.and_then(|raw| match raw.as_str() {
+            "clip" => Some(SemanticEngine::Clip),
+            "text" => Some(SemanticEngine::Text),
+            "subtitle" => Some(SemanticEngine::Subtitle),
+            _ => None,
+        }),
+    )
+}
+
 /// `POST /api/search/ids` 响应：只返回命中的 id，不拉完整 DTO。
 /// 用于“按筛选全选”，让“看到的筛选结果”和“选中的结果”共用同一套 WHERE。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +180,7 @@ impl From<FilterCondition> for SearchRequest {
             virtual_folder_id: filter.virtual_folder_id,
             semantic_query: None,
             similar_to_asset_id: None,
+            semantic_engine: None,
             // 分页与排序由调用方决定，集合本身不保存。
             sort: None,
             order: None,

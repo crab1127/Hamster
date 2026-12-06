@@ -22,6 +22,12 @@ pub struct AssetDTO {
     pub duration_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<f64>,
+    /// 音频采样率（Hz）；图片/视频为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<i32>,
+    /// 音频声道数；图片/视频为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_dominant: Option<String>,
     /// Top 5 调色板，元素是小写 `#rrggbb`；没提取过时为空数组。
@@ -29,6 +35,12 @@ pub struct AssetDTO {
     pub color_palette: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_source: Option<String>,
+    /// 采集下载的原始链接（`http` / `https`）；手动导入的素材没有来源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// 1–5 星；未评分时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<i32>,
     /// 用户备注 / 描述；空则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -42,6 +54,12 @@ pub struct AssetDTO {
     /// 软删除时间；未删除时省略。回收站列表会带上。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<String>,
+    /// 语义检索命中分数：L2 归一后的点积（≈余弦相似度），越大越相似。
+    ///
+    /// 只由 `/api/search` 的语义分支（`semantic_query` / `similar_to_asset_id`）填充，
+    /// 列表、详情、回收站等接口一律省略——跨引擎（clip / text）的分数不可比（D-059）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +121,10 @@ pub struct UpdateAssetRequest {
     pub platform_source: Option<String>,
     /// 传空串 = 清空。
     pub description: Option<String>,
+    /// 采集来源链接；传空串 = 清空，非 `http(s)` 前缀会被拒（400 `INVALID_FILTER`）。
+    pub source_url: Option<String>,
+    /// 1–5；传 0 = 清除评分。
+    pub rating: Option<i32>,
 }
 
 // ============ 批量操作 ============

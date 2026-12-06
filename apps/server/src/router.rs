@@ -1,6 +1,9 @@
 use axum::{
     extract::State,
-    http::{header::ACCEPT, header::CONTENT_TYPE, HeaderValue, Method},
+    http::{
+        header::{ACCEPT, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, RANGE},
+        HeaderName, HeaderValue, Method,
+    },
     routing::get,
     Json, Router,
 };
@@ -20,6 +23,8 @@ use crate::{
 pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, ConfigError> {
     config.validate()?;
 
+    // Range / If-None-Match 是 <video> 播放与 seek 的前提（D-066），
+    // 前后端不同源时必须显式放行，否则浏览器会拦在预检。
     let cors = CorsLayer::new()
         .allow_origin(build_allow_origin(config)?)
         .allow_methods([
@@ -29,7 +34,14 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([CONTENT_TYPE, ACCEPT]);
+        .allow_headers([
+            CONTENT_TYPE,
+            ACCEPT,
+            RANGE,
+            HeaderName::from_static("if-none-match"),
+            HeaderName::from_static("if-range"),
+        ])
+        .expose_headers([CONTENT_RANGE, ACCEPT_RANGES, CONTENT_LENGTH, ETAG]);
 
     // 路由与 merge 必须在 with_state 之前完成，否则 Router<AppState> 与 Router<()> 类型不匹配。
     // with_state 只出现一次、放最后，产出可直接交给 axum::serve 的 Router。
@@ -38,6 +50,8 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
         .route(HEALTH_PATH, get(health))
         .merge(crate::assets::routes::router())
         .merge(crate::local_models::router())
+        .merge(crate::local_tools::router())
+        .merge(crate::assets::collect::router())
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state))
@@ -86,7 +100,8 @@ mod tests {
     use hdm_api_contract::{
         AssetListResponse, CollectionDTO, DuplicateListResponse, ErrorResponse, SearchIdsResponse,
         TagDTO, ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSET_BY_ID_PATH, COLLECTIONS_PATH,
-        COLLECTION_ASSETS_PATH, HEALTH_PATH, SCAN_PATH, SEARCH_IDS_PATH, SEARCH_PATH, TAGS_PATH,
+        COLLECTION_ASSETS_PATH, HEALTH_PATH, IMPORT_URL_PATH, SCAN_PATH, SEARCH_IDS_PATH,
+        SEARCH_PATH, TAGS_PATH,
     };
     use tower::ServiceExt;
 
@@ -416,6 +431,55 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn import_url_rejects_unsafe_targets_over_http() {
+        let (state, _dir) = test_state().await;
+        let router = build_router(&ServerConfig::default(), state).expect("router");
+
+        // 内网 / 回环：连请求都不发，直接 400 INVALID_URL（防 SSRF）。
+        for url in [
+            "http://127.0.0.1/a.jpg",
+            "http://10.0.0.1/a.jpg",
+            "http://[::1]/a.jpg",
+        ] {
+            let body = format!(r#"{{"url":"{url}"}}"#);
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(IMPORT_URL_PATH)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "url={url}");
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let error: ErrorResponse = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(error.error.code, "INVALID_URL");
+        }
+
+        // 非 http(s) 协议同样拦在前面。
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(IMPORT_URL_PATH)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"url":"file:///C:/secret.png"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let error: ErrorResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(error.error.code, "INVALID_URL");
     }
 
     #[tokio::test]

@@ -6,15 +6,30 @@ use std::{
 
 use axum::http::HeaderValue;
 
+/// 桌面版优先使用的端口（迭代 20 / D-066）。
+///
+/// 浏览器扩展没有别的办法发现本机服务端，只能按固定区间探测，
+/// 所以桌面版的端口必须可预测：从 3000 起，被占用就依次 +1。
+pub const EMBEDDED_PORT_START: u16 = 3000;
+
+/// 桌面版的端口尝试个数，即 3000–3010。
+///
+/// **扩展侧 `apps/browser-extension/src/shared/config.ts` 必须用同一区间**，
+/// 两边任何一边改动都要同步，否则扩展会显示“未启动”。
+pub const EMBEDDED_PORT_ATTEMPTS: u16 = 11;
+
 /// 服务端运行配置。
 ///
-/// - 内嵌到 Tauri 时用 [`ServerConfig::embedded`]：只监听本机，端口 0 由系统分配，
-///   避免用户机器上端口被占用。
-/// - 单独部署时用 [`ServerConfig::from_env`]：默认 127.0.0.1:3000，可用环境变量覆盖。
+/// - 内嵌到 Tauri 时用 [`ServerConfig::embedded`]：只监听本机，端口从
+///   [`EMBEDDED_PORT_START`] 起、占用则递增（扩展靠这段区间找服务端）。
+/// - 单独部署时用 [`ServerConfig::from_env`]：默认 127.0.0.1:3000，可用环境变量覆盖，
+///   **只试这一个端口**（部署环境的端口是运维约定，静默漂移比启动失败更难排查）。
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub host: IpAddr,
     pub port: u16,
+    /// 从 `port` 起最多尝试几个连续端口；1 表示只认 `port`。
+    pub port_attempts: u16,
     /// 允许的前端来源。`["*"]` 表示全部；否则是具体的 origin 列表。
     ///
     /// 本地优先阶段保持 `*`；远程部署前应改为显式白名单（见 DECISIONS D-014）。
@@ -62,6 +77,7 @@ impl Default for ServerConfig {
         Self {
             host: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 3000,
+            port_attempts: 1,
             cors_allow_origins: vec!["*".to_string()],
             db_path: data_dir.join("mediaforge.db"),
             data_dir,
@@ -92,10 +108,14 @@ fn default_data_dir() -> PathBuf {
 }
 
 impl ServerConfig {
-    /// Tauri 壳内启动：本机回环地址 + 随机可用端口。
+    /// Tauri 壳内启动：本机回环地址 + 可预测的端口区间。
+    ///
+    /// 不用 `port: 0`（系统随机分配）：端口随机等于浏览器扩展永远连不上。
+    /// 3000 被占用时依次试 3001…3010，扩展在同一个区间内探测（D-066）。
     pub fn embedded() -> Self {
         Self {
-            port: 0,
+            port: EMBEDDED_PORT_START,
+            port_attempts: EMBEDDED_PORT_ATTEMPTS,
             ..Self::default()
         }
     }
@@ -150,6 +170,17 @@ impl ServerConfig {
         SocketAddr::new(self.host, self.port)
     }
 
+    /// 启动时要依次尝试的端口，按优先级排列。
+    ///
+    /// `port == 0`（系统分配）或只试一个端口时只有一项，不做递增。
+    pub fn port_candidates(&self) -> Vec<u16> {
+        if self.port == 0 || self.port_attempts <= 1 {
+            return vec![self.port];
+        }
+        let last = self.port.saturating_add(self.port_attempts - 1);
+        (self.port..=last).collect()
+    }
+
     /// 缩略图输出目录：`{data_dir}/thumbnails`。
     pub fn thumbnails_dir(&self) -> PathBuf {
         self.data_dir.join("thumbnails")
@@ -160,25 +191,38 @@ impl ServerConfig {
         self.data_dir.join("models")
     }
 
-    /// 解析 ffmpeg 可执行文件。
+    /// 转写工作的临时目录：`{data_dir}/tmp/asr`（D-069）。
     ///
-    /// 顺序：显式配置（`MEDIAFORGE_FFMPEG`）→ 可执行文件同级的 `sidecars/ffmpeg[.exe]` → `PATH`。
-    /// 都找不到返回 `None`，视频/音频缩略图任务会落 `FFMPEG_UNAVAILABLE`。
-    pub fn resolve_ffmpeg(&self) -> Option<PathBuf> {
-        if let Some(path) = &self.ffmpeg_path {
-            return Some(path.clone());
-        }
+    /// 抽出来的 wav 与 whisper 产物都落这里，转写完立刻删；启动时整体清空。
+    pub fn asr_tmp_dir(&self) -> PathBuf {
+        self.data_dir.join("tmp").join("asr")
+    }
 
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if let Some(found) = find_in_dir(&dir.join("sidecars")) {
-                    return Some(found);
-                }
-            }
-        }
+    /// 外部工具（ffmpeg / yt-dlp）托管目录：`{data_dir}/tools`（D-060）。
+    pub fn tools_dir(&self) -> PathBuf {
+        self.data_dir.join("tools")
+    }
 
-        let path_var = std::env::var_os("PATH")?;
-        std::env::split_paths(&path_var).find_map(|dir| find_in_dir(&dir))
+    /// 采集下载目录：`{data_dir}/downloads`（D-061）。
+    ///
+    /// 固定放在数据目录下：下载完成后由 `scanner::process_file` 入库，
+    /// 用户不需要（也不应该）关心文件落在哪。
+    pub fn downloads_dir(&self) -> PathBuf {
+        self.data_dir.join("downloads")
+    }
+
+    /// 浏览器扩展导入目录：`{data_dir}/imports/{yyyymm}`（迭代 20）。
+    ///
+    /// 与采集下载分开：这里都是图片，按月分目录，方便用户直接翻看原图。
+    pub fn imports_dir(&self) -> PathBuf {
+        self.data_dir.join("imports")
+    }
+
+    /// 字幕目录：`{data_dir}/subtitles`（迭代 21 / D-066）。
+    ///
+    /// 字幕是素材的 sidecar，固定命名 `{asset_id}.{lang}.vtt`，不参与扫描、不进素材库。
+    pub fn subtitles_dir(&self) -> PathBuf {
+        self.data_dir.join("subtitles")
     }
 
     /// 启动前校验，避免非法配置静默放开所有来源。
@@ -212,14 +256,6 @@ impl ServerConfig {
 
         Ok(())
     }
-}
-
-/// 在单个目录里找 ffmpeg（Windows 优先 `ffmpeg.exe`）。
-fn find_in_dir(dir: &std::path::Path) -> Option<PathBuf> {
-    ["ffmpeg.exe", "ffmpeg"]
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(test)]
@@ -282,16 +318,44 @@ mod tests {
         let config = ServerConfig::default();
         assert_eq!(config.db_path, config.data_dir.join("mediaforge.db"));
         assert_eq!(config.thumbnails_dir(), config.data_dir.join("thumbnails"));
+        assert_eq!(config.tools_dir(), config.data_dir.join("tools"));
         assert!(!config.data_dir.as_os_str().is_empty());
         assert!(config.ffmpeg_path.is_none());
     }
 
     #[test]
-    fn explicit_ffmpeg_path_wins() {
+    fn explicit_ffmpeg_path_is_kept_as_override() {
+        // 解析顺序（env → 托管 → sidecars → PATH）在 ToolManager 里，这里只保证 env 不丢。
         let config = ServerConfig {
             ffmpeg_path: Some(PathBuf::from("/opt/ffmpeg")),
             ..ServerConfig::default()
         };
-        assert_eq!(config.resolve_ffmpeg(), Some(PathBuf::from("/opt/ffmpeg")));
+        assert_eq!(config.ffmpeg_path.as_deref(), Some(std::path::Path::new("/opt/ffmpeg")));
+    }
+
+    #[test]
+    fn embedded_uses_predictable_port_range() {
+        // 扩展按 3000–3010 探测；这里锁死区间，改了要同步扩展的 config.ts。
+        let config = ServerConfig::embedded();
+        assert_eq!(config.port, 3000);
+        assert_eq!(
+            config.port_candidates(),
+            (3000..=3010).collect::<Vec<u16>>()
+        );
+    }
+
+    #[test]
+    fn standalone_config_only_tries_the_configured_port() {
+        // 部署环境的端口是运维约定，不允许静默漂移。
+        let config = ServerConfig::default();
+        assert_eq!(config.port_candidates(), vec![3000]);
+
+        let config = ServerConfig {
+            port: 0,
+            port_attempts: 11,
+            ..ServerConfig::default()
+        };
+        // 系统分配（port 0）时递增毫无意义。
+        assert_eq!(config.port_candidates(), vec![0]);
     }
 }

@@ -36,6 +36,22 @@ import type {
   ModelPreferencesDTO,
   ModelStatusDTO,
   UpdateModelPreferencesRequest,
+  CollectSearchResponseDTO,
+  CollectStatusDTO,
+  CreateDownloadRequest,
+  DownloadTaskDTO,
+  InstallToolRequest,
+  ToolPreferencesDTO,
+  ToolReleaseDTO,
+  ToolStatusDTO,
+  UpdateToolPreferencesRequest,
+  FetchSubtitleResponse,
+  SubtitleSearchRequest,
+  SubtitleSearchResponse,
+  SubtitleSegmentsDTO,
+  SubtitleTrackDTO,
+  TranscribeStartResponse,
+  TranscribeStatusDTO,
 } from "./types";
 
 const PREFIX = "/api";
@@ -52,6 +68,15 @@ const PATHS = {
   trashEmpty: `${PREFIX}/trash/empty`,
   trashItem: (id: string) => `${PREFIX}/trash/${encodeURIComponent(id)}`,
   thumbnail: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/thumbnail`,
+  content: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/content`,
+  assetSubtitles: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/subtitles`,
+  assetSubtitle: (id: string, lang: string) =>
+    `${PREFIX}/assets/${encodeURIComponent(id)}/subtitles/${encodeURIComponent(lang)}`,
+  assetSubtitleFetch: (id: string) =>
+    `${PREFIX}/assets/${encodeURIComponent(id)}/subtitles/fetch`,
+  assetSubtitleTranscribe: (id: string) =>
+    `${PREFIX}/assets/${encodeURIComponent(id)}/subtitles/transcribe`,
+  subtitleSearch: `${PREFIX}/subtitles/search`,
   assetTags: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/tags`,
   assetTag: (id: string, tagId: string) =>
     `${PREFIX}/assets/${encodeURIComponent(id)}/tags/${encodeURIComponent(tagId)}`,
@@ -77,6 +102,23 @@ const PATHS = {
   modelInstall: (id: string) => `${PREFIX}/models/${encodeURIComponent(id)}/install`,
   modelCancel: (id: string) => `${PREFIX}/models/${encodeURIComponent(id)}/cancel`,
   modelStatus: (id: string) => `${PREFIX}/models/${encodeURIComponent(id)}/status`,
+  tools: `${PREFIX}/tools`,
+  toolsPreferences: `${PREFIX}/tools/preferences`,
+  tool: (id: string) => `${PREFIX}/tools/${encodeURIComponent(id)}`,
+  toolStatus: (id: string) => `${PREFIX}/tools/${encodeURIComponent(id)}/status`,
+  toolLatest: (id: string) => `${PREFIX}/tools/${encodeURIComponent(id)}/latest`,
+  toolInstall: (id: string) => `${PREFIX}/tools/${encodeURIComponent(id)}/install`,
+  toolCancel: (id: string) => `${PREFIX}/tools/${encodeURIComponent(id)}/cancel`,
+  collect: `${PREFIX}/collect`,
+  collectSearch: `${PREFIX}/collect/search`,
+  collectTasks: `${PREFIX}/collect/tasks`,
+  collectTask: (id: string) => `${PREFIX}/collect/tasks/${encodeURIComponent(id)}`,
+  collectTaskPause: (id: string) =>
+    `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/pause`,
+  collectTaskResume: (id: string) =>
+    `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/resume`,
+  collectTaskCancel: (id: string) =>
+    `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/cancel`,
   scan: `${PREFIX}/assets/scan`,
   scanStatus: (scanId: string) =>
     `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/status`,
@@ -136,6 +178,37 @@ export const assetsApi = {
   duplicates: (page = 1, pageSize = 50) =>
     apiFetch<DuplicateListResponse>(PATHS.duplicates, {
       query: { page, page_size: pageSize },
+    }),
+
+  /** `<video src>` / `<img src>` 用；支持 Range，播放器 seek 依赖它。 */
+  contentUrl: (baseUrl: string, id: string) =>
+    `${baseUrl.replace(/\/$/, "")}${PATHS.content(id)}`,
+
+  /** 该素材已有的字幕轨（按语言）。 */
+  subtitles: (id: string) => apiFetch<SubtitleTrackDTO[]>(PATHS.assetSubtitles(id)),
+
+  /** 某个语言的全部片段，播放器浮层用。 */
+  subtitleSegments: (id: string, lang: string) =>
+    apiFetch<SubtitleSegmentsDTO>(PATHS.assetSubtitle(id, lang)),
+
+  /** 用 `source_url` 回原站补拉字幕（同步）。 */
+  fetchSubtitles: (id: string) =>
+    apiFetch<FetchSubtitleResponse>(PATHS.assetSubtitleFetch(id), { method: "POST" }),
+
+  /** 本地 whisper 转写：只入队，不同步等待（分钟级任务）。 */
+  transcribeSubtitles: (id: string) =>
+    apiFetch<TranscribeStartResponse>(PATHS.assetSubtitleTranscribe(id), { method: "POST" }),
+
+  /** 轮询最近一次转写任务状态。 */
+  transcribeStatus: (id: string, signal?: AbortSignal) =>
+    apiFetch<TranscribeStatusDTO>(PATHS.assetSubtitleTranscribe(id), { signal }),
+
+  /** 字幕检索：按台词搜，命中带时间码；`semantic: true` 走窗口向量。 */
+  searchSubtitles: (request: SubtitleSearchRequest, signal?: AbortSignal) =>
+    apiFetch<SubtitleSearchResponse>(PATHS.subtitleSearch, {
+      method: "POST",
+      body: request,
+      signal,
     }),
 
   /** `<img src>` 用；baseUrl 由 `useApiBaseUrl()` 提供。 */
@@ -271,6 +344,59 @@ export const modelsApi = {
 
   uninstall: (id: string) =>
     apiFetch<void>(PATHS.model(id), { method: "DELETE" }),
+};
+
+export const toolsApi = {
+  list: () => apiFetch<ToolStatusDTO[]>(PATHS.tools),
+
+  status: (id: string) => apiFetch<ToolStatusDTO>(PATHS.toolStatus(id)),
+
+  /** 真联网查上游最新版；失败多为网络不可达，界面要给出可操作提示。 */
+  latest: (id: string) => apiFetch<ToolReleaseDTO>(PATHS.toolLatest(id)),
+
+  install: (id: string, request: InstallToolRequest = {}) =>
+    apiFetch<void>(PATHS.toolInstall(id), { method: "POST", body: request }),
+
+  cancel: (id: string) => apiFetch<void>(PATHS.toolCancel(id), { method: "POST" }),
+
+  uninstall: (id: string) => apiFetch<void>(PATHS.tool(id), { method: "DELETE" }),
+
+  preferences: () => apiFetch<ToolPreferencesDTO>(PATHS.toolsPreferences),
+
+  updatePreferences: (patch: UpdateToolPreferencesRequest) =>
+    apiFetch<ToolPreferencesDTO>(PATHS.toolsPreferences, {
+      method: "PATCH",
+      body: patch,
+    }),
+};
+
+export const collectApi = {
+  status: () => apiFetch<CollectStatusDTO>(PATHS.collect),
+
+  /** 同步搜索：服务端顺序解析每条结果，3 条约 5s、8 条约 10s。 */
+  search: (keyword: string, provider: string, limit: number) =>
+    apiFetch<CollectSearchResponseDTO>(
+      `${PATHS.collectSearch}?q=${encodeURIComponent(keyword)}&provider=${encodeURIComponent(
+        provider,
+      )}&limit=${limit}`,
+    ),
+
+  tasks: () => apiFetch<DownloadTaskDTO[]>(PATHS.collectTasks),
+
+  create: (request: CreateDownloadRequest) =>
+    apiFetch<DownloadTaskDTO>(PATHS.collectTasks, { method: "POST", body: request }),
+
+  pause: (id: string) =>
+    apiFetch<void>(PATHS.collectTaskPause(id), { method: "POST" }),
+
+  resume: (id: string) =>
+    apiFetch<void>(PATHS.collectTaskResume(id), { method: "POST" }),
+
+  cancel: (id: string) =>
+    apiFetch<void>(PATHS.collectTaskCancel(id), { method: "POST" }),
+
+  remove: (id: string) =>
+    apiFetch<void>(PATHS.collectTask(id), { method: "DELETE" }),
 };
 
 export const systemApi = {

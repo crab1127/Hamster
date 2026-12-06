@@ -12,11 +12,13 @@ serde_json = "1"
 thiserror = "2"
 sha2 = "0.10"
 hex = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
 parking_lot = "0.12"
+# 仅 Windows 的 ffmpeg 需要解压官方 zip；只开 deflate，不要整套压缩后端。
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # CLIP 推理（迭代 14）；不用 ort 的 ndarray feature，避免版本冲突，改传 (shape, Vec)。
 # 钉死 rc.10：rc.15 预编译静态库依赖更新的 MSVC STL，本机 14.43 链不过。
 ort = { version = "=2.0.0-rc.10", default-features = true, features = ["download-binaries"] }

@@ -11,10 +11,12 @@ import { Skeleton } from "@hdm/ui/components/skeleton";
 import { assetsApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
 import { HDM_ASSET_IDS_MIME } from "@/features/library/virtualFolderTree";
-import { formatBytes, formatDate, formatDuration } from "@/lib/format";
+import { formatBytes, formatDate, formatDuration, formatScore } from "@/lib/format";
 
 /** 固定行高：虚拟滚动按这个值估算，不能因“列表就几列”改成不定高。 */
 const ROW_HEIGHT = 52;
+/** 有语义分数时在右侧多一列「相似度」，列宽与其他列一样固定，行高不变。 */
+const COLUMNS = "32px 56px minmax(160px,2fr) 72px 88px 100px 72px 72px minmax(100px,1fr) 92px";
 const SKELETON_COUNT = 12;
 
 interface AssetListProps {
@@ -69,6 +71,10 @@ export function AssetList({
   });
   const virtualRows = virtualizer.getVirtualItems();
 
+  // 一页里只要有一条带分数，就整页按“语义结果”排版，避免逐行跳列。
+  const hasScores = assets.some((asset) => asset.score !== undefined);
+  const gridTemplate = hasScores ? `${COLUMNS} 64px` : COLUMNS;
+
   // 滚到倒数第二行就开始拉下一页，与 AssetGrid 一致。
   useEffect(() => {
     const last = virtualRows[virtualRows.length - 1];
@@ -82,7 +88,10 @@ export function AssetList({
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto">
-      <div className="sticky top-0 z-10 grid h-8 grid-cols-[32px_56px_minmax(160px,2fr)_72px_88px_100px_72px_72px_minmax(100px,1fr)_92px] items-center gap-2 border-b border-border bg-background px-4 text-[11px] font-medium text-muted-foreground">
+      <div
+        className="sticky top-0 z-10 grid h-8 items-center gap-2 border-b border-border bg-background px-4 text-[11px] font-medium text-muted-foreground"
+        style={{ gridTemplateColumns: gridTemplate }}
+      >
         <span aria-label="选择" />
         <span>预览</span>
         <span>文件名</span>
@@ -93,6 +102,7 @@ export function AssetList({
         <span>状态</span>
         <span>标签</span>
         <span>创建时间</span>
+        {hasScores && <span title="语义相似度，越大越相似">相似度</span>}
       </div>
 
       {isLoading && (
@@ -173,10 +183,14 @@ export function AssetList({
                     event.dataTransfer.setData(HDM_ASSET_IDS_MIME, JSON.stringify(dragIds));
                     event.dataTransfer.effectAllowed = "copy";
                   }}
-                  className={`absolute left-0 top-0 grid w-full cursor-pointer grid-cols-[32px_56px_minmax(160px,2fr)_72px_88px_100px_72px_72px_minmax(100px,1fr)_92px] items-center gap-2 border-b border-border px-4 text-xs hover:bg-muted/50 ${
+                  className={`absolute left-0 top-0 grid w-full cursor-pointer items-center gap-2 border-b border-border px-4 text-xs hover:bg-muted/50 ${
                     selected ? "bg-primary/10" : ""
                   }`}
-                  style={{ height: ROW_HEIGHT, transform: `translateY(${row.start}px)` }}
+                  style={{
+                    height: ROW_HEIGHT,
+                    transform: `translateY(${row.start}px)`,
+                    gridTemplateColumns: gridTemplate,
+                  }}
                 >
                   <input
                     type="checkbox"
@@ -216,6 +230,11 @@ export function AssetList({
                     {asset.tags.map((tag) => tag.name).join("、") || "—"}
                   </span>
                   <span className="text-muted-foreground">{formatDate(asset.created_at) || "—"}</span>
+                  {hasScores && (
+                    <span className="tabular-nums text-muted-foreground" title="语义相似度，越大越相似">
+                      {formatScore(asset.score) ?? "—"}
+                    </span>
+                  )}
                 </div>
               );
             })}

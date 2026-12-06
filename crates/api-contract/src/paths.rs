@@ -21,6 +21,18 @@ pub const ASSET_RESTORE_PATH: &str = "/api/assets/{id}/restore";
 pub const ASSET_THUMBNAIL_PATH: &str = "/api/assets/{id}/thumbnail";
 pub const ASSET_TAGS_PATH: &str = "/api/assets/{id}/tags";
 pub const ASSET_TAG_BY_ID_PATH: &str = "/api/assets/{id}/tags/{tag_id}";
+/// 原始文件字节流，支持 Range（播放器 seek 依赖它）。
+pub const ASSET_CONTENT_PATH: &str = "/api/assets/{id}/content";
+
+// ============ 字幕（迭代 21） ============
+pub const ASSET_SUBTITLES_PATH: &str = "/api/assets/{id}/subtitles";
+/// 取某个语言的字幕片段列表（JSON，播放器自绘浮层用）。
+pub const ASSET_SUBTITLE_BY_LANG_PATH: &str = "/api/assets/{id}/subtitles/{lang}";
+/// 用 `source_url` 补拉原站字幕（不重新下载视频）。
+pub const ASSET_SUBTITLE_FETCH_PATH: &str = "/api/assets/{id}/subtitles/fetch";
+/// 本地 whisper 转写：`POST` 启动、`GET` 查状态（迭代 22 / D-069）。
+pub const ASSET_SUBTITLE_TRANSCRIBE_PATH: &str = "/api/assets/{id}/subtitles/transcribe";
+pub const SUBTITLES_SEARCH_PATH: &str = "/api/subtitles/search";
 
 // ============ 回收站（迭代 11） ============
 pub const TRASH_PATH: &str = "/api/trash";
@@ -42,6 +54,19 @@ pub const COLLECTIONS_PATH: &str = "/api/collections";
 pub const COLLECTION_BY_ID_PATH: &str = "/api/collections/{id}";
 pub const COLLECTION_ASSETS_PATH: &str = "/api/collections/{id}/assets";
 
+// ============ 素材采集（迭代 18） ============
+// 注意与 `COLLECTIONS_PATH`（智能合集）区分：这里是「采集」，不是「合集」。
+pub const COLLECT_PATH: &str = "/api/collect";
+pub const COLLECT_SEARCH_PATH: &str = "/api/collect/search";
+pub const COLLECT_TASKS_PATH: &str = "/api/collect/tasks";
+pub const COLLECT_TASK_BY_ID_PATH: &str = "/api/collect/tasks/{id}";
+pub const COLLECT_TASK_PAUSE_PATH: &str = "/api/collect/tasks/{id}/pause";
+pub const COLLECT_TASK_RESUME_PATH: &str = "/api/collect/tasks/{id}/resume";
+pub const COLLECT_TASK_CANCEL_PATH: &str = "/api/collect/tasks/{id}/cancel";
+
+// ============ 远程 URL 导入（迭代 20） ============
+pub const IMPORT_URL_PATH: &str = "/api/import/url";
+
 // ============ 搜索 ============
 pub const SEARCH_PATH: &str = "/api/search";
 pub const SEARCH_IDS_PATH: &str = "/api/search/ids";
@@ -58,3 +83,12 @@ pub const MODEL_BY_ID_PATH: &str = "/api/models/{id}";
 pub const MODEL_INSTALL_PATH: &str = "/api/models/{id}/install";
 pub const MODEL_CANCEL_PATH: &str = "/api/models/{id}/cancel";
 pub const MODEL_STATUS_PATH: &str = "/api/models/{id}/status";
+
+// ============ 外部工具 ffmpeg / yt-dlp（迭代 17） ============
+pub const TOOLS_PATH: &str = "/api/tools";
+pub const TOOLS_PREFERENCES_PATH: &str = "/api/tools/preferences";
+pub const TOOL_BY_ID_PATH: &str = "/api/tools/{id}";
+pub const TOOL_STATUS_PATH: &str = "/api/tools/{id}/status";
+pub const TOOL_LATEST_PATH: &str = "/api/tools/{id}/latest";
+pub const TOOL_INSTALL_PATH: &str = "/api/tools/{id}/install";
+pub const TOOL_CANCEL_PATH: &str = "/api/tools/{id}/cancel";

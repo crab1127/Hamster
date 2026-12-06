@@ -48,6 +48,13 @@ fn map_error(error: ModelError) -> ApiError {
         ModelError::NotReady(id) => ApiError::InvalidRequest(format!("模型尚未就绪: {id}")),
         ModelError::Cancelled => ApiError::InvalidRequest("下载已取消".into()),
         ModelError::InvalidPreferences(msg) => ApiError::InvalidRequest(msg),
+        ModelError::EmptyInput(what) => ApiError::InvalidRequest(format!("文本为空: {what}")),
+        // 工具侧的变体不该出现在模型接口里，出现就是调用方传错了。
+        ModelError::UnknownTool(id) => ApiError::InvalidRequest(format!("未知工具: {id}")),
+        ModelError::UnsupportedTool(id) => ApiError::InvalidRequest(format!("不支持: {id}")),
+        ModelError::ReleaseUnavailable { tool, reason } => {
+            ApiError::UpstreamUnavailable(format!("{tool}: {reason}"))
+        }
         ModelError::ChecksumMismatch { .. }
         | ModelError::Io(_)
         | ModelError::Http(_)
@@ -127,8 +134,9 @@ async fn patch_preferences(
         )
         .map_err(map_error)?;
 
-    // 启用/切换 CLIP 后丢掉旧会话并补 embed 回填。
+    // 启用/切换模型后丢掉旧会话并补回填（CLIP 走图片向量，文本走向量描述）。
     state.clip.invalidate();
+    state.text.invalidate();
     if let Some(model_id) = prefs
         .enabled
         .get(model_runtime::ModelRole::EmbeddingClip.as_str())
@@ -137,6 +145,17 @@ async fn patch_preferences(
             crate::assets::embed::enqueue_embed_backfill(&state.db, model_id, 1000).await
         {
             tracing::warn!(%error, "启用 CLIP 后 embed 回填失败");
+        }
+    }
+
+    if let Some(model_id) = prefs
+        .enabled
+        .get(model_runtime::ModelRole::EmbeddingText.as_str())
+    {
+        if let Err(error) =
+            crate::assets::text_embed::enqueue_text_backfill(&state.db, model_id, 1000).await
+        {
+            tracing::warn!(%error, "启用文本模型后 embed_text 回填失败");
         }
     }
 

@@ -1,0 +1,1536 @@
+//! 素材采集：yt-dlp 搜索 + 下载任务（迭代 18 / D-061）。
+//!
+//! 分三层：
+//! - `search`：跑一次 yt-dlp 解析搜索结果；
+//! - `task`：`download_tasks` 表的读写；
+//! - `runner`：真正跑下载进程。
+//!
+//! 本文件负责把它们粘起来：`CollectService` 持有**内存里的进度与进程控制**，
+//! 并提供 HTTP 路由。进度不落库的实时值以内存为准（D-061 第 5 条）。
+
+pub mod runner;
+pub mod search;
+pub mod task;
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path as FsPath, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use axum::{
+    extract::{
+        rejection::{JsonRejection, QueryRejection},
+        Path, Query, State,
+    },
+    http::StatusCode,
+    routing::{delete, get, post},
+    Json, Router,
+};
+use hdm_api_contract::{
+    CollectProvider, CollectQuality, CollectSearchItemDTO, CollectSearchResponseDTO,
+    CollectStatusDTO, CreateDownloadRequest, DownloadStateDto, DownloadTaskDTO,
+    COLLECT_PATH, COLLECT_SEARCH_PATH, COLLECT_TASK_BY_ID_PATH, COLLECT_TASK_CANCEL_PATH,
+    COLLECT_TASK_PAUSE_PATH, COLLECT_TASK_RESUME_PATH, COLLECT_TASKS_PATH,
+};
+use model_runtime::{ProgressLine, Provider, Quality, SearchHit, ToolId, ToolManager};
+use serde::Deserialize;
+use tokio::sync::Semaphore;
+
+use crate::{db::Db, error::ApiError, utils::now_rfc3339, AppState};
+
+use super::{scanner, subtitle};
+
+/// 同时下载的上限。下载是长任务且吃带宽，超过就排队。
+pub const MAX_CONCURRENT: usize = 2;
+/// 列表默认返回多少条。
+const LIST_LIMIT: i64 = 200;
+/// 搜索结果缓存时长。同一关键词反复搜不该反复打上游。
+const SEARCH_CACHE_TTL: Duration = Duration::from_secs(300);
+/// 进度落库节流间隔（D-061 第 5 条）。
+const PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+
+// ============================ 服务 ============================
+
+/// 内存里的实时进度。DB 只是重启后的快照。
+#[derive(Debug, Default)]
+struct Live {
+    /// 每个输出文件已下载的字节（多格式时视频、音频各一份）
+    done: HashMap<String, u64>,
+    /// 每个输出文件的总字节；后到的文件会让总量变大，所以进度要取高水位
+    total: HashMap<String, u64>,
+    /// 已展示过的最大进度，保证永不倒退
+    high_water: f32,
+    speed_bps: Option<u64>,
+    /// 速度需要用「上一次的总已下载量 + 时间」算差分
+    last_bytes: u64,
+    last_at: Option<Instant>,
+}
+
+impl Live {
+    fn bytes(&self) -> (u64, u64) {
+        let done: u64 = self.done.values().sum();
+        let total: u64 = self.total.values().sum();
+        // 总量还没拿全时，至少不能比已下载的还小
+        (done, total.max(done))
+    }
+}
+
+/// 每个任务的控制位。`pause` / `cancel` 用原子标记，进程用 pid 杀。
+#[derive(Debug, Default)]
+pub struct TaskControl {
+    pub pause: AtomicBool,
+    pub cancel: AtomicBool,
+    pid: Mutex<Option<u32>>,
+}
+
+impl TaskControl {
+    pub fn set_pid(&self, pid: u32) {
+        if let Ok(mut guard) = self.pid.lock() {
+            *guard = Some(pid);
+        }
+    }
+
+    pub fn clear_pid(&self) {
+        if let Ok(mut guard) = self.pid.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid.lock().ok().and_then(|guard| *guard)
+    }
+}
+
+#[derive(Debug)]
+struct CacheEntry {
+    at: Instant,
+    items: Vec<SearchHit>,
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    live: HashMap<String, Live>,
+    control: HashMap<String, Arc<TaskControl>>,
+    cache: HashMap<String, CacheEntry>,
+    /// 自上次落库以来有变化的任务
+    dirty: HashSet<String>,
+}
+
+pub struct CollectService {
+    db: Db,
+    tools: Arc<ToolManager>,
+    download_dir: PathBuf,
+    /// 字幕终态目录 `{data_dir}/subtitles`（迭代 21 / D-066）。
+    subtitles_dir: PathBuf,
+    sem: Arc<Semaphore>,
+    inner: Mutex<Inner>,
+}
+
+impl CollectService {
+    pub fn new(
+        db: Db,
+        tools: Arc<ToolManager>,
+        download_dir: PathBuf,
+        subtitles_dir: PathBuf,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            tools,
+            download_dir,
+            subtitles_dir,
+            sem: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            inner: Mutex::new(Inner::default()),
+        })
+    }
+
+    pub fn download_dir(&self) -> &FsPath {
+        &self.download_dir
+    }
+
+    pub fn subtitles_dir(&self) -> &FsPath {
+        &self.subtitles_dir
+    }
+
+    /// 下载期间字幕先落这里：yt-dlp 用 video id 命名，拿到 `asset_id` 前定不了终名。
+    ///
+    /// 与缩略图的 `.tmp` 同理，失败/取消时整目录删掉即可，不会污染终态目录。
+    pub fn subtitle_staging_dir(&self, task_id: &str) -> PathBuf {
+        self.subtitles_dir.join("tmp").join(task_id)
+    }
+
+    pub fn tools(&self) -> &Arc<ToolManager> {
+        &self.tools
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// 启动时要做的两件事：收回残留任务 + 起进度落库循环。
+    pub fn start(self: &Arc<Self>) {
+        let svc = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(error) = task::recover_stale(&svc.db).await {
+                tracing::warn!(error = %format!("{error:#}"), "恢复中断下载任务失败");
+            }
+            // 上次进程崩溃残留的字幕暂存目录：里面都是没入库的半成品
+            remove_dir_quiet(&svc.subtitles_dir.join("tmp")).await;
+            // 恢复出来的 paused 不进队列，等用户点继续；但队列里可能还有 queued
+            svc.pump();
+            let mut ticker = tokio::time::interval(PROGRESS_FLUSH_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                svc.flush().await;
+            }
+        });
+    }
+
+    // ---------------- 控制位 ----------------
+
+    pub fn control_for(&self, task_id: &str) -> Arc<TaskControl> {
+        let mut guard = self.inner.lock().expect("collect inner poisoned");
+        Arc::clone(
+            guard
+                .control
+                .entry(task_id.to_string())
+                .or_insert_with(|| Arc::new(TaskControl::default())),
+        )
+    }
+
+    pub fn control(&self, task_id: &str) -> Option<Arc<TaskControl>> {
+        let guard = self.inner.lock().expect("collect inner poisoned");
+        guard.control.get(task_id).cloned()
+    }
+
+    pub fn drop_control(&self, task_id: &str) {
+        let mut guard = self.inner.lock().expect("collect inner poisoned");
+        guard.control.remove(task_id);
+        guard.live.remove(task_id);
+        guard.dirty.remove(task_id);
+    }
+
+    // ---------------- 进度 ----------------
+
+    /// 继续下载时用 DB 里的进度给内存打底。
+    ///
+    /// 不seed 的话，`resume` 之后内存进度从 0 重新算，界面会先掉回 0 再爬——
+    /// 明明 `.part` 里已经有 70% 了。
+    pub fn seed_live(&self, task_id: &str, progress: f32) {
+        let mut guard = self.inner.lock().expect("collect inner poisoned");
+        let live = guard
+            .live
+            .entry(task_id.to_string())
+            .or_default();
+        live.high_water = live.high_water.max(progress.clamp(0.0, 0.99));
+    }
+
+    /// 吃一行 `--progress-template` 输出。
+    pub fn on_progress(&self, task_id: &str, line: &ProgressLine) {
+        let mut guard = self.inner.lock().expect("collect inner poisoned");
+        let live = guard
+            .live
+            .entry(task_id.to_string())
+            .or_default();
+
+        if let Some(file) = &line.file {
+            if let Some(downloaded) = line.downloaded {
+                live.done.insert(file.clone(), downloaded);
+            }
+            if let Some(total) = line.effective_total() {
+                // 总量只会随新格式出现而变大，取最大值防止抖动
+                let slot = live.total.entry(file.clone()).or_insert(0);
+                *slot = (*slot).max(total);
+            }
+        }
+
+        let (done, total) = live.bytes();
+        if total > 0 {
+            // 封顶 0.99：一条视频常有「视频轨 + 音频轨」两个文件，视频轨下完时
+            // 进度就会到 100%，但音频还在下。100% 必须只属于「真的完成了」。
+            let raw = (done as f64 / total as f64).clamp(0.0, 0.99) as f32;
+            if raw > live.high_water {
+                live.high_water = raw;
+            }
+        }
+
+        // 速度：两次进度之间的差分，第一条没有参照就是 None
+        let now = Instant::now();
+        if let Some(last_at) = live.last_at {
+            let elapsed = now.duration_since(last_at).as_secs_f64();
+            if elapsed >= 0.2 {
+                let delta = done.saturating_sub(live.last_bytes);
+                if delta > 0 {
+                    live.speed_bps = Some((delta as f64 / elapsed) as u64);
+                }
+                live.last_bytes = done;
+                live.last_at = Some(now);
+            }
+        } else {
+            live.last_bytes = done;
+            live.last_at = Some(now);
+        }
+
+        guard.dirty.insert(task_id.to_string());
+    }
+
+    /// 把脏任务批量落库。
+    pub async fn flush(&self) {
+        let updates: Vec<(String, f64, i64, i64)> = {
+            let mut guard = self.inner.lock().expect("collect inner poisoned");
+            if guard.dirty.is_empty() {
+                return;
+            }
+            let ids: Vec<String> = guard.dirty.drain().collect();
+            ids.into_iter()
+                .filter_map(|id| {
+                    guard.live.get(&id).map(|live| {
+                        let (done, total) = live.bytes();
+                        (
+                            id,
+                            live.high_water as f64,
+                            done as i64,
+                            total as i64,
+                        )
+                    })
+                })
+                .collect()
+        };
+        if let Err(error) = task::save_progress(&self.db, updates).await {
+            tracing::warn!(error = %format!("{error:#}"), "下载进度落库失败");
+        }
+    }
+
+    /// 暂停 / 取消前先把当前进度落库，避免界面回退到上次快照。
+    async fn flush_one(&self, task_id: &str) {
+        let update = {
+            let mut guard = self.inner.lock().expect("collect inner poisoned");
+            guard.dirty.remove(task_id);
+            guard.live.get(task_id).map(|live| {
+                let (done, total) = live.bytes();
+                (task_id.to_string(), live.high_water as f64, done as i64, total as i64)
+            })
+        };
+        if let Some(update) = update {
+            let _ = task::save_progress(&self.db, vec![update]).await;
+        }
+    }
+
+    // ---------------- 调度 ----------------
+
+    /// 有空位就领任务起跑。幂等：没任务时空转一圈就退出。
+    pub fn pump(self: &Arc<Self>) {
+        loop {
+            let Ok(permit) = Arc::clone(&self.sem).try_acquire_owned() else {
+                return;
+            };
+            let svc = Arc::clone(self);
+            tokio::spawn(async move {
+                match task::claim_next_queued(&svc.db).await {
+                    Ok(Some(row)) => runner::run(&svc, row, permit).await,
+                    Ok(None) => drop(permit),
+                    Err(error) => {
+                        tracing::warn!(error = %format!("{error:#}"), "领取下载任务失败");
+                        drop(permit);
+                    }
+                }
+            });
+        }
+    }
+
+    // ---------------- 状态修改（runner 用） ----------------
+
+    pub async fn fail(&self, task_id: &str, message: &str) {
+        tracing::warn!(task_id, message, "下载任务失败");
+        if let Err(error) = task::fail(&self.db, task_id, message).await {
+            tracing::warn!(error = %format!("{error:#}"), "写入下载失败状态出错");
+        }
+        // 失败也清字幕暂存：半截字幕没有用，留着只会攒空目录
+        remove_dir_quiet(&self.subtitle_staging_dir(task_id)).await;
+        self.drop_control(task_id);
+    }
+
+    pub async fn set_state(&self, task_id: &str, state: &str) {
+        if let Err(error) = task::set_state(&self.db, task_id, state, false).await {
+            tracing::warn!(error = %format!("{error:#}"), "写入下载状态出错");
+        }
+    }
+
+    /// 下载成功后的入库。回收站/重复/超限都不算失败，只是没新增素材。
+    pub async fn ingest(&self, task_id: &str, file_path: &str) {
+        let path = PathBuf::from(file_path);
+        let outcome = scanner::process_file(&self.db, &path, &None).await;
+
+        match outcome {
+            Ok(outcome) => {
+                let asset_id = find_asset_id_by_path(&self.db, file_path).await;
+                if let Some(asset_id) = asset_id.as_deref() {
+                    self.backfill_source(task_id, asset_id).await;
+                    self.ingest_subtitles(task_id, asset_id).await;
+                }
+                let note = match (outcome, asset_id.as_deref()) {
+                    (scanner::ProcessOutcome::Inserted, Some(_))
+                    | (scanner::ProcessOutcome::Updated, Some(_))
+                    | (scanner::ProcessOutcome::Unchanged, Some(_)) => None,
+                    (scanner::ProcessOutcome::Merged, Some(_)) => {
+                        Some("内容与已有素材重复，已并入原记录".to_string())
+                    }
+                    (other, _) => Some(format!("已下载但未新增素材（{other:?}）")),
+                };
+                if let Err(error) =
+                    task::complete(&self.db, task_id, file_path, asset_id.as_deref(), note.as_deref())
+                        .await
+                {
+                    tracing::warn!(error = %format!("{error:#}"), "写入下载完成状态出错");
+                }
+            }
+            Err(error) => {
+                let message = format!("已下载但入库失败: {error:#}");
+                tracing::warn!(task_id, %message, "下载完成但入库失败");
+                if let Err(error) = task::fail(&self.db, task_id, &message).await {
+                    tracing::warn!(error = %format!("{error:#}"), "写入下载失败状态出错");
+                }
+            }
+        }
+        self.drop_control(task_id);
+    }
+
+    /// 把暂存的字幕搬进终态目录并入库（迭代 21 / D-066）。
+    ///
+    /// 「视频没有字幕」是**正常情况**：yt-dlp 只 warn 一句，`--no-warnings` 下完全静默，
+    /// 视频照常入库。这里不因为找不到字幕而判任务失败。
+    pub async fn ingest_subtitles(&self, task_id: &str, asset_id: &str) {
+        let staging = self.subtitle_staging_dir(task_id);
+        let candidates = subtitle::list_subtitle_files(&staging);
+        if candidates.is_empty() {
+            remove_dir_quiet(&staging).await;
+            return;
+        }
+
+        let Some((lang, file)) = subtitle::pick_preferred(candidates) else {
+            // 文件名里连语言段都没有，不是 yt-dlp 的产物形态：清掉暂存目录收工
+            remove_dir_quiet(&staging).await;
+            return;
+        };
+
+        match subtitle::ingest_file(
+            &self.db,
+            &self.subtitles_dir,
+            asset_id,
+            &lang,
+            subtitle::SOURCE_DOWNLOADED,
+            &file,
+        )
+        .await
+        {
+            Ok(count) => tracing::info!(%asset_id, %lang, count, "字幕入库完成"),
+            Err(error) => {
+                tracing::warn!(%asset_id, %lang, error = %format!("{error:#}"), "字幕入库失败")
+            }
+        }
+        remove_dir_quiet(&staging).await;
+    }
+
+    /// 把下载任务的来源回填到素材（迭代 19 / D-062）。
+    ///
+    /// 只在字段为空时写（`COALESCE(原值, 新值)`）：用户手改过的平台名与来源不能被覆盖。
+    /// 直链任务没有识别出 provider 时只写 `source_url`，平台名保持 NULL。
+    async fn backfill_source(&self, task_id: &str, asset_id: &str) {
+        let row = match task::get(&self.db, task_id).await {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(task_id, error = %format!("{error:#}"), "读取下载任务失败");
+                return;
+            }
+        };
+
+        let url = (!row.url.trim().is_empty()).then(|| row.url.clone());
+        let platform = CollectProvider::label_of(row.provider.as_deref());
+        if url.is_none() && platform.is_none() {
+            return;
+        }
+
+        let asset_id = asset_id.to_string();
+        let now = now_rfc3339();
+        if let Err(error) = self
+            .db
+            .write(move |pool| async move {
+                sqlx::query(
+                    "UPDATE assets
+                        SET source_url = COALESCE(source_url, ?),
+                            platform_source = COALESCE(platform_source, ?),
+                            updated_at = ?
+                      WHERE id = ? AND deleted_at IS NULL",
+                )
+                .bind(url)
+                .bind(platform)
+                .bind(&now)
+                .bind(&asset_id)
+                .execute(&pool)
+                .await?;
+                Ok(())
+            })
+            .await
+        {
+            tracing::warn!(error = %format!("{error:#}"), "回填素材来源失败");
+        }
+    }
+
+    /// 取消时清掉半成品：`.part` 与已经落地但没合并的分片。
+    /// 内存里有文件名就用内存的；服务重启过（内存空了）就按 `video_id` 前缀兜底。
+    pub async fn cleanup_partials(&self, row: &task::TaskRow) {
+        let mut names: Vec<String> = {
+            let guard = self.inner.lock().expect("collect inner poisoned");
+            guard
+                .live
+                .get(&row.id)
+                .map(|live| live.done.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+
+        if names.is_empty() {
+            if let Some(video_id) = &row.video_id {
+                names = scan_by_prefix(&self.download_dir, video_id).await;
+            }
+        }
+
+        for name in names {
+            let path = if FsPath::new(&name).is_absolute() {
+                PathBuf::from(&name)
+            } else {
+                self.download_dir.join(&name)
+            };
+            remove_file_quiet(&path).await;
+            remove_file_quiet(&PathBuf::from(format!("{}.part", path.display()))).await;
+        }
+
+        // 字幕暂存目录一并清掉：取消/暂停后重跑会重新拉，留着只会积垃圾
+        remove_dir_quiet(&self.subtitle_staging_dir(&row.id)).await;
+    }
+
+    // ---------------- 查询 ----------------
+
+    pub async fn status(&self) -> CollectStatusDTO {
+        let ytdlp = self.tools.resolve(ToolId::YtDlp);
+        let version = match &ytdlp {
+            Some(tool) => {
+                model_runtime::probe_version(&tool.path, ToolId::YtDlp.version_arg()).await
+            }
+            None => None,
+        };
+        let ffmpeg_ready = self.tools.executable(ToolId::Ffmpeg).is_some();
+        let ready = ytdlp.is_some();
+
+        CollectStatusDTO {
+            ready,
+            ytdlp_version: version,
+            ffmpeg_ready,
+            download_dir: self.download_dir.to_string_lossy().to_string(),
+            providers: CollectProvider::ALL
+                .iter()
+                .map(|provider| provider.as_str().to_string())
+                .collect(),
+            max_concurrent: MAX_CONCURRENT as u32,
+            note: if ready {
+                None
+            } else {
+                Some("还缺 yt-dlp：去 设置 → 外部工具 点「下载」。".to_string())
+            },
+        }
+    }
+
+    pub async fn search(
+        &self,
+        provider: CollectProvider,
+        keyword: &str,
+        limit: u32,
+    ) -> Result<CollectSearchResponseDTO, ApiError> {
+        let engine = to_engine(provider);
+        let limit = model_runtime::clamp_limit(Some(limit));
+        let key = format!("{}|{}|{}", engine.as_str(), keyword, limit);
+
+        {
+            let guard = self.inner.lock().expect("collect inner poisoned");
+            if let Some(entry) = guard.cache.get(&key) {
+                if entry.at.elapsed() < SEARCH_CACHE_TTL {
+                    return Ok(CollectSearchResponseDTO {
+                        provider: provider.as_str().to_string(),
+                        keyword: keyword.to_string(),
+                        items: entry.items.iter().map(|hit| map_hit(hit, provider)).collect(),
+                        cached: true,
+                        elapsed_ms: 0,
+                    });
+                }
+            }
+        }
+
+        let ytdlp = self.tools.executable(ToolId::YtDlp).ok_or_else(|| ApiError::ToolNotReady {
+            tool: "yt-dlp".to_string(),
+            hint: "去 设置 → 外部工具 下载安装".to_string(),
+        })?;
+
+        let started = Instant::now();
+        let items = search::run(&ytdlp, engine, keyword, limit)
+            .await
+            .map_err(ApiError::UpstreamUnavailable)?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+
+        {
+            let mut guard = self.inner.lock().expect("collect inner poisoned");
+            // 缓存别无限长：顺手清掉过期的
+            guard.cache.retain(|_, entry| entry.at.elapsed() < SEARCH_CACHE_TTL);
+            guard.cache.insert(
+                key,
+                CacheEntry {
+                    at: Instant::now(),
+                    items: items.clone(),
+                },
+            );
+        }
+
+        Ok(CollectSearchResponseDTO {
+            provider: provider.as_str().to_string(),
+            keyword: keyword.to_string(),
+            items: items.iter().map(|hit| map_hit(hit, provider)).collect(),
+            cached: false,
+            elapsed_ms,
+        })
+    }
+
+    pub async fn create(&self, request: CreateDownloadRequest) -> Result<DownloadTaskDTO, ApiError> {
+        let quality = CollectQuality::parse_loose(request.quality.as_deref());
+
+        // 直链优先；没直链就用 video_id + provider 拼站点 URL
+        let (url, provider, video_id) = if let Some(raw) = request
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let url = model_runtime::validate_url(raw).map_err(ApiError::InvalidRequest)?;
+            let provider = infer_provider(&url);
+            (url, provider, None)
+        } else if let Some(raw_id) = request
+            .video_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if raw_id.starts_with('-') || raw_id.chars().any(|c| c.is_whitespace()) {
+                return Err(ApiError::InvalidRequest("视频 id 非法".to_string()));
+            }
+            let provider = CollectProvider::parse_loose(request.provider.as_deref());
+            let url = match provider {
+                CollectProvider::Bilibili => format!("https://www.bilibili.com/video/{raw_id}"),
+                CollectProvider::Youtube => format!("https://www.youtube.com/watch?v={raw_id}"),
+            };
+            (url, Some(provider), Some(raw_id.to_string()))
+        } else {
+            return Err(ApiError::InvalidRequest(
+                "需要 url 或 video_id 之一".to_string(),
+            ));
+        };
+
+        // 工具不在就当场拒，别让用户等一个必然失败的任务
+        if self.tools.executable(ToolId::YtDlp).is_none() {
+            return Err(ApiError::ToolNotReady {
+                tool: "yt-dlp".to_string(),
+                hint: "去 设置 → 外部工具 下载安装".to_string(),
+            });
+        }
+        if quality.needs_ffmpeg() && self.tools.ffmpeg_dir().is_none() {
+            return Err(ApiError::ToolNotReady {
+                tool: "ffmpeg".to_string(),
+                hint: "仅音频需要 ffmpeg，去 设置 → 外部工具 安装".to_string(),
+            });
+        }
+
+        let id = uuid::Uuid::now_v7().to_string();
+        let row = task::insert(
+            &self.db,
+            task::NewTask {
+                id,
+                source: if request.url.is_some() { "url" } else { "search" }.to_string(),
+                provider: provider.map(|value| value.as_str().to_string()),
+                video_id,
+                url,
+                title: request.title.filter(|value| !value.trim().is_empty()),
+                uploader: request.uploader.filter(|value| !value.trim().is_empty()),
+                duration_ms: request.duration_ms,
+                thumbnail_url: request.thumbnail_url.filter(|value| !value.trim().is_empty()),
+                quality: quality.as_str().to_string(),
+            },
+        )
+        .await
+        .map_err(ApiError::Internal)?;
+
+        Ok(self.to_dto(row))
+    }
+
+    pub async fn list(&self) -> Result<Vec<DownloadTaskDTO>, ApiError> {
+        let rows = task::list(&self.db, LIST_LIMIT)
+            .await
+            .map_err(ApiError::Internal)?;
+        Ok(rows.iter().map(|row| self.to_dto(row.clone())).collect())
+    }
+
+    /// 单条 DTO，用内存里的实时进度覆盖 DB 快照。
+    fn to_dto(&self, row: task::TaskRow) -> DownloadTaskDTO {
+        let live = {
+            let guard = self.inner.lock().expect("collect inner poisoned");
+            guard.live.get(&row.id).map(|live| {
+                let (done, total) = live.bytes();
+                (live.high_water, done, total, live.speed_bps)
+            })
+        };
+
+        let (progress, done, total, speed) = match live {
+            // 刚 resume 还没收到第一行进度：进度条用内存的高水位，
+            // 字节数先用 DB 里的值，避免出现「70% + 0 B / 0 B」这种自相矛盾
+            Some((progress, 0, 0, speed)) => (
+                progress,
+                row.bytes_downloaded.max(0) as u64,
+                row.bytes_total.max(0) as u64,
+                speed,
+            ),
+            Some((progress, done, total, speed)) => (progress, done, total, speed),
+            None => (
+                row.progress as f32,
+                row.bytes_downloaded.max(0) as u64,
+                row.bytes_total.max(0) as u64,
+                None,
+            ),
+        };
+
+        let state = parse_state(&row.state);
+        // 剩余时间只在真正下载且有总量时给，避免出现「还剩 0 秒」这种假信息
+        let eta_seconds = match (speed, total, done) {
+            (Some(speed), total, done) if speed > 0 && total > done && state == DownloadStateDto::Downloading => {
+                Some((total - done) / speed)
+            }
+            _ => None,
+        };
+
+        DownloadTaskDTO {
+            id: row.id,
+            source: row.source,
+            provider: row.provider,
+            video_id: row.video_id,
+            url: row.url,
+            title: row.title,
+            uploader: row.uploader,
+            duration_ms: row.duration_ms,
+            thumbnail_url: row.thumbnail_url,
+            quality: row.quality,
+            state,
+            progress,
+            bytes_downloaded: done,
+            bytes_total: total,
+            speed_bps: speed,
+            eta_seconds,
+            error: row.error_message,
+            file_path: row.file_path,
+            asset_id: row.asset_id,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            finished_at: row.finished_at,
+        }
+    }
+
+    pub async fn pause(&self, id: &str) -> Result<(), ApiError> {
+        let row = self.fetch(id).await?;
+        let state = parse_state(&row.state);
+        if !state.is_active() {
+            return Err(ApiError::DownloadTaskState(format!(
+                "当前状态 {:?} 不能暂停",
+                state
+            )));
+        }
+        let control = self.control(id).ok_or_else(|| {
+            ApiError::DownloadTaskState("下载进程还没有起来，稍后再试".to_string())
+        })?;
+        control.pause.store(true, Ordering::SeqCst);
+        if let Some(pid) = control.pid() {
+            kill_tree(pid);
+        }
+        // runner 收到进程退出后会写 paused；这里先把进度落库，界面不回退
+        self.flush_one(id).await;
+        Ok(())
+    }
+
+    pub async fn resume(&self, id: &str) -> Result<(), ApiError> {
+        let row = self.fetch(id).await?;
+        let state = parse_state(&row.state);
+        if !matches!(state, DownloadStateDto::Paused | DownloadStateDto::Failed) {
+            return Err(ApiError::DownloadTaskState(format!(
+                "当前状态 {:?} 不能继续",
+                state
+            )));
+        }
+        if self.tools.executable(ToolId::YtDlp).is_none() {
+            return Err(ApiError::ToolNotReady {
+                tool: "yt-dlp".to_string(),
+                hint: "去 设置 → 外部工具 下载安装".to_string(),
+            });
+        }
+        let requeued = task::requeue(&self.db, id)
+            .await
+            .map_err(ApiError::Internal)?;
+        if !requeued {
+            return Err(ApiError::DownloadTaskState(
+                "状态已变化，请刷新后重试".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn cancel(&self, id: &str) -> Result<(), ApiError> {
+        let row = self.fetch(id).await?;
+        let state = parse_state(&row.state);
+        if state.is_terminal() {
+            return Err(ApiError::DownloadTaskState(format!(
+                "当前状态 {:?} 不能取消",
+                state
+            )));
+        }
+
+        if state.is_active() {
+            if let Some(control) = self.control(id) {
+                control.cancel.store(true, Ordering::SeqCst);
+                if let Some(pid) = control.pid() {
+                    kill_tree(pid);
+                }
+                // runner 会写 cancelled 并清半成品
+                return Ok(());
+            }
+        }
+
+        // 排队中 / 已暂停：没有进程，直接收尾
+        self.cleanup_partials(&row).await;
+        task::set_state(&self.db, id, task::STATE_CANCELLED, true)
+            .await
+            .map_err(ApiError::Internal)?;
+        self.drop_control(id);
+        Ok(())
+    }
+
+    pub async fn remove(&self, id: &str) -> Result<(), ApiError> {
+        let row = self.fetch(id).await?;
+        let removed = task::remove(&self.db, id).await.map_err(ApiError::Internal)?;
+        if !removed {
+            return Err(ApiError::DownloadTaskState(
+                "正在下载的任务不能删除，请先取消".to_string(),
+            ));
+        }
+        self.cleanup_partials(&row).await;
+        self.drop_control(id);
+        Ok(())
+    }
+
+    async fn fetch(&self, id: &str) -> Result<task::TaskRow, ApiError> {
+        task::get(&self.db, id)
+            .await
+            .map_err(ApiError::Internal)?
+            .ok_or(ApiError::DownloadTaskNotFound)
+    }
+}
+
+// ============================ 辅助 ============================
+
+fn to_engine(provider: CollectProvider) -> Provider {
+    match provider {
+        CollectProvider::Bilibili => Provider::Bilibili,
+        CollectProvider::Youtube => Provider::Youtube,
+    }
+}
+
+fn to_quality(quality: &str) -> Quality {
+    Quality::parse_loose(Some(quality))
+}
+
+fn parse_state(raw: &str) -> DownloadStateDto {
+    match raw {
+        task::STATE_PREPARING => DownloadStateDto::Preparing,
+        task::STATE_DOWNLOADING => DownloadStateDto::Downloading,
+        task::STATE_PAUSED => DownloadStateDto::Paused,
+        task::STATE_COMPLETED => DownloadStateDto::Completed,
+        task::STATE_FAILED => DownloadStateDto::Failed,
+        task::STATE_CANCELLED => DownloadStateDto::Cancelled,
+        _ => DownloadStateDto::Queued,
+    }
+}
+
+fn map_hit(hit: &SearchHit, provider: CollectProvider) -> CollectSearchItemDTO {
+    CollectSearchItemDTO {
+        id: hit.id.clone(),
+        title: hit.title.clone(),
+        url: hit.url.clone(),
+        provider: provider.as_str().to_string(),
+        uploader: hit.uploader.clone(),
+        duration_ms: hit.duration_ms,
+        view_count: hit.view_count,
+        thumbnail_url: hit.thumbnail_url.clone(),
+    }
+}
+
+/// 从 URL 猜来源。猜不出就 `None`，直链照样能下。
+fn infer_provider(url: &str) -> Option<CollectProvider> {
+    let lower = url.to_ascii_lowercase();
+    if lower.contains("bilibili.com") || lower.contains("b23.tv") {
+        Some(CollectProvider::Bilibili)
+    } else if lower.contains("youtube.com") || lower.contains("youtu.be") {
+        Some(CollectProvider::Youtube)
+    } else {
+        None
+    }
+}
+
+/// 下载目录里以某前缀开头的文件（重启后清理半成品用）。
+async fn scan_by_prefix(dir: &FsPath, prefix: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(_) => return names,
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(prefix) {
+            if let Ok(path) = entry.path().into_os_string().into_string() {
+                names.push(path);
+            }
+        }
+    }
+    names
+}
+
+async fn remove_file_quiet(path: &FsPath) {
+    if let Err(error) = tokio::fs::remove_file(path).await {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(path = %path.display(), error = %error, "删除半成品失败");
+        }
+    }
+}
+
+async fn remove_dir_quiet(path: &FsPath) {
+    if let Err(error) = tokio::fs::remove_dir_all(path).await {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(path = %path.display(), error = %error, "删除字幕暂存目录失败");
+        }
+    }
+}
+
+
+/// 杀掉整个进程树：yt-dlp 会拉 ffmpeg 做合并，只杀父进程会留孤儿。
+pub fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let result = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if let Err(error) = result {
+            tracing::warn!(pid, error = %error, "taskkill 失败");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let result = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if let Err(error) = result {
+            tracing::warn!(pid, error = %error, "kill 失败");
+        }
+    }
+}
+
+/// 入库后按路径回查素材 id。
+async fn find_asset_id_by_path(db: &Db, file_path: &str) -> Option<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM assets WHERE file_path = ? AND deleted_at IS NULL
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(file_path)
+    .fetch_optional(db.pool())
+    .await
+    .ok()
+    .flatten()
+}
+
+// ============================ HTTP ============================
+
+fn invalid_json(rejection: JsonRejection) -> ApiError {
+    ApiError::InvalidRequest(rejection.body_text())
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+    provider: Option<String>,
+    limit: Option<u32>,
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(COLLECT_PATH, get(get_status))
+        .route(COLLECT_SEARCH_PATH, get(do_search))
+        .route(COLLECT_TASKS_PATH, get(list_tasks).post(create_task))
+        .route(COLLECT_TASK_BY_ID_PATH, delete(remove_task))
+        .route(COLLECT_TASK_PAUSE_PATH, post(pause_task))
+        .route(COLLECT_TASK_RESUME_PATH, post(resume_task))
+        .route(COLLECT_TASK_CANCEL_PATH, post(cancel_task))
+}
+
+async fn get_status(State(state): State<AppState>) -> Json<CollectStatusDTO> {
+    Json(state.collect.status().await)
+}
+
+async fn do_search(
+    State(state): State<AppState>,
+    payload: Result<Query<SearchQuery>, QueryRejection>,
+) -> Result<Json<CollectSearchResponseDTO>, ApiError> {
+    let Query(query) = payload.map_err(|rejection| {
+        ApiError::InvalidRequest(rejection.body_text())
+    })?;
+    let keyword = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::InvalidRequest("缺少搜索关键词 q".to_string()))?;
+    if keyword.chars().count() > 100 {
+        return Err(ApiError::InvalidRequest("关键词太长".to_string()));
+    }
+
+    let provider = CollectProvider::parse_loose(query.provider.as_deref());
+    let limit = model_runtime::clamp_limit(query.limit);
+    let response = state.collect.search(provider, keyword, limit).await?;
+    Ok(Json(response))
+}
+
+async fn list_tasks(State(state): State<AppState>) -> Result<Json<Vec<DownloadTaskDTO>>, ApiError> {
+    Ok(Json(state.collect.list().await?))
+}
+
+async fn create_task(
+    State(state): State<AppState>,
+    payload: Result<Json<CreateDownloadRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<DownloadTaskDTO>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let task = state.collect.create(request).await?;
+    // 新任务进队列后立刻尝试起跑（`create` 是纯 DB 操作，不持有 Arc）
+    state.collect.pump();
+    Ok((StatusCode::CREATED, Json(task)))
+}
+
+async fn pause_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.collect.pause(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn resume_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.collect.resume(&id).await?;
+    state.collect.pump();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cancel_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.collect.cancel(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.collect.remove(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// 供 runner 使用：避免它去重复实现质量解析
+pub(crate) fn quality_of(row: &task::TaskRow) -> Quality {
+    to_quality(&row.quality)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path as StdPath;
+
+    async fn service(dir: &StdPath) -> Arc<CollectService> {
+        let db = Db::connect(&dir.join("test.db")).await.unwrap();
+        // 关掉 sidecars / PATH 兜底，保证「没装工具」这件事是可控的
+        let tools = Arc::new(
+            model_runtime::ToolManager::new(dir.join("tools"), None).with_system_lookup(false),
+        );
+        CollectService::new(db, tools, dir.join("downloads"), dir.join("subtitles"))
+    }
+
+    fn new_task(url: &str) -> task::NewTask {
+        task::NewTask {
+            id: uuid::Uuid::now_v7().to_string(),
+            source: "url".into(),
+            provider: Some("bilibili".into()),
+            video_id: Some("BV1xx".into()),
+            url: url.into(),
+            title: Some("t".into()),
+            uploader: None,
+            duration_ms: None,
+            thumbnail_url: None,
+            quality: "best".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn progress_is_monotonic_when_a_second_format_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        // 视频轨下完：4MB / 4MB → 100%
+        svc.on_progress(
+            "t1",
+            &ProgressLine {
+                status: "downloading".into(),
+                file: Some("a.f100022.mp4".into()),
+                downloaded: Some(4_000_000),
+                total: Some(4_000_000),
+                total_estimate: None,
+            },
+        );
+        let after_video = {
+            let guard = svc.inner.lock().unwrap();
+            guard.live.get("t1").map(|l| l.high_water).unwrap()
+        };
+        // 封顶 0.99：视频轨下完时音频还没开始，不能显示 100%
+        assert!((after_video - 0.99).abs() < 1e-6);
+
+        // 音频轨开始：总量变 5MB，真实比例掉到 80%，但高水位不能退
+        svc.on_progress(
+            "t1",
+            &ProgressLine {
+                status: "downloading".into(),
+                file: Some("a.f30280.m4a".into()),
+                downloaded: Some(0),
+                total: Some(1_000_000),
+                total_estimate: None,
+            },
+        );
+        let (downloaded, total, progress) = {
+            let guard = svc.inner.lock().unwrap();
+            let live = guard.live.get("t1").unwrap();
+            let (d, t) = live.bytes();
+            (d, t, live.high_water)
+        };
+        assert_eq!(downloaded, 4_000_000);
+        assert_eq!(total, 5_000_000);
+        assert!(
+            (progress - 0.99).abs() < 1e-6,
+            "进度不能倒退，实际 {progress}"
+        );
+
+        // 音频轨下完 → 5MB / 5MB
+        svc.on_progress(
+            "t1",
+            &ProgressLine {
+                status: "downloading".into(),
+                file: Some("a.f30280.m4a".into()),
+                downloaded: Some(1_000_000),
+                total: Some(1_000_000),
+                total_estimate: None,
+            },
+        );
+        let (downloaded, total) = {
+            let guard = svc.inner.lock().unwrap();
+            guard.live.get("t1").unwrap().bytes()
+        };
+        assert_eq!((downloaded, total), (5_000_000, 5_000_000));
+    }
+
+    #[tokio::test]
+    async fn status_reports_missing_ytdlp_with_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let status = svc.status().await;
+        assert!(!status.ready);
+        assert!(status.ytdlp_version.is_none());
+        assert!(status.note.is_some());
+        assert!(status.download_dir.ends_with("downloads"));
+        assert_eq!(status.max_concurrent, MAX_CONCURRENT as u32);
+    }
+
+    #[tokio::test]
+    async fn create_rejects_option_like_url_and_missing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        let error = svc
+            .create(CreateDownloadRequest {
+                url: Some("--exec=calc".into()),
+                ..Default::default()
+            })
+            .await
+            .expect_err("必须拒绝看起来像选项的 URL");
+        assert!(matches!(error, ApiError::InvalidRequest(_)));
+
+        let error = svc
+            .create(CreateDownloadRequest::default())
+            .await
+            .expect_err("url 与 video_id 都没有时要报错");
+        assert!(matches!(error, ApiError::InvalidRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn create_without_ytdlp_is_conflict_not_a_doomed_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        let error = svc
+            .create(CreateDownloadRequest {
+                url: Some("https://www.bilibili.com/video/BV1xx".into()),
+                ..Default::default()
+            })
+            .await
+            .expect_err("没装 yt-dlp 时应当场拒绝");
+        assert!(matches!(error, ApiError::ToolNotReady { .. }));
+
+        // 也不该留下一条永远不会跑的任务
+        let rows = task::list(svc.db(), 10).await.unwrap();
+        assert!(rows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pause_requires_an_active_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        let row = task::insert(
+            svc.db(),
+            new_task("https://www.bilibili.com/video/BV1xx"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.state, "queued");
+
+        let error = svc.pause(&row.id).await.expect_err("排队中不能暂停");
+        assert!(matches!(error, ApiError::DownloadTaskState(_)));
+
+        // 继续也只对 paused / failed 生效
+        let error = svc.resume(&row.id).await.expect_err("排队中不能「继续」");
+        assert!(matches!(error, ApiError::DownloadTaskState(_)));
+    }
+
+    #[tokio::test]
+    async fn resume_requeues_a_paused_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        let row = task::insert(
+            svc.db(),
+            new_task("https://www.bilibili.com/video/BV1xx"),
+        )
+        .await
+        .unwrap();
+        task::set_state(svc.db(), &row.id, task::STATE_PAUSED, false)
+            .await
+            .unwrap();
+
+        // 没装 yt-dlp 时继续要被挡住（否则用户点完什么也不会发生）
+        let error = svc.resume(&row.id).await.expect_err("缺工具要报错");
+        assert!(matches!(error, ApiError::ToolNotReady { .. }));
+
+        // 装好工具（这里只塞一个占位文件让 resolve 通过）后再继续
+        let tool_dir = dir.path().join("tools").join("yt-dlp").join("9.9.9");
+        std::fs::create_dir_all(&tool_dir).unwrap();
+        std::fs::write(tool_dir.join("yt-dlp.exe"), b"stub").unwrap();
+        std::fs::write(
+            dir.path().join("tools").join("yt-dlp").join("current"),
+            "9.9.9",
+        )
+        .unwrap();
+
+        svc.resume(&row.id).await.expect("应当能继续");
+        let row = task::get(svc.db(), &row.id).await.unwrap().unwrap();
+        assert_eq!(row.state, "queued");
+    }
+
+    #[tokio::test]
+    async fn stale_active_tasks_become_paused_on_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        let running = task::insert(
+            svc.db(),
+            new_task("https://www.bilibili.com/video/BV1aa"),
+        )
+        .await
+        .unwrap();
+        let downloading = task::insert(
+            svc.db(),
+            new_task("https://www.bilibili.com/video/BV1bb"),
+        )
+        .await
+        .unwrap();
+        let queued = task::insert(
+            svc.db(),
+            new_task("https://www.bilibili.com/video/BV1cc"),
+        )
+        .await
+        .unwrap();
+
+        task::set_state(svc.db(), &running.id, task::STATE_PREPARING, false)
+            .await
+            .unwrap();
+        task::set_state(svc.db(), &downloading.id, task::STATE_DOWNLOADING, false)
+            .await
+            .unwrap();
+
+        let recovered = task::recover_stale(svc.db()).await.unwrap();
+        assert_eq!(recovered, 2);
+
+        let get = |id: &str| {
+            let svc = svc.clone();
+            let id = id.to_string();
+            async move { task::get(svc.db(), &id).await.unwrap().unwrap() }
+        };
+        assert_eq!(get(&running.id).await.state, "paused");
+        assert_eq!(get(&downloading.id).await.state, "paused");
+        // 排队的不受影响，否则会白白打断用户排好的队列
+        assert_eq!(get(&queued.id).await.state, "queued");
+        assert!(get(&running.id).await.error_message.is_some());
+    }
+
+    #[tokio::test]
+    async fn claim_is_sequential_and_marks_preparing() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        assert!(task::claim_next_queued(svc.db()).await.unwrap().is_none());
+
+        let first = task::insert(svc.db(), new_task("https://x/1")).await.unwrap();
+        let second = task::insert(svc.db(), new_task("https://x/2")).await.unwrap();
+
+        let claimed = task::claim_next_queued(svc.db()).await.unwrap().unwrap();
+        assert_eq!(claimed.id, first.id, "先创建的先跑");
+        assert_eq!(claimed.state, "preparing");
+        assert!(claimed.started_at.is_some());
+
+        let claimed = task::claim_next_queued(svc.db()).await.unwrap().unwrap();
+        assert_eq!(claimed.id, second.id);
+        assert!(task::claim_next_queued(svc.db()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn removing_an_active_task_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        let row = task::insert(svc.db(), new_task("https://x/1")).await.unwrap();
+        task::set_state(svc.db(), &row.id, task::STATE_DOWNLOADING, false)
+            .await
+            .unwrap();
+
+        let error = svc.remove(&row.id).await.expect_err("下载中不能删");
+        assert!(matches!(error, ApiError::DownloadTaskState(_)));
+
+        task::set_state(svc.db(), &row.id, task::STATE_COMPLETED, true)
+            .await
+            .unwrap();
+        svc.remove(&row.id).await.expect("完成后可以删");
+        assert!(task::get(svc.db(), &row.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_paused_task_clears_half_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let downloads = dir.path().join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+
+        let row = task::insert(svc.db(), new_task("https://x/1")).await.unwrap();
+        task::set_state(svc.db(), &row.id, task::STATE_PAUSED, false)
+            .await
+            .unwrap();
+
+        // 半成品：video_id 前缀 + .part
+        let part = downloads.join("BV1xx.f100022.mp4.part");
+        std::fs::write(&part, b"partial").unwrap();
+        let noise = downloads.join("other.mp4");
+        std::fs::write(&noise, b"keep me").unwrap();
+
+        svc.cancel(&row.id).await.expect("暂停的任务可以直接取消");
+
+        assert!(!part.exists(), "半成品应被清掉");
+        assert!(noise.exists(), "别人的文件不能动");
+        let row = task::get(svc.db(), &row.id).await.unwrap().unwrap();
+        assert_eq!(row.state, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn search_without_tool_is_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let error = svc
+            .search(CollectProvider::Bilibili, "猫", 3)
+            .await
+            .expect_err("没装 yt-dlp 搜不了");
+        assert!(matches!(error, ApiError::ToolNotReady { .. }));
+    }
+
+    #[test]
+    fn dto_maps_state_and_eta() {        let row = task::TaskRow {
+            id: "id".into(),
+            source: "url".into(),
+            provider: Some("bilibili".into()),
+            video_id: None,
+            url: "https://x".into(),
+            title: None,
+            uploader: None,
+            duration_ms: None,
+            thumbnail_url: None,
+            quality: "best".into(),
+            state: "downloading".into(),
+            progress: 0.5,
+            bytes_downloaded: 50,
+            bytes_total: 100,
+            error_message: None,
+            file_path: None,
+            asset_id: None,
+            attempts: 1,
+            created_at: "t".into(),
+            updated_at: "t".into(),
+            started_at: None,
+            finished_at: None,
+        };
+        assert_eq!(parse_state(&row.state), DownloadStateDto::Downloading);
+        assert!(parse_state("garbage") == DownloadStateDto::Queued);
+        assert!(!parse_state("paused").is_terminal());
+        assert!(DownloadStateDto::Completed.is_terminal());
+        assert!(DownloadStateDto::Downloading.is_active());
+    }
+
+    #[test]
+    fn provider_is_inferred_from_url() {
+        assert_eq!(
+            infer_provider("https://www.bilibili.com/video/BV1"),
+            Some(CollectProvider::Bilibili)
+        );
+        assert_eq!(
+            infer_provider("https://b23.tv/abc"),
+            Some(CollectProvider::Bilibili)
+        );
+        assert_eq!(
+            infer_provider("https://youtu.be/abc"),
+            Some(CollectProvider::Youtube)
+        );
+        assert_eq!(infer_provider("https://example.com/a.mp4"), None);
+    }
+
+    /// 插一条最小素材行，只关心来源回填相关列。
+    async fn insert_asset(svc: &CollectService, name: &str) -> String {
+        let id = uuid::Uuid::now_v7().to_string();
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO assets (id, file_path, file_name, extension, usage_status, created_at, updated_at)
+             VALUES (?, ?, ?, 'mp4', 0, ?, ?)",
+        )
+        .bind(&id)
+        .bind(format!("C:/downloads/{name}"))
+        .bind(name)
+        .bind(&now)
+        .bind(&now)
+        .execute(svc.db().pool())
+        .await
+        .unwrap();
+        id
+    }
+
+    async fn source_of(svc: &CollectService, asset_id: &str) -> (Option<String>, Option<String>) {
+        sqlx::query_as("SELECT source_url, platform_source FROM assets WHERE id = ?")
+            .bind(asset_id)
+            .fetch_one(svc.db().pool())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ingest_backfills_source_url_and_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let asset = insert_asset(&svc, "BV1xx.mp4").await;
+        let row = task::insert(
+            svc.db(),
+            new_task("https://www.bilibili.com/video/BV1xx"),
+        )
+        .await
+        .unwrap();
+
+        svc.backfill_source(&row.id, &asset).await;
+
+        let (url, platform) = source_of(&svc, &asset).await;
+        assert_eq!(url.as_deref(), Some("https://www.bilibili.com/video/BV1xx"));
+        assert_eq!(platform.as_deref(), Some("哔哩哔哩"));
+    }
+
+    #[tokio::test]
+    async fn ingest_backfill_does_not_overwrite_user_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let asset = insert_asset(&svc, "BV1yy.mp4").await;
+        sqlx::query(
+            "UPDATE assets SET platform_source = '自己填的', source_url = 'https://example.com/a' WHERE id = ?",
+        )
+        .bind(&asset)
+        .execute(svc.db().pool())
+        .await
+        .unwrap();
+
+        let row = task::insert(
+            svc.db(),
+            new_task("https://www.bilibili.com/video/BV1yy"),
+        )
+        .await
+        .unwrap();
+        svc.backfill_source(&row.id, &asset).await;
+
+        let (url, platform) = source_of(&svc, &asset).await;
+        assert_eq!(url.as_deref(), Some("https://example.com/a"));
+        assert_eq!(platform.as_deref(), Some("自己填的"));
+    }
+
+    #[tokio::test]
+    async fn direct_link_task_has_no_platform_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let asset = insert_asset(&svc, "clip.mp4").await;
+
+        let mut task = new_task("https://example.com/a.mp4");
+        task.provider = None;
+        let row = task::insert(svc.db(), task).await.unwrap();
+
+        svc.backfill_source(&row.id, &asset).await;
+
+        let (url, platform) = source_of(&svc, &asset).await;
+        assert_eq!(url.as_deref(), Some("https://example.com/a.mp4"));
+        assert_eq!(platform, None, "识别不出站点时不要硬写平台名");
+    }
+}

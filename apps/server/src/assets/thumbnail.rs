@@ -30,16 +30,38 @@ pub enum MediaKind {
     Other,
 }
 
+/// 扩展名清单是**唯一事实源**：`media_kind` 与「历史素材元数据回填」的 SQL 都引用它。
+///
+/// 回填要挑出「视频/音频但缺 duration」的素材，把清单抄进 SQL 里迟早会漂移。
+pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"];
+pub const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "mkv", "avi", "webm", "flv", "ts", "wmv", "mpg", "mpeg",
+];
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"];
+
+/// 视频 + 音频扩展名，拼成 SQL 的 `IN (...)` 字面量列表（值来自常量，无注入面）。
+///
+/// 历史素材元数据回填用它挑候选：图片不走 ffmpeg 探测，不该混进来。
+pub fn av_extension_sql_list() -> String {
+    VIDEO_EXTENSIONS
+        .iter()
+        .chain(AUDIO_EXTENSIONS.iter())
+        .map(|extension| format!("'{extension}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// 按扩展名分类。白名单之外的格式在扫描阶段就被跳过，`Other` 只用于 psd 之类“占位”素材。
 pub fn media_kind(extension: Option<&str>) -> MediaKind {
     let extension = extension.unwrap_or("").to_ascii_lowercase();
-    match extension.as_str() {
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" | "tif" | "tiff" => MediaKind::Image,
-        "mp4" | "m4v" | "mov" | "mkv" | "avi" | "webm" | "flv" | "ts" | "wmv" | "mpg" | "mpeg" => {
-            MediaKind::Video
-        }
-        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "opus" => MediaKind::Audio,
-        _ => MediaKind::Other,
+    if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+        MediaKind::Image
+    } else if VIDEO_EXTENSIONS.contains(&extension.as_str()) {
+        MediaKind::Video
+    } else if AUDIO_EXTENSIONS.contains(&extension.as_str()) {
+        MediaKind::Audio
+    } else {
+        MediaKind::Other
     }
 }
 

@@ -27,7 +27,7 @@ const IMAGE_SIZE: u32 = 224;
 const EMBED_DIM: usize = 512;
 
 const IMAGE_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
-const IMAGE_STD: [f32; 3] = [0.268_629_54, 0.261_302_58, 0.275_777_11];
+const IMAGE_STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
 
 const TOKENIZER_NAME: &str = "tokenizer.json";
 const TOKENIZER_SHA256: &str = "7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839";
@@ -103,7 +103,7 @@ impl ClipEncoder {
 
     pub fn encode_text(&mut self, text: &str) -> Result<Vec<f32>> {
         let (ids, mask) = self.tokenize(text)?;
-        let pixels = vec![0.0_f32; 1 * 3 * IMAGE_SIZE as usize * IMAGE_SIZE as usize];
+        let pixels = vec![0.0_f32; 3 * IMAGE_SIZE as usize * IMAGE_SIZE as usize];
         self.run_embeds(ids, mask, pixels, true)
     }
 
@@ -276,7 +276,7 @@ fn preprocess_image(path: &Path) -> Result<Vec<f32>> {
 
 fn preprocess_rgb8(img: &image::RgbImage) -> Vec<f32> {
     let resized = image::imageops::resize(img, IMAGE_SIZE, IMAGE_SIZE, FilterType::CatmullRom);
-    let mut out = vec![0.0_f32; 1 * 3 * IMAGE_SIZE as usize * IMAGE_SIZE as usize];
+    let mut out = vec![0.0_f32; 3 * IMAGE_SIZE as usize * IMAGE_SIZE as usize];
     let hw = (IMAGE_SIZE as usize) * (IMAGE_SIZE as usize);
     for y in 0..IMAGE_SIZE as usize {
         for x in 0..IMAGE_SIZE as usize {
@@ -291,7 +291,7 @@ fn preprocess_rgb8(img: &image::RgbImage) -> Vec<f32> {
     out
 }
 
-fn l2_normalize(v: &mut [f32]) {
+pub(crate) fn l2_normalize(v: &mut [f32]) {
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     if norm > 1e-12 {
         for x in v.iter_mut() {

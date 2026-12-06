@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod local_models;
+pub mod local_tools;
 pub mod router;
 pub mod utils;
 
@@ -24,6 +25,7 @@ use assets::{
     embed::ClipService,
     events::SseEvent,
     scanner::ScanRegistry,
+    text_embed::TextEmbedService,
     watcher::WatchService,
 };
 use db::Db;
@@ -44,6 +46,12 @@ pub struct AppState {
     pub models: Arc<ModelManager>,
     /// CLIP 推理会话（D-057）；懒加载。
     pub clip: Arc<ClipService>,
+    /// 描述文本向量会话（D-059）；懒加载。
+    pub text: Arc<TextEmbedService>,
+    /// 外部工具 ffmpeg / yt-dlp 的安装与版本切换（D-060）。
+    pub tools: Arc<model_runtime::ToolManager>,
+    /// 素材采集：yt-dlp 搜索与下载任务（D-061）。
+    pub collect: Arc<crate::assets::collect::CollectService>,
 }
 
 impl AppState {
@@ -56,6 +64,14 @@ impl AppState {
             events.clone(),
         ));
         let clip = Arc::new(ClipService::new(Arc::clone(&models)));
+        let text = Arc::new(TextEmbedService::new(Arc::clone(&models)));
+        let tools = local_tools::open_manager(&config.tools_dir(), config.ffmpeg_path.clone());
+        let collect = crate::assets::collect::CollectService::new(
+            db.clone(),
+            Arc::clone(&tools),
+            config.downloads_dir(),
+            config.subtitles_dir(),
+        );
         Self {
             db,
             config,
@@ -64,13 +80,56 @@ impl AppState {
             watch,
             models,
             clip,
+            text,
+            tools,
+            collect,
         }
     }
 }
 
+/// 按 [`ServerConfig::port_candidates`] 依次绑定，返回已绑定的 listener。
+///
+/// 桌面版从 3000 起试（迭代 20 / D-066）：端口可预测，浏览器扩展才能找到服务端。
+/// 只有「端口被占用」才继续试下一个；其它错误（权限、地址不可用）直接失败，
+/// 否则会把配置错误伪装成端口冲突。
+async fn bind_listener(config: &ServerConfig) -> io::Result<TcpListener> {
+    let candidates = config.port_candidates();
+    let mut last_error = None;
+
+    for (index, port) in candidates.iter().enumerate() {
+        match TcpListener::bind(SocketAddr::new(config.host, *port)).await {
+            Ok(listener) => {
+                if index > 0 {
+                    tracing::warn!(
+                        port,
+                        preferred = candidates[0],
+                        "首选端口被占用，已改用相邻端口（扩展会在同一区间内探测到它）"
+                    );
+                }
+                return Ok(listener);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                last_error = Some(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!(
+                "{}–{} 全部被占用，无法启动服务端",
+                candidates.first().copied().unwrap_or(0),
+                candidates.last().copied().unwrap_or(0)
+            ),
+        )
+    }))
+}
+
 /// 绑定端口并构造服务，但**不**开始轮询。
 ///
-/// 返回实际监听地址（port = 0 时由系统分配）和 serve future，
+/// 返回实际监听地址（`port = 0` 时由系统分配）和 serve future，
 /// 调用方自行决定在哪里、哪个 runtime 上跑这个 future。
 /// 收到 shutdown 信号后会等现有请求处理完再退出，并关闭连接池。
 pub async fn start(
@@ -81,6 +140,10 @@ pub async fn start(
     config
         .validate()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+
+    // 尽早占住端口：后面的建库 / 回填可能要好几十秒，等到最后再绑的话，
+    // 端口冲突会在用户等完一长串初始化之后才暴露。
+    let listener = bind_listener(&config).await?;
 
     // 数据库必须在使用前就绪：建库、跑 migration、失败即启动失败。
     let db = db::Db::connect(&config.db_path)
@@ -95,6 +158,12 @@ pub async fn start(
     let models_dir = config.models_dir();
     std::fs::create_dir_all(&models_dir)
         .map_err(|error| io::Error::other(format!("创建模型目录失败: {error}")))?;
+
+    // 采集下载目录：下载前先保证存在（yt-dlp 不会自己建多级目录）。
+    let downloads_dir = config.downloads_dir();
+    std::fs::create_dir_all(&downloads_dir)
+        .map_err(|error| io::Error::other(format!("创建下载目录失败: {error}")))?;
+
     let models = local_models::open_manager(&models_dir)
         .map_err(|error| io::Error::other(format!("初始化模型管理失败: {error}")))?;
 
@@ -134,6 +203,42 @@ pub async fn start(
 
     let state = AppState::new(db.clone(), config.clone(), models);
 
+    // 采集服务：收回残留任务（→ paused）并起进度落库循环。
+    state.collect.start();
+
+    // 音频/视频元数据回填（迭代 19 / D-062）：`duration_ms` 为空的历史素材重新入队
+    // thumbnail（缩略图已存在会被复用，实际只多一次 ffmpeg 探测）。
+    // 没有 ffmpeg 时跳过：否则每个素材都会立刻落一条 failed 任务，纯属垃圾。
+    if state
+        .tools
+        .executable(model_runtime::ToolId::Ffmpeg)
+        .is_some()
+    {
+        if let Err(error) = assets::analysis::enqueue_metadata_backfill(&db, 200).await {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "媒体元数据回填失败，历史素材的宽高/时长可能仍为空"
+            );
+        }
+    } else {
+        tracing::info!("未找到 ffmpeg，跳过历史素材元数据回填");
+    }
+
+    // 描述文本向量回填：仅在已启用 embedding_text 时入队（D-059）。
+    if let Some(model_id) = state
+        .text
+        .enabled_model_id()
+        .ok()
+        .flatten()
+    {
+        if let Err(error) = assets::text_embed::enqueue_text_backfill(&db, &model_id, 1000).await {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "embed_text 任务回填失败，描述检索可能不完整"
+            );
+        }
+    }
+
     // 文件夹监控：`watch_roots` 为空时不创建 watcher。挂载失败只告警——
     // 手动扫描、搜索、缩略图都不依赖它，不该因为监控起不来就拒绝服务。
     if let Err(error) = state.watch.start().await {
@@ -148,16 +253,26 @@ pub async fn start(
 
     // 分析 worker 全进程只启一个调度循环。
     let shutdown = CancellationToken::new();
+    // 转写临时目录：上次进程被杀可能留下半成品 wav / vtt，启动时整体清掉。
+    let asr_tmp = config.asr_tmp_dir();
+    if let Err(error) = std::fs::remove_dir_all(&asr_tmp) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(path = %asr_tmp.display(), %error, "清理转写临时目录失败");
+        }
+    }
+
     let worker = Arc::new(AnalysisWorker::new(
         db,
-        config.resolve_ffmpeg(),
+        Arc::clone(&state.tools),
         thumbnails_dir,
         state.events.clone(),
         Arc::clone(&state.clip),
+        Arc::clone(&state.text),
+        asr_tmp,
+        config.subtitles_dir(),
     ));
     let worker_handle = tokio::spawn(worker.run(shutdown.clone()));
 
-    let listener = TcpListener::bind(config.addr()).await?;
     let addr = listener.local_addr()?;
     let watch = state.watch.clone();
 
@@ -177,4 +292,52 @@ pub async fn start(
     };
 
     Ok((addr, server))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[tokio::test]
+    async fn bind_listener_skips_occupied_port() {
+        // 先占住一个系统分配的端口，再把它作为区间起点：
+        // 端口可预测的前提是「被占用就往后挪」，不是直接失败。
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let start = occupied.local_addr().unwrap().port();
+        if start > u16::MAX - 4 {
+            return; // 撞上端口上限的极端情况不测
+        }
+
+        let config = ServerConfig {
+            port: start,
+            port_attempts: 4,
+            ..ServerConfig::default()
+        };
+        let listener = bind_listener(&config).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        assert!(
+            port > start && port < start + 4,
+            "应跳过被占用的 {start}，实际绑定 {port}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bind_listener_reports_addr_in_use_when_range_is_single() {
+        // 独立部署（port_attempts = 1）不允许漂移：占用即启动失败，错误要能认出来。
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = occupied.local_addr().unwrap().port();
+
+        let config = ServerConfig {
+            port,
+            port_attempts: 1,
+            ..ServerConfig::default()
+        };
+        let error = bind_listener(&config)
+            .await
+            .expect_err("唯一端口被占用时应报错");
+
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    }
 }

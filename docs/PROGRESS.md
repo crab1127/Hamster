@@ -3,8 +3,8 @@
 > 更新规则：每轮完成后勾选对应里程碑，并把顶部“当前迭代”改成下一轮。
 > 只记状态，不写实现细节；设计与取舍写 [`DECISIONS.md`](./DECISIONS.md)。
 
-**当前迭代**：15 已完成（下一步可选 G3 合集 AI）
-**最后更新**：2026-12-04
+**当前迭代**：20、22 已完成；下一轮待定（词级字幕 / 素材级台词 FTS）
+**最后更新**：2026-12-06
 
 ---
 
@@ -25,8 +25,15 @@
 | 11 | 智能合集与回收站 | ✅ 完成 | 2026-12-04 | AI + cargo/web build |
 | 12 | 文件夹二期（虚拟文件夹） | ✅ 完成 | 2026-12-04 | AI + cargo/web build |
 | 13 | 本地模型管理 | ✅ 完成 | 2026-12-04 | AI + fixture/镜像 URL 验收 |
-| 14 | 语义搜索（G2） | ✅ 完成 | 2026-12-04 | AI + cargo build |
+| 14 | 语义搜索（G2） | ✅ 完成 | 2026-12-05 | AI + headless 浏览器实测 |
 | 15 | 素材用户描述 | ✅ 完成 | 2026-12-04 | AI + cargo/tsc |
+| 16 | 描述文本 RAG 检索一期 | ✅ 完成 | 2026-12-05 | AI + headless 浏览器实测 |
+| 17 | 本地工具安装与更新（ffmpeg / yt-dlp） | ✅ 完成 | 2026-12-05 | AI + 本地镜像 + headless 实测 |
+| 18 | 素材采集：yt-dlp 搜索与下载 | ✅ 完成 | 2026-12-06 | AI + headless 实测 + 真下载 |
+| 19 | 素材元数据与来源评分 | ✅ 完成 | 2026-12-06 | AI + 真实 ffmpeg 探测 + CDP |
+| 20 | 浏览器扩展：侧栏资源嗅探与入库 | ✅ 完成 | 2026-12-06 | 批次 1–6 完成，验收 8 项全覆盖（#2 真 web 5 条、#4 B 站真视频、#8 250 图压测） |
+| 21 | 字幕采集、字幕检索与时间点跳转 | ✅ 完成 | 2026-12-06 | AI + 真实 yt-dlp（本地 HLS）+ CDP 14/14 |
+| 22 | 本地 ASR 与字幕语义检索 | ✅ 完成 | 2026-12-06 | AI + 真实 whisper.cpp 转写 + CDP 18/18 |
 
 状态：⬜ 未开始 / 🟨 进行中 / ✅ 完成 / ⛔ 阻塞
 
@@ -202,10 +209,46 @@
 
 ## 迭代 14 — 语义搜索（G2）
 
-> 计划：[`iterations/14-G2-语义搜索.md`](./iterations/14-G2-语义搜索.md)
+> 计划：[`iterations/14-G2-语义搜索.md`](./iterations/14-G2-语义搜索.md)  
+> 报告：[`reports/2026-12-05-迭代14G2-验收与相似度分数.md`](./reports/2026-12-05-迭代14G2-验收与相似度分数.md)
 
-- [ ] ClipEncoder（ort）+ embed 任务 / `asset_embeddings`
-- [ ] `semantic_query` / 以图相似 + 工具栏
+- [x] ClipEncoder（ort）+ embed 任务 / `asset_embeddings`
+- [x] `semantic_query` / 以图相似 + 工具栏
+- [x] `AssetDTO.score` 相似度分数（后端回填 + 网格徽标 / 列表列 + 语义模式锁「按相似度」）
+- [x] 回填只挡 `pending/running` 任务（修：模型后装时 done+skipped 任务永久挡住补向量）
+- [x] 端到端验收：装 CLIP（镜像）→ 新图自动出向量 → 中文语义搜 / 以图找相似 / 分数单调 → headless 前端 17 项断言
+
+## 迭代 15 — 素材用户描述
+
+> 计划：[`iterations/15-素材描述.md`](./iterations/15-素材描述.md)
+
+- [x] `description` 字段 + PATCH 清空
+- [x] FTS `description` 列 + 改描述同步 reindex
+- [x] 详情抽屉文本框（失焦提交）
+- [x] `cargo check -p server` / web `tsc` 通过
+
+## 迭代 16 — 描述文本 RAG 检索（一期）
+
+> 计划：[`iterations/16-G4-描述文本RAG检索.md`](./iterations/16-G4-描述文本RAG检索.md) · ADR：D-059
+
+- [x] 文档 + D-059
+- [x] `embedding_text` role + 中文文本 embedding + `TextEncoder`
+- [x] `embed_text` 任务 / description 变更入队 / 启动回填 / 清空删向量
+- [x] `semantic_engine` 路由 + 契约双端同步
+- [x] 引擎切换 UI（视觉 / 描述）+ `MODEL_NOT_READY` 可读提示
+- [x] 前端引擎切换 + URL `engine=text`
+- [x] cargo test / clippy / web build + 文本召回验收
+
+## 迭代 17 — 本地工具安装与更新
+
+> 计划：[`iterations/17-本地工具安装与更新.md`](./iterations/17-本地工具安装与更新.md) · ADR：D-060  
+> 报告：[`reports/2026-12-05-迭代17-外部工具安装与更新验证.md`](./reports/2026-12-05-迭代17-外部工具安装与更新验证.md)
+
+- [x] 文档 + D-060 + 契约（`/api/tools*`）
+- [x] `model-runtime/tool`：版本探测 / 最新版查询 / 下载解压 / 版本指针
+- [x] 服务端路由 + ffmpeg 解析接入（装完即生效，不再启动期缓存）
+- [x] 设置页「外部工具」区块（状态 / 进度 / 安装 / 更新 / 删除 / 加速前缀）
+- [x] 端到端：本地镜像驱动真下载链路 + 校验拦截 + 取消 + 缩略图回归 + headless 16 项断言
 
 ---
 
@@ -214,3 +257,107 @@
 | 日期 | 迭代 | 问题 | 处理 |
 |---|---|---|---|
 | | | | |
+
+## 迭代 18 — 素材采集：yt-dlp 搜索与下载
+
+- [x] 契约：`/api/collect*` 路径 + `Collect*` / `DownloadTask*` DTO
+- [x] `model-runtime/ytdlp`：搜索与下载参数构建、进度/完成/错误行解析（11 条单测）
+- [x] `0006_download_tasks.sql` + 任务状态机（claim 原子化、重启回收成 paused）
+- [x] 搜索接口：B 站 412 绕行（Referer + UA）、5 分钟缓存、条数上限 20
+- [x] 下载执行器：进程树杀、进度内存态 + 2s 节流落库、完成后 `scanner::process_file` 入库
+- [x] 暂停 / 继续 / 取消 / 删除；`.part` 保留与清理
+- [x] 前端 `/collect` 从占位页改为可用页（搜索 / 直链 / 画质 / 任务操作）
+- [x] 并发上限 2；第 3 个任务排队
+- [x] 端到端：CDP 23/23，重启恢复实测，缩略图回归
+
+---
+
+## 浏览器扩展 — 开发环境
+
+> ADR：[D-063](./DECISIONS.md) · 说明：[`apps/browser-extension/README.md`](../apps/browser-extension/README.md)（迭代文档待补）
+
+- [x] 从 create-vite 模板改造成 MV3 扩展：清掉模板入口，manifest 收进 `manifest.config.ts`
+- [x] CRXJS 3 + Vite 8 打通，`popup` / `background` / `content` 三入口 `pnpm dev:ext` 与 `pnpm build:ext` 均可用
+- [x] `src/shared`：运行时地址、消息协议（`mediaforge:` 前缀）、探活请求
+- [x] dev server 固定 `127.0.0.1:5174`；`host_permissions` 由 `VITE_API_BASE_URL` / `VITE_WEB_BASE_URL` 编译期推导
+- [x] popup 用 Tailwind 4 + `@hdm/ui`，React Compiler 与 `apps/web` 一致；`oxlint` 0 warning
+- [x] headless Edge 端到端：popup 渲染 / 探活服务端（版本号回显）/ 内容脚本消息（3 图 1 视频）PASS
+- [ ] 业务功能：把页面图片/视频收进素材库（需要服务端新接口）
+- [ ] 打包 zip 与商店分发
+
+---
+
+## 迭代 21 — 字幕采集、字幕检索与时间点跳转
+
+> 计划：[`iterations/21-字幕采集与检索.md`](./iterations/21-字幕采集与检索.md) · ADR：D-067 · 报告：[`reports/2026-12-06-迭代21-字幕采集与检索验证.md`](./reports/2026-12-06-迭代21-字幕采集与检索验证.md)
+> 定位：下载的视频自动带字幕；按台词搜到视频并跳到那句台词；详情面板能真正播放
+
+- [x] 契约：`ASSET_CONTENT_PATH` / `ASSET_SUBTITLES_PATH` / `ASSET_SUBTITLE_BY_LANG_PATH` / `ASSET_SUBTITLE_FETCH_PATH` / `SUBTITLES_SEARCH_PATH` + `Subtitle*` DTO
+- [x] `assets/content.rs`：手写单段 Range（`a-b` / `a-` / `-n`）、206 + `Content-Range`、ETag/304、越界 416、流式写出不读全量；11 条单测
+- [x] `0008_subtitles.sql`：`asset_subtitles`（UNIQUE 语言）/ `subtitle_segments`（`start_ms` 索引）/ `subtitle_segments_fts`（`tokenize='trigram'`）
+- [x] `assets/subtitle.rs`：VTT/SRT 解析、清洗归一（去标签/实体/纯标点、重复行合并、重叠抬升、非法时长兜底）、落盘 `subtitles/{asset_id}.{lang}.vtt`、入库、索引先删后插；31 条单测
+- [x] 采集侧：`download_args` 加字幕参数（`--write-subs` / `--write-auto-subs` / `--sub-langs` / `--convert-subs`），字幕暂存目录 → 完成后 ingest 首选语言
+- [x] 手动补拉：`POST /api/assets/{id}/subtitles/fetch`（`created` / `none` / `exists` / 无来源 409 / 缺工具 409）
+- [x] 检索：`POST /api/subtitles/search`，全部词 ≥3 字符走 trigram MATCH，否则整句退 `LIKE` 兜底；命中拼前后各 1 条上下文
+- [x] 软删/硬删同时摘字幕 FTS + 片段 + 轨，并删 `.vtt`；还原不恢复字幕（设计）
+- [x] 前端：`AssetPlayer`（`<video>`/`<audio>` + 自绘字幕浮层 + `seek` 请求）、`SubtitleHits`（延迟检索 + 点击跳转）、详情面板字幕行与「获取字幕」
+- [x] 端到端：本地 HLS 走真实 yt-dlp（`subtitles/{id}.und.vtt` 落盘、2 条片段、`downloads/` 无残留）+ 无字幕视频仍成功
+- [x] CDP 14/14：命中区渲染 / 点开抽屉 / 打开即 `currentTime=0.547`（对应 `start_ms=547`）/ 浮层跟随播放
+- [x] 门禁：cargo test 4 / 34 / 254 全绿，clippy 0 warning，web build 通过，lint 0 error（8 条既有 warning）
+- [ ] 未做（明确记录）：B 站登录态拉 CC 字幕（需 cookie，涉及读浏览器数据，单独设计）；英文语料命中用例
+
+---
+
+## 迭代 20 — 浏览器扩展：侧栏资源嗅探与入库
+
+> 计划：[`iterations/20-浏览器扩展-侧栏嗅探与入库.md`](./iterations/20-浏览器扩展-侧栏嗅探与入库.md) · ADR：D-064（定位）、D-065（导入接口细节）、D-066（端口区间与探测）、D-068（侧栏与 DOM 嗅探）、D-070（网络嗅探与三路合并）、D-071（入库两路）
+> 定位：扩展只做「采集入口」，不复制素材库；侧栏为主入口，右键 + popup 为辅
+
+- [x] 契约：`IMPORT_URL_PATH` + `ImportUrlRequest/Response`；`ErrorResponse` 复用
+- [x] `assets/import.rs`：URL 校验（http/https、私网拒绝、重定向逐跳校验）、带 Referer/UA 下载、落 `imports/{yyyymm}/`、`scanner::process_file` 入库、`source_url` 回填、按 `source_url` + `fast_hash` 去重
+- [x] 错误码：`INVALID_URL` / `UNSUPPORTED_TYPE` / `FETCH_FAILED`（超限复用 `FILE_TOO_LARGE`）
+- [x] 验证：11 项单测 + HTTP 层错误码单测；真实服务端导入公网图片 201、重复导入 `deduped=true`、缩略图/主色/来源就绪
+- [x] `ServerConfig::embedded()` 改固定区间 3000–3010（`port_attempts` / `port_candidates()` / validate 后立刻绑端口）；`from_env()` 保持只试 `HDM_SERVER_PORT`
+- [x] 扩展端口发现：`API_CANDIDATES`（显式本机地址优先 + 3000–3010）+ 并行探测（1.5s/个、必须带 `version`）+ `chrome.storage` 记忆 + `force` 重扫；`host_permissions` 覆盖整段（12 条）；popup 显示实际地址 / 「已探测端口 x–y」
+- [x] 验证：3 项端口单测（区间、跳过占用、单端口占用报 `AddrInUse`）+ 端到端（测试区间 3040–3050：连 3045 → 换到 3050 后点「重新检测」自动跟随）+ 生产包连上真实运行的 3000（v0.1.0）
+- [x] 侧栏骨架：`side_panel.default_path` + `sidePanel` 权限、目标标签页解析（`windows.getCurrent` → `tabs.query`）、`tabs.onActivated/onUpdated` 跟随、连接横幅 / 空态 / 错态、popup「打开侧栏」入口
+- [x] DOM 嗅探：`content/sniff.ts`（img 的 srcset/picture/原图链接/data-src、video 的 src/source/poster、audio）、按 `kind|url` 去重、600 条上限、内联流与不可入库格式计数
+- [x] 列表与筛选：缩略图 / 类型 / 尺寸 / 域名、图片·视频·音频分类计数、「隐藏小图（<64px）」、60 条分页
+- [x] 验证：headless Edge 端到端（测试区间 3060–3070、假服务端 3065）7 条素材、srcset 取 1600w、外链原图、懒加载、小图过滤 4 条、类型筛选 5/1/1、切换标签页归零、`chrome.sidePanel.getOptions` 已注册
+- [x] 网络嗅探：`webRequest` 权限 + `background/network.ts`（`onHeadersReceived` 只观察、`frameId===0`/2xx/类型三过滤、`content-type` 判型、HLS 分片只计数、内存 Map + `storage.session` 镜像、导航/关页清理）
+- [x] 三路合并：`shared/merge.ts`（`kind|规范化 URL` 去重，`dom > network > performance`，体积只沿用高优先级来源）+ `content/sniff.ts` 收 `performance` 资源条目（首屏兜底）
+- [x] 侧栏：排序下拉（页面顺序/按大小/按尺寸）+「网络 / 性能」来源徽标 + 底部「额外发现 N 条 · 已忽略 N 个流分片」；`shared/keepalive.ts` 侧栏打开期间保活 worker（关闭即断开）
+- [x] 验证：headless Edge 端到端（测试区间 3060–3070）首屏 6 条 → 唤醒 worker 后新请求 → 9 条；无扩展名 CDN 图靠 `content-type` 认出并显示 200 KB；4MB 图按大小第一、800×600 按尺寸第一；流分片只计数；切页后记录清空
+- [x] 入库两路：图片 `POST /api/import/url`（并发 3 队列 + 单条状态机 `done/deduped/error`）、音视频 / 整页 `POST /api/collect/tasks` + 2s 轮询进度；所有 HTTP 只在 service worker 发（`background/api.ts`）
+- [x] 错误码翻译（`shared/errors.ts`）、右键菜单 4 项（`background/context-menu.ts` + `contextMenus` 权限）、最近入库 storage + toolbar 徽标、popup「最近入库」与采集进度、侧栏「全选 / 入库选中 / 采集本页」操作条与逐行状态徽标
+- [x] 验证：headless Edge 端到端（测试区间 3060–3070、假服务端 3065）30 项全 PASS——5 个 import 请求带 referer/file_name、并发峰值实测 3、3 已入库/1 已存在/1 失败且中文原因、已完成不重发只重试失败项、采集本页用页面地址建任务并轮询到完成、右键 4 项注册、360px 窄侧栏无溢出
+- [x] 验收 #2（真实链路）：独立数据目录 + 3065 真服务端 + 5 张公网图 + web 构建指向 3065，headless Edge 24 项 PASS——库内 5 条、5 条 `source_url` 对应原图、缩略图与主色异步结算完成后就绪、缩略图接口 200、web 端 5 张卡片缩略图全部真实解码；picsum 302 后的 CDN 直链被内容哈希判重（「已存在」），库内仍 5 条
+- [x] 验收 #4（真实链路）：真 B 站视频页 `BV1fp9dBpEwy` → 侧栏「采集本页」→ PATH 里的 yt-dlp 真下载，任务 `completed`/进度 1，popup 与侧栏显示「完成」；库内 `BV1fp9dBpEwy.mp4` 1.37 MB / 36.69s，`platform_source=哔哩哔哩`、缩略图就绪、web 可见（17 项 PASS）
+- [x] 验收 #8（压测）：250 图页面侧栏 444ms 嗅探完；DOM 恒定 60 行、40 步滚动 2ms、全选覆盖 250 条、两次展开到 120/180 行勾选不变（13 项 PASS）
+- [x] 修复 B 站首页封面漏识别（D-072）：`<picture>` 的 AVIF 只做预览、入库回退 WebP/JPEG；图片后缀正则放行 `jpg@672w_378h_1c_!web-home-common-cover` 这类 `@...` 尾缀；真 B 站首页侧栏 3 条 → 36 条，入库地址全为可解码格式（typecheck / lint / 真链路 PASS）
+- [x] 请求头透传（D-073）：`onSendHeaders` + `extraHeaders` 抓取 `referer/cookie/user-agent`，只在 SW 内存暂存、5 分钟过期；按 `thumbnailUrl` 找到浏览器实际请求的 AVIF 地址取头；契约新增可选 `cookie/user_agent`，服务端校验后逐跳使用、跨站重定向丢弃；防盗链真链路 5 项 PASS（12 单测 / clippy 0 warning）
+
+## 迭代 19 — 媒体元数据、来源地址与评分
+
+- [x] `0007_asset_source_rating.sql`：`source_url` / `rating` + 条件索引
+- [x] `assets/probe.rs`：`ffmpeg -i` 解析（时长/宽高/帧率/采样率/声道、旋转、attached_pic 跳过），8 条单测
+- [x] 探测挂在 `thumbnail` 任务上；失败不判任务失败
+- [x] 启动回填：视频/音频 `duration_ms IS NULL` 重新入队，`failed` 允许重试、`done` 不算豁免
+- [x] 采集入库回填 `source_url` 与 `platform_source`（只在为空时写）
+- [x] 评分 1–5 / 0 清除 / 非法值 400；`source_url` 只认 http(s)
+- [x] 详情面板：`采样率` 行、`评分` 星标、「来源链接」输入 + 外链按钮
+- [x] 端到端：3 个历史 mp4 回填成功，新下载带来源，CDP 15/15
+
+## 迭代 22 — 本地 ASR 与字幕语义检索
+
+- [x] 契约：`SubtitleSearchRequest.semantic` / `SubtitleHitDTO.score` / `semantic_engine = subtitle` / `TranscribeStartResponse` / `TranscribeStatusDTO`；`types.ts` 手写镜像
+- [x] 工具层：`ToolId::Whisper`（最近 15 个 release 挑带 `whisper-bin-x64.zip` 的、`extract_bundle` 整包平铺 exe + DLL、digest 校验）+ `ModelRole::AsrWhisper` / `whisper-small-q5_1` 进 catalog；`EnabledModelDir` 新增 `enabled_file` / `is_role_enabled`
+- [x] 转写任务：`JOB_TRANSCRIBE`（优先级 6、并发 1）+ ffmpeg 抽 16k 单声道 + whisper-cli `-l auto` 抓语言 + `ingest_file(source="asr")`；`POST/GET /api/assets/{id}/subtitles/transcribe`；启动时清 `tmp/asr`
+- [x] `0009_subtitle_windows.sql` + 窗口合并（≤12s / ≤120 字）+ `JOB_EMBED_SUBTITLE` + 字幕语义检索 + `/api/search engine=subtitle`（按 asset 取 max）
+- [x] 前端：详情面板「本地转写」+ 状态轮询 + 缺依赖提示；命中区字面/语义切换 + 分数；语义引擎组加「台词」
+- [x] 软删 / 硬删清 `subtitle_windows`；字幕变更自动入队窗口编码；`Db::write` 不重入
+- [x] 静音保护：`wav_is_silent_sync` 扫 PCM 峰值，纯静音 `skipped=silent_audio`，不写幻觉字幕（D-069 第 13 条）
+- [x] 端到端：真实安装 whisper 1.9.6 / ggml-small-q5_1；11s 视频 16s 转写完成；字面 6 组 + 语义 5 组 + 引擎对照；缺依赖 / 503 / 静音 / 软删 / 重启幂等全验
+- [x] CDP 18/18（含「字面 0 条 → 点语义命中 0.665」「点本地转写走完整状态机」「台词引擎选中」）
+- [x] 门禁：`cargo test` 4 / 41 / 265、clippy 0 warning、web build、lint 0 error；验证报告 `docs/reports/2026-12-06-迭代22-本地ASR与字幕语义检索验证.md`
+- [ ] 明确未做：`assets_fts.transcript` 未灌台词文本、跨语言检索、词级时间戳、说话人分离、GPU 包、校正 UI、B 站登录态 CC 字幕

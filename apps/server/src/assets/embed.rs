@@ -82,7 +82,7 @@ pub fn packing_f32_le(values: &[f32]) -> Vec<u8> {
 }
 
 pub fn unpacking_f32_le(bytes: &[u8]) -> Option<Vec<f32>> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 4);
@@ -119,6 +119,21 @@ pub async fn upsert_embedding(
         .bind(&now)
         .execute(&pool)
         .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 删掉某素材在指定模型下的向量（描述被清空、或编码期间描述又变了时用）。
+pub async fn delete_embedding(db: &Db, asset_id: &str, model_id: &str) -> anyhow::Result<()> {
+    let asset_id = asset_id.to_string();
+    let model_id = model_id.to_string();
+    db.write(move |pool| async move {
+        sqlx::query("DELETE FROM asset_embeddings WHERE asset_id = ? AND model_id = ?")
+            .bind(&asset_id)
+            .bind(&model_id)
+            .execute(&pool)
+            .await?;
         Ok(())
     })
     .await
@@ -235,6 +250,7 @@ pub async fn enqueue_embed_backfill(
            AND NOT EXISTS (
                SELECT 1 FROM analysis_jobs j
                WHERE j.asset_id = a.id AND j.job_type = ?
+                 AND j.state IN ('pending', 'running')
            )
          ORDER BY a.created_at ASC
          LIMIT ?",
@@ -292,4 +308,82 @@ pub fn rank_by_query(
         None => items.to_vec(),
     };
     top_k(query, &filtered, k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn fixture() -> Db {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("embed.db");
+        let db = Db::connect(&path).await.unwrap();
+        std::mem::forget(dir);
+        db
+    }
+
+    async fn insert_image(db: &Db, id: &str) {
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO assets (id, file_path, file_name, extension, usage_status, created_at, updated_at)
+             VALUES (?, ?, ?, 'png', 0, ?, ?)",
+        )
+        .bind(id)
+        .bind(format!("C:/lib/{id}.png"))
+        .bind(format!("{id}.png"))
+        .bind(&now)
+        .bind(&now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn insert_job(db: &Db, asset_id: &str, state: &str, result: &str) {
+        sqlx::query(
+            "INSERT INTO analysis_jobs (id, asset_id, job_type, state, priority, attempts, result_json, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(asset_id)
+        .bind(JOB_EMBED)
+        .bind(state)
+        .bind(EMBED_PRIORITY)
+        .bind(result)
+        .bind(now_rfc3339())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn backfill_ignores_finished_skipped_job() {
+        let db = fixture().await;
+        insert_image(&db, "a").await;
+        // CLIP 未装时的历史任务：done + skipped，不该把素材永久钉死在“已处理”。
+        insert_job(&db, "a", "done", "{\"skipped\":\"clip_disabled\"}").await;
+
+        assert_eq!(enqueue_embed_backfill(&db, "clip", 100).await.unwrap(), 1);
+
+        // 已补向量后不再重复入队。
+        sqlx::query(
+            "INSERT INTO asset_embeddings (asset_id, model_id, dim, embedding, updated_at)
+             VALUES ('a', 'clip', 2, X'0000000000000040', '2026-01-01T00:00:00Z')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE analysis_jobs SET state = 'done' WHERE asset_id = 'a'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(enqueue_embed_backfill(&db, "clip", 100).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn backfill_still_respects_active_job() {
+        let db = fixture().await;
+        insert_image(&db, "a").await;
+        insert_job(&db, "a", "pending", "null").await;
+        assert_eq!(enqueue_embed_backfill(&db, "clip", 100).await.unwrap(), 0);
+    }
 }

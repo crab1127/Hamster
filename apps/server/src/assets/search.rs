@@ -10,11 +10,13 @@
 //! 写路径的约定：标签 / 扫描器在各自的 `Db::write` 闭包里调用 `*_in` 版本（接收
 //! `&SqlitePool`）。`Db::write` 不可重入，绝不能在这些闭包里再调用 [`reindex_asset`]。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use hdm_api_contract::{AssetListResponse, SearchIdsResponse, SearchRequest, SortField, SortOrder};
+use hdm_api_contract::{
+    AssetListResponse, SearchIdsResponse, SearchRequest, SemanticEngine, SortField, SortOrder,
+};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::{
@@ -25,6 +27,7 @@ use crate::{
 
 use super::db::{order_clause, ASSET_COLUMNS};
 use super::embed::ClipService;
+use super::text_embed::TextEmbedService;
 
 /// 每页默认条数与上限。
 pub const DEFAULT_PAGE_SIZE: i64 = 50;
@@ -39,6 +42,8 @@ pub struct SearchFilter {
     pub semantic_query: Option<String>,
     /// 以素材 embedding 找相似。
     pub similar_to_asset_id: Option<String>,
+    /// 语义向量空间（D-059）：`clip` 看图，`text` 看描述。
+    pub engine: SemanticEngine,
     /// 标签名，AND 语义。
     pub tags: Vec<String>,
     pub extensions: Vec<String>,
@@ -107,6 +112,13 @@ impl SearchFilter {
             .filter(|value| !value.is_empty())
             .map(str::to_string);
 
+        // 以图搜图恒走 CLIP：文本模型没有图像塔，强行指定 text 也只能忽略。
+        let engine = if similar_to_asset_id.is_some() {
+            SemanticEngine::Clip
+        } else {
+            request.semantic_engine.unwrap_or_default()
+        };
+
         // 语义优先：有 semantic / similar 时不再走 FTS。
         let fts = if semantic_query.is_some() || similar_to_asset_id.is_some() {
             None
@@ -122,6 +134,7 @@ impl SearchFilter {
             fts,
             semantic_query,
             similar_to_asset_id,
+            engine,
             tags: normalize_strings(request.tags, false),
             extensions: normalize_strings(request.extensions, true),
             min_width: request.min_width,
@@ -374,18 +387,21 @@ pub async fn execute_search(
     db: &Db,
     request: SearchRequest,
 ) -> Result<AssetListResponse, ApiError> {
-    execute_search_with_clip(db, request, None).await
+    execute_search_with_engines(db, request, None, None).await
 }
 
-/// 带 CLIP 的搜索入口；语义检索需要 `clip`。
-pub async fn execute_search_with_clip(
+/// 带推理服务的搜索入口：`clip` 供图像/跨模态语义，`text` 供描述向量语义（D-059）。
+///
+/// 两个引擎按 `filter.engine` 二选一，互不融合；未选中的那个可以是 `None`。
+pub async fn execute_search_with_engines(
     db: &Db,
     request: SearchRequest,
     clip: Option<Arc<ClipService>>,
+    text: Option<Arc<TextEmbedService>>,
 ) -> Result<AssetListResponse, ApiError> {
     let filter = SearchFilter::from_request(request)?;
     if filter.is_semantic() {
-        return execute_semantic_search(db, &filter, clip).await;
+        return execute_semantic_search(db, &filter, clip, text).await;
     }
 
     let (rows, total) = run_search(db, &filter).await?;
@@ -403,26 +419,27 @@ async fn execute_semantic_search(
     db: &Db,
     filter: &SearchFilter,
     clip: Option<Arc<ClipService>>,
+    text: Option<Arc<TextEmbedService>>,
 ) -> Result<AssetListResponse, ApiError> {
-    let ranked = semantic_rank(db, filter, clip).await?;
+    let ranked = semantic_rank(db, filter, clip, text).await?;
     let total = ranked.len() as i64;
     let start = filter.offset().max(0) as usize;
     let end = (start + filter.page_size as usize).min(ranked.len());
-    let page_ids: Vec<String> = if start >= ranked.len() {
-        Vec::new()
+    let page: &[(String, f32)] = if start >= ranked.len() {
+        &[]
     } else {
-        ranked[start..end]
-            .iter()
-            .map(|(id, _)| id.clone())
-            .collect()
+        &ranked[start..end]
     };
+    let page_ids: Vec<String> = page.iter().map(|(id, _)| id.clone()).collect();
 
     let rows = if page_ids.is_empty() {
         Vec::new()
     } else {
         load_assets_by_ids_ordered(db, &page_ids).await?
     };
-    let items = super::dto::load_asset_dtos(db, &rows).await?;
+    let mut items = super::dto::load_asset_dtos(db, &rows).await?;
+    // 分数只在语义分支存在；按 id 回填，顺序以 `ranked` 为准（DTO 顺序来自 IN 查询）。
+    attach_scores(&mut items, page);
 
     Ok(AssetListResponse {
         items,
@@ -432,42 +449,148 @@ async fn execute_semantic_search(
     })
 }
 
+/// 把「id → 相似度」贴到本页 DTO 上；找不到对应行的 id 保持 `None`（理论上不会发生）。
+fn attach_scores(items: &mut [hdm_api_contract::AssetDTO], page: &[(String, f32)]) {
+    let scores: HashMap<&str, f32> = page.iter().map(|(id, score)| (id.as_str(), *score)).collect();
+    for item in items {
+        item.score = scores.get(item.id.as_str()).copied();
+    }
+}
+
+/// 按 `filter.engine` 选向量空间，算出 query 向量后与候选集整体排序。
+///
+/// 两个引擎的候选集相同（都来自同一套 WHERE），区别只在 `model_id` 与 query 来源：
+/// `text` 只对**有描述**的素材建了向量，所以未描述素材天然不在结果里。
 async fn semantic_rank(
     db: &Db,
     filter: &SearchFilter,
     clip: Option<Arc<ClipService>>,
+    text: Option<Arc<TextEmbedService>>,
 ) -> Result<Vec<(String, f32)>, ApiError> {
-    let clip = clip.ok_or(ApiError::ModelNotReady)?;
-    if !clip.is_clip_enabled() {
-        return Err(ApiError::ModelNotReady);
-    }
-
-    let model_id = clip
-        .enabled_model_id()
-        .map_err(ApiError::Internal)?
-        .ok_or(ApiError::ModelNotReady)?;
-
-    let query_vec = if let Some(text) = &filter.semantic_query {
-        let text = text.clone();
-        let clip = Arc::clone(&clip);
-        tokio::task::spawn_blocking(move || clip.encode_text(&text))
-            .await
-            .map_err(|error| ApiError::Internal(anyhow::anyhow!("语义编码 panic: {error}")))?
-            .map_err(|_| ApiError::ModelNotReady)?
-    } else if let Some(asset_id) = &filter.similar_to_asset_id {
-        super::embed::load_embedding(db, asset_id, &model_id)
-            .await?
-            .ok_or_else(|| {
-                ApiError::InvalidRequest("该素材尚无向量，请等待 embed 完成".into())
-            })?
-    } else {
-        return Err(ApiError::InvalidFilter);
+    let (model_id, query_vec) = match filter.engine {
+        // 字幕窗口向量（迭代 22 / D-069）：query 仍用文本模型编码，
+        // 但候选集来自 `subtitle_windows`，在 `rank_by_subtitle_windows` 里单独排序。
+        SemanticEngine::Subtitle => {
+            let service = text.ok_or(ApiError::ModelNotReady)?;
+            if !service.is_enabled() {
+                return Err(ApiError::ModelNotReady);
+            }
+            let model_id = service
+                .enabled_model_id()
+                .map_err(ApiError::Internal)?
+                .ok_or(ApiError::ModelNotReady)?;
+            let query = filter
+                .semantic_query
+                .clone()
+                .ok_or(ApiError::InvalidFilter)?;
+            let query_vec = tokio::task::spawn_blocking(move || service.encode_query(&query))
+                .await
+                .map_err(|error| ApiError::Internal(anyhow::anyhow!("文本编码 panic: {error}")))?
+                .map_err(|_| ApiError::ModelNotReady)?;
+            (model_id, query_vec)
+        }
+        SemanticEngine::Text => {
+            let service = text.ok_or(ApiError::ModelNotReady)?;
+            if !service.is_enabled() {
+                return Err(ApiError::ModelNotReady);
+            }
+            let model_id = service
+                .enabled_model_id()
+                .map_err(ApiError::Internal)?
+                .ok_or(ApiError::ModelNotReady)?;
+            let query = filter
+                .semantic_query
+                .clone()
+                .ok_or(ApiError::InvalidFilter)?;
+            let query_vec = tokio::task::spawn_blocking(move || service.encode_query(&query))
+                .await
+                .map_err(|error| ApiError::Internal(anyhow::anyhow!("文本编码 panic: {error}")))?
+                .map_err(|_| ApiError::ModelNotReady)?;
+            (model_id, query_vec)
+        }
+        SemanticEngine::Clip => {
+            let clip = clip.ok_or(ApiError::ModelNotReady)?;
+            if !clip.is_clip_enabled() {
+                return Err(ApiError::ModelNotReady);
+            }
+            let model_id = clip
+                .enabled_model_id()
+                .map_err(ApiError::Internal)?
+                .ok_or(ApiError::ModelNotReady)?;
+            let query_vec = if let Some(text) = &filter.semantic_query {
+                let text = text.clone();
+                let clip = Arc::clone(&clip);
+                tokio::task::spawn_blocking(move || clip.encode_text(&text))
+                    .await
+                    .map_err(|error| ApiError::Internal(anyhow::anyhow!("语义编码 panic: {error}")))?
+                    .map_err(|_| ApiError::ModelNotReady)?
+            } else if let Some(asset_id) = &filter.similar_to_asset_id {
+                super::embed::load_embedding(db, asset_id, &model_id)
+                    .await?
+                    .ok_or_else(|| {
+                        ApiError::InvalidRequest("该素材尚无向量，请等待 embed 完成".into())
+                    })?
+            } else {
+                return Err(ApiError::InvalidFilter);
+            };
+            (model_id, query_vec)
+        }
     };
 
+    if filter.engine == SemanticEngine::Subtitle {
+        return rank_pairs_by_window(db, filter, &model_id, &query_vec).await;
+    }
+    rank_in_model_space(db, filter, &model_id, query_vec).await
+}
+
+/// 字幕窗口空间的素材级排序：窗口分数按素材取 **max**（D-069 第 11 条）。
+///
+/// 与 `rank_in_model_space` 的区别只在候选来源：素材向量是「素材一份」，
+/// 窗口向量是「一段话一份」，所以要先按素材聚合（取 max），候选集仍受同一套 `WHERE` 约束。
+async fn rank_pairs_by_window(
+    db: &Db,
+    filter: &SearchFilter,
+    model_id: &str,
+    query_vec: &[f32],
+) -> Result<Vec<(String, f32)>, ApiError> {
+    let candidate_ids = run_search_ids(db, filter).await?.ids;
+    let candidate_set: HashSet<String> = candidate_ids.into_iter().collect();
+
+    let windows = super::subtitle::load_window_vectors(db.pool(), model_id)
+        .await
+        .map_err(|error| ApiError::Internal(error.into()))?;
+
+    let mut best: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
+    for window in windows {
+        if !candidate_set.contains(&window.asset_id) {
+            continue;
+        }
+        let score = model_runtime::cosine_similarity(query_vec, &window.embedding);
+        // 阈值同字幕级：低于噪声线的窗口不参与聚合，否则「最不像的那段」也能把素材顶上来。
+        if score < super::subtitle::SEMANTIC_MIN_SCORE {
+            continue;
+        }
+        best.entry(window.asset_id)
+            .and_modify(|current| *current = current.max(score))
+            .or_insert(score);
+    }
+
+    let mut ranked: Vec<(String, f32)> = best.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(ranked)
+}
+
+/// 在指定 `model_id` 的向量空间里对候选集排序。
+async fn rank_in_model_space(
+    db: &Db,
+    filter: &SearchFilter,
+    model_id: &str,
+    query_vec: Vec<f32>,
+) -> Result<Vec<(String, f32)>, ApiError> {
     let candidate_ids = run_search_ids(db, filter).await?.ids;
     let candidate_set: HashSet<&str> = candidate_ids.iter().map(String::as_str).collect();
 
-    let all = super::embed::load_embeddings_for_model(db, &model_id).await?;
+    let all = super::embed::load_embeddings_for_model(db, model_id).await?;
     let items: Vec<(String, Vec<f32>)> = all
         .into_iter()
         .filter(|(id, _)| candidate_set.contains(id.as_str()))
@@ -532,17 +655,19 @@ pub async fn execute_search_ids(
     db: &Db,
     request: SearchRequest,
 ) -> Result<SearchIdsResponse, ApiError> {
-    execute_search_ids_with_clip(db, request, None).await
+    execute_search_ids_with_engines(db, request, None, None).await
 }
 
-pub async fn execute_search_ids_with_clip(
+/// 「按筛选全选」的双引擎版本，语义模式下与 `/api/search` 完全同序同集。
+pub async fn execute_search_ids_with_engines(
     db: &Db,
     request: SearchRequest,
     clip: Option<Arc<ClipService>>,
+    text: Option<Arc<TextEmbedService>>,
 ) -> Result<SearchIdsResponse, ApiError> {
     let filter = SearchFilter::from_request(request)?;
     if filter.is_semantic() {
-        let ranked = semantic_rank(db, &filter, clip).await?;
+        let ranked = semantic_rank(db, &filter, clip, text).await?;
         let ids: Vec<String> = ranked.into_iter().map(|(id, _)| id).collect();
         let total = ids.len() as i64;
         return Ok(SearchIdsResponse { ids, total });
@@ -1039,6 +1164,123 @@ mod tests {
             execute_search_ids(&fx.db, request).await,
             Err(ApiError::InvalidFilter)
         ));
+    }
+
+    #[test]
+    fn semantic_engine_defaults_to_clip_and_falls_back() {
+        // 缺省 clip
+        let filter = SearchFilter::from_request(SearchRequest::default()).unwrap();
+        assert_eq!(filter.engine, SemanticEngine::Clip);
+
+        // 显式 text
+        let request: SearchRequest =
+            serde_json::from_str(r#"{"semantic_query":"女","semantic_engine":"text"}"#).unwrap();
+        assert_eq!(
+            SearchFilter::from_request(request).unwrap().engine,
+            SemanticEngine::Text
+        );
+
+        // 非法值回落 clip，不报 400
+        let request: SearchRequest =
+            serde_json::from_str(r#"{"semantic_query":"女","semantic_engine":"bge"}"#).unwrap();
+        assert_eq!(
+            SearchFilter::from_request(request).unwrap().engine,
+            SemanticEngine::Clip
+        );
+    }
+
+    #[test]
+    fn similar_to_asset_always_uses_clip() {
+        // 文本模型没有图像塔：即便前端传了 text，也强制回 clip。
+        let request: SearchRequest =
+            serde_json::from_str(r#"{"similar_to_asset_id":"abc","semantic_engine":"text"}"#)
+                .unwrap();
+        let filter = SearchFilter::from_request(request).unwrap();
+        assert_eq!(filter.engine, SemanticEngine::Clip);
+    }
+
+    #[tokio::test]
+    async fn text_engine_without_model_is_not_ready() {
+        let fx = fixture().await;
+        let request: SearchRequest =
+            serde_json::from_str(r#"{"semantic_query":"女","semantic_engine":"text"}"#).unwrap();
+
+        // 没注入服务（等价于进程里没有文本模型入口）
+        assert!(matches!(
+            execute_search_with_engines(&fx.db, request.clone(), None, None).await,
+            Err(ApiError::ModelNotReady)
+        ));
+
+        // 注入了服务但模型未启用，同样是 MODEL_NOT_READY，而不是 500
+        let models = std::sync::Arc::new(
+            model_runtime::ModelManager::open(fx._dir.path().join("models")).unwrap(),
+        );
+        let text = std::sync::Arc::new(super::super::text_embed::TextEmbedService::new(models));
+        assert!(matches!(
+            execute_search_with_engines(&fx.db, request, None, Some(text)).await,
+            Err(ApiError::ModelNotReady)
+        ));
+    }
+
+    #[tokio::test]
+    async fn text_engine_only_returns_described_assets() {
+        let fx = fixture().await;
+        let described = insert_asset(&fx.db, "a.png", "png", 100, 10, None).await;
+        let bare = insert_asset(&fx.db, "b.png", "png", 100, 10, None).await;
+        // 只有 described 有向量行：模拟「写了描述才有 embed_text」。
+        super::super::embed::upsert_embedding(&fx.db, &described, "bge", 2, &[1.0, 0.0])
+            .await
+            .unwrap();
+
+        let candidate_ids = run_search_ids(
+            &fx.db,
+            &SearchFilter::from_request(SearchRequest::default()).unwrap(),
+        )
+        .await
+        .unwrap()
+        .ids;
+        assert_eq!(candidate_ids.len(), 2, "候选集是全部未删除素材");
+
+        let model_rows = super::super::embed::load_embeddings_for_model(&fx.db, "bge")
+            .await
+            .unwrap();
+        assert_eq!(model_rows.len(), 1);
+        assert_eq!(model_rows[0].0, described);
+        assert!(!model_rows.iter().any(|(id, _)| id == &bare));
+
+        // 空向量空间（模型未建任何向量）时不应报错，只是 total=0。
+        let empty = super::super::embed::load_embeddings_for_model(&fx.db, "other")
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
+    }
+
+    /// 分数只贴在语义分支的 DTO 上，且按 id 对应、不因 IN 查询的行序错位。
+    #[tokio::test]
+    async fn semantic_scores_are_attached_by_id() {
+        use super::super::dto;
+
+        let fx = fixture().await;
+        let first = insert_asset(&fx.db, "portrait.png", "png", 100, 10, None).await;
+        let second = insert_asset(&fx.db, "city.png", "png", 100, 10, None).await;
+
+        // 模拟语义页：第二名的分数高于第一行（故意反转行序验证按 id 对齐）
+        let rows = load_assets_by_ids_ordered(&fx.db, &[first.clone(), second.clone()])
+            .await
+            .unwrap();
+        let mut items = dto::load_asset_dtos(&fx.db, &rows).await.unwrap();
+        attach_scores(
+            &mut items,
+            &[(second.clone(), 0.91), (first.clone(), 0.42)],
+        );
+
+        assert_eq!(items[0].file_name, "portrait.png");
+        assert_eq!(items[0].score, Some(0.42));
+        assert_eq!(items[1].score, Some(0.91));
+
+        // 关键词 / 普通列表不带分数
+        let plain = search(&fx.db, "{}").await;
+        assert!(plain.items.iter().all(|item| item.score.is_none()));
     }
 
     #[test]

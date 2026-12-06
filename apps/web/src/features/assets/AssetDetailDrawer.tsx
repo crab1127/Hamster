@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   FolderOpen,
   ImageOff,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,6 +30,7 @@ import {
 } from "@hdm/ui/components/sheet";
 import { assetsApi, tagsApi } from "@/api/assets";
 import type { AssetDTO, TagDTO } from "@/api/types";
+import { AssetPlayer, type SeekRequest } from "@/features/assets/AssetPlayer";
 import { useAsset } from "@/features/assets/hooks";
 import { TagPicker } from "@/features/tags/TagPicker";
 import { isDesktop, revealPath } from "@/lib/desktop";
@@ -52,6 +54,8 @@ interface AssetDetailDrawerProps {
   tags: TagDTO[];
   /** 以当前素材找相似（G2）。 */
   onFindSimilar?: (assetId: string) => void;
+  /** 字幕检索命中后要跳转的时间点（迭代 21）。 */
+  seek?: SeekRequest | null;
 }
 
 function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
@@ -63,6 +67,74 @@ function MetaRow({ label, children }: { label: string; children: React.ReactNode
   );
 }
 
+const STAR_VALUES = [1, 2, 3, 4, 5];
+
+/** 1–5 星评分。点同一颗星 = 清除（与服务端「0 表示清除」一致）。 */
+function RatingStars({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: number;
+  disabled?: boolean;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <div className="flex items-center gap-0.5" role="group" aria-label="评分">
+      {STAR_VALUES.map((star) => {
+        const active = star <= value;
+        return (
+          <button
+            key={star}
+            type="button"
+            data-testid={`asset-rating-${star}`}
+            aria-label={`${star} 星`}
+            aria-pressed={active}
+            title={active ? "点同一颗星可清除评分" : `打 ${star} 星`}
+            disabled={disabled}
+            onClick={() => onChange(star === value ? 0 : star)}
+            className="p-0.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+          >
+            <Star
+              className={active ? "size-4 fill-amber-400 text-amber-500" : "size-4"}
+              aria-hidden
+            />
+          </button>
+        );
+      })}
+      {value > 0 ? (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onChange(0)}
+          className="ml-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+        >
+          清除
+        </button>
+      ) : (
+        <span className="ml-1 text-[11px] text-muted-foreground">未评分</span>
+      )}
+    </div>
+  );
+}
+
+/** 来源链接只认 http(s)：与服务端 `normalize_source_url` 同规则，先拦一道再发请求。 */
+function isHttpUrl(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return lower.startsWith("http://") || lower.startsWith("https://");
+}
+
+/** 声道数 → 人话。 */
+function channelLabel(channels: number): string {
+  if (channels === 1) {
+    return "单声道";
+  }
+  if (channels === 2) {
+    return "立体声";
+  }
+  return `${channels} 声道`;
+}
+
 /** 详情抽屉：大图 + 元数据 + 标签 + 状态/来源 + 定位文件。 */
 export function AssetDetailDrawer({
   assetId,
@@ -72,14 +144,35 @@ export function AssetDetailDrawer({
   baseUrl,
   tags,
   onFindSimilar,
+  seek,
 }: AssetDetailDrawerProps) {
   const queryClient = useQueryClient();
   const asset = useAsset(assetId);
   const [broken, setBroken] = useState(false);
   const [sourceDraft, setSourceDraft] = useState("");
+  const [sourceUrlDraft, setSourceUrlDraft] = useState("");
   const [descriptionDraft, setDescriptionDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** 转写的缺依赖提示（no_tool / no_model）或服务端补充说明。 */
+  const [transcribeHint, setTranscribeHint] = useState<string | null>(null);
+
+  const subtitleTracks = useQuery({
+    queryKey: ["subtitles", assetId],
+    queryFn: () => assetsApi.subtitles(assetId as string),
+    enabled: Boolean(assetId),
+  });
+
+  const transcribeStatus = useQuery({
+    queryKey: ["subtitles", "transcribe", assetId],
+    queryFn: ({ signal }) => assetsApi.transcribeStatus(assetId as string, signal),
+    enabled: Boolean(assetId),
+    refetchInterval: (query) => {
+      const state = query.state.data?.state;
+      return state === "pending" || state === "running" ? 2000 : false;
+    },
+    retry: false,
+  });
 
   const current: AssetDTO | undefined = asset.data;
   const availableTags = tags.filter(
@@ -93,7 +186,9 @@ export function AssetDetailDrawer({
     setBroken(false);
     setError(null);
     setConfirmDelete(false);
+    setTranscribeHint(null);
     setSourceDraft(current?.platform_source ?? "");
+    setSourceUrlDraft(current?.source_url ?? "");
     setDescriptionDraft(current?.description ?? "");
   }
 
@@ -101,6 +196,7 @@ export function AssetDetailDrawer({
   useEffect(() => {
     if (current && current.id === assetId) {
       setSourceDraft(current.platform_source ?? "");
+      setSourceUrlDraft(current.source_url ?? "");
       setDescriptionDraft(current.description ?? "");
     }
   }, [assetId, current]);
@@ -126,8 +222,33 @@ export function AssetDetailDrawer({
       usage_status?: number;
       platform_source?: string;
       description?: string;
+      source_url?: string;
+      rating?: number;
     }) => assetsApi.update(assetId as string, patch),
     onSuccess: refresh,
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const fetchSubtitleMutation = useMutation({
+    mutationFn: () => assetsApi.fetchSubtitles(assetId as string),
+    onSuccess: (result) => {
+      if (result.status === "none") {
+        setError("原站这个视频没有字幕；可以点「本地转写」用本地模型生成。");
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ["subtitles", assetId] });
+    },
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  /** 本地 whisper 转写：只入队，状态靠下面的轮询跟进（迭代 22 / D-069）。 */
+  const transcribeMutation = useMutation({
+    mutationFn: () => assetsApi.transcribeSubtitles(assetId as string),
+    onSuccess: (result) => {
+      setError(null);
+      setTranscribeHint(result.message ?? null);
+      void transcribeStatus.refetch();
+    },
     onError: (cause) => setError(describeError(cause)),
   });
 
@@ -143,6 +264,18 @@ export function AssetDetailDrawer({
       setError(describeError(cause));
     },
   });
+
+  // 转写完成后字幕轨才出现；按 state / finished_at 变化触发，别让 2s 轮询反复刷列表。
+  useEffect(() => {
+    if (transcribeStatus.data?.state === "done") {
+      void queryClient.invalidateQueries({ queryKey: ["subtitles", assetId] });
+    }
+  }, [
+    transcribeStatus.data?.state,
+    transcribeStatus.data?.finished_at,
+    assetId,
+    queryClient,
+  ]);
 
   const index = assetId ? orderedIds.indexOf(assetId) : -1;
   const hasPrev = index > 0;
@@ -170,6 +303,25 @@ export function AssetDetailDrawer({
   }, [assetId, hasNext, hasPrev, index, onNavigate, orderedIds]);
 
   const isImage = current?.mime_type?.startsWith("image/") ?? false;
+  const extension = (current?.extension ?? "").toLowerCase();
+  const playable =
+    Boolean(current?.mime_type?.startsWith("video/") || current?.mime_type?.startsWith("audio/")) ||
+    ["mp4", "webm", "mkv", "mov", "avi", "m4v", "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"].includes(
+      extension,
+    );
+  const track = subtitleTracks.data?.[0];
+  const transcribeState = transcribeStatus.data?.state ?? "none";
+  const isTranscribing = transcribeState === "pending" || transcribeState === "running";
+  const transcribeLabel =
+    transcribeState === "pending"
+      ? "排队中…"
+      : transcribeState === "running"
+        ? "正在本地转写（几分钟，取决于时长）…"
+        : transcribeState === "done"
+          ? "已完成（字幕已生成）"
+          : transcribeState === "failed"
+            ? `失败：${transcribeStatus.data?.error ?? "未知原因"}`
+            : "未转写";
 
   return (
     <>
@@ -211,7 +363,9 @@ export function AssetDetailDrawer({
 
           <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="flex h-56 items-center justify-center border-b border-border bg-muted">
-              {current && baseUrl && current.has_thumbnail && !broken ? (
+              {current && baseUrl && playable ? (
+                <AssetPlayer asset={current} baseUrl={baseUrl} seek={seek ?? null} />
+              ) : current && baseUrl && current.has_thumbnail && !broken ? (
                 <img
                   src={assetsApi.thumbnailUrl(baseUrl, current.id, "large")}
                   alt={current.file_name}
@@ -248,6 +402,73 @@ export function AssetDetailDrawer({
                   {current?.duration_ms ? formatDuration(current.duration_ms) : "—"}
                 </MetaRow>
                 <MetaRow label="帧率">{current?.fps ? `${current.fps.toFixed(2)} fps` : "—"}</MetaRow>
+                {current?.sample_rate ? (
+                  <MetaRow label="采样率">
+                    {(current.sample_rate / 1000).toFixed(1)} kHz
+                    {current.channels ? ` · ${channelLabel(current.channels)}` : ""}
+                  </MetaRow>
+                ) : null}
+                {playable ? (
+                  <>
+                    <MetaRow label="字幕">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span data-testid="asset-subtitle-summary">
+                          {track ? `${track.lang} · ${track.segment_count} 条` : "无"}
+                        </span>
+                        {current?.source_url ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            data-testid="asset-subtitle-fetch"
+                            disabled={fetchSubtitleMutation.isPending}
+                            onClick={() => {
+                              setError(null);
+                              fetchSubtitleMutation.mutate();
+                            }}
+                          >
+                            {fetchSubtitleMutation.isPending
+                              ? "拉取中…"
+                              : track
+                                ? "重新获取"
+                                : "获取字幕"}
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">
+                            没有来源链接，无法回原站拉字幕
+                          </span>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          data-testid="asset-subtitle-transcribe"
+                          disabled={transcribeMutation.isPending || isTranscribing}
+                          title="用本地 whisper.cpp 把音轨转成带时间轴的字幕"
+                          onClick={() => {
+                            setError(null);
+                            transcribeMutation.mutate();
+                          }}
+                        >
+                          {transcribeMutation.isPending || isTranscribing
+                            ? "转写中…"
+                            : track
+                              ? "重新转写"
+                              : "本地转写"}
+                        </Button>
+                      </span>
+                    </MetaRow>
+                    <MetaRow label="转写">
+                      <span
+                        data-testid="asset-transcribe-status"
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <span>{transcribeLabel}</span>
+                        {transcribeHint ? (
+                          <span className="text-destructive">{transcribeHint}</span>
+                        ) : null}
+                      </span>
+                    </MetaRow>
+                  </>
+                ) : null}
                 <MetaRow label="导入">{formatDate(current?.created_at)}</MetaRow>
                 {current?.color_palette && current.color_palette.length > 0 && (
                   <MetaRow label="主色">
@@ -266,6 +487,17 @@ export function AssetDetailDrawer({
                     </span>
                   </MetaRow>
                 )}
+              </section>
+
+              <section>
+                <h3 className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+                  评分
+                </h3>
+                <RatingStars
+                  value={current?.rating ?? 0}
+                  disabled={!current || updateMutation.isPending}
+                  onChange={(next) => updateMutation.mutate({ rating: next })}
+                />
               </section>
 
               <section>
@@ -374,6 +606,46 @@ export function AssetDetailDrawer({
                     }}
                     className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
                   />
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="w-16 shrink-0 text-muted-foreground">来源链接</span>
+                  <input
+                    value={sourceUrlDraft}
+                    aria-label="来源链接"
+                    data-testid="asset-source-url"
+                    placeholder="https://www.bilibili.com/video/…"
+                    onChange={(event) => setSourceUrlDraft(event.target.value)}
+                    onBlur={() => {
+                      const next = sourceUrlDraft.trim();
+                      if (next === (current?.source_url ?? "")) {
+                        return;
+                      }
+                      if (next !== "" && !isHttpUrl(next)) {
+                        setError("来源链接必须以 http:// 或 https:// 开头");
+                        return;
+                      }
+                      setError(null);
+                      updateMutation.mutate({ source_url: next });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                      }
+                    }}
+                    className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+                  />
+                  {current?.source_url && (
+                    <a
+                      href={current.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="打开来源链接"
+                      data-testid="asset-source-open"
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center border border-input text-muted-foreground hover:text-foreground"
+                    >
+                      <ExternalLink className="size-3.5" aria-hidden />
+                    </a>
+                  )}
                 </div>
               </section>
 

@@ -1,0 +1,165 @@
+import { createCollect, importUrl, listCollect } from "./api";
+import { clearBadge, onContextClicked, registerContextMenus } from "./context-menu";
+import { getNetworkSnapshot } from "./network";
+import { listRecent, pushRecent } from "./recent";
+import { connectServer } from "@/shared/server";
+import { MESSAGE } from "@/shared/messages";
+import type {
+  ApiReply,
+  CollectCreateReply,
+  CollectListReply,
+  CollectTaskView,
+  ExtensionMessage,
+  HealthReply,
+  ImportReply,
+  ImportUrlResult,
+  NetworkReply,
+  RecentItem,
+  RecentReply,
+} from "@/shared/messages";
+
+/**
+ * MV3 service worker：随扩展加载而启动，空闲会被回收。
+ * 这里只做消息处理，不放常驻状态（要持久化用 chrome.storage）。
+ *
+ * `./network` 在模块顶层订阅 `webRequest` 与 `tabs` 事件——import 即生效，
+ * 不能挪进监听器里，否则第一次唤醒前加载的页面会一条记录都没有。
+ *
+ * 所有入库 HTTP 都在这里发（唯一有服务端 host_permissions 的地方，D-071）：
+ * 侧栏 / popup 只通过 `runtime.sendMessage` 把请求递过来。
+ */
+chrome.runtime.onInstalled.addListener((details) => {
+  console.info("[MediaForge] 扩展已安装/更新", details.reason);
+  registerContextMenus();
+});
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  onContextClicked(info, tab);
+});
+
+/**
+ * 侧栏的保活长连接（`shared/keepalive.ts`）。
+ *
+ * 收到 ping 本身不重要，重要的是「有消息在端口上流动」会把 worker 的空闲计时器推后，
+ * 页面里的新请求（懒加载 / 播放器分片）才有机会被 `webRequest` 观察到。
+ * 不要在端口上做任何业务，侧栏关闭时端口自然断开。
+ */
+chrome.runtime.onConnect.addListener((connection) => {
+  if (connection.name !== "mediaforge-keepalive") {
+    return;
+  }
+  connection.onMessage.addListener(() => {
+    // 空实现：维持消息通道即可。
+  });
+});
+
+/** 统一兜底：某个分支抛异常时也不能让消息通道悬着。 */
+function offline<T>(error: unknown): ApiReply<T> {
+  return {
+    ok: false,
+    code: "CLIENT_EXCEPTION",
+    message: error instanceof Error ? error.message : String(error),
+    status: null,
+  };
+}
+
+chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
+  const type = message?.type;
+
+  if (type === MESSAGE.health) {
+    connectServer(message.force === true)
+      .then((reply): HealthReply => reply)
+      .catch(
+        (error: unknown): HealthReply => ({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          tried: [],
+        }),
+      )
+      .then(sendResponse);
+    // 返回 true 保持消息通道打开，等异步结果回来再回包。
+    return true;
+  }
+
+  if (type === MESSAGE.network) {
+    if (typeof message.tabId !== "number") {
+      sendResponse({ ok: false, error: "缺少标签页 ID" } satisfies NetworkReply);
+      return;
+    }
+    getNetworkSnapshot(message.tabId)
+      .then((snapshot): NetworkReply => ({ ok: true, snapshot }))
+      .catch(
+        (error: unknown): NetworkReply => ({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      )
+      .then(sendResponse);
+    return true;
+  }
+
+  if (type === MESSAGE.importUrl) {
+    const request = message.import;
+    if (!request?.url) {
+      sendResponse({
+        ok: false,
+        code: "INVALID_REQUEST",
+        message: "缺少图片地址",
+        status: null,
+      } satisfies ImportReply);
+      return;
+    }
+    importUrl(request, message.requestUrl)
+      .then((reply): ImportReply => reply)
+      .catch((error: unknown): ApiReply<ImportUrlResult> => offline<ImportUrlResult>(error))
+      .then(sendResponse);
+    return true;
+  }
+
+  if (type === MESSAGE.collectCreate) {
+    const request = message.collect;
+    if (!request?.url) {
+      sendResponse({
+        ok: false,
+        code: "INVALID_REQUEST",
+        message: "缺少采集地址",
+        status: null,
+      } satisfies CollectCreateReply);
+      return;
+    }
+    createCollect(request)
+      .then((reply): CollectCreateReply => reply)
+      .catch((error: unknown): ApiReply<CollectTaskView> => offline<CollectTaskView>(error))
+      .then(sendResponse);
+    return true;
+  }
+
+  if (type === MESSAGE.collectList) {
+    listCollect()
+      .then((reply): CollectListReply => reply)
+      .catch((error: unknown): ApiReply<CollectTaskView[]> => offline<CollectTaskView[]>(error))
+      .then(sendResponse);
+    return true;
+  }
+
+  if (type === MESSAGE.recent) {
+    // popup 一打开就调这个：顺手把右键收藏累计的徽标清掉，用户已经看到「最近入库」了。
+    void clearBadge();
+    listRecent()
+      .then((reply): RecentReply => reply)
+      .catch((error: unknown): ApiReply<RecentItem[]> => offline<RecentItem[]>(error))
+      .then(sendResponse);
+    return true;
+  }
+
+  if (type === MESSAGE.recentPush) {
+    // 侧栏批量入库完成后补一条记录；fire-and-forget，不阻塞侧栏队列。
+    if (message.recentItem) {
+      void pushRecent(message.recentItem);
+    }
+    sendResponse({ ok: true });
+    return;
+  }
+
+  return;
+});

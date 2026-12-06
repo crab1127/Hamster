@@ -144,6 +144,15 @@ pub async fn purge_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), Api
             .execute(&pool)
             .await?;
         search::remove_from_fts_in(&pool, &asset_id).await?;
+        // 字幕 FTS 不在外键体系里，必须手动摘（迭代 21 / D-066）
+        sqlx::query("DELETE FROM subtitle_segments_fts WHERE asset_id = ?")
+            .bind(&asset_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("DELETE FROM subtitle_windows WHERE asset_id = ?")
+            .bind(&asset_id)
+            .execute(&pool)
+            .await?;
         // asset_tags / thumbnails 有 CASCADE 或需手动：缩略图行软删时已清；保险再删一次。
         sqlx::query("DELETE FROM thumbnails WHERE asset_id = ?")
             .bind(&asset_id)
