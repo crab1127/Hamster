@@ -98,8 +98,9 @@ mod tests {
         http::{Request, StatusCode},
     };
     use hdm_api_contract::{
-        AssetListResponse, CollectionDTO, DuplicateListResponse, ErrorResponse, SearchIdsResponse,
-        TagDTO, ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSET_BY_ID_PATH, COLLECTIONS_PATH,
+        AssetKind, AssetListResponse, CaptureKind, CollectionDTO, DuplicateListResponse,
+        ErrorResponse, ScreenshotCreateResponse, SearchIdsResponse, TagDTO, ASSETS_BATCH_PATH,
+        ASSETS_DUPLICATES_PATH, ASSET_BY_ID_PATH, ASSET_SCREENSHOTS_PATH, COLLECTIONS_PATH,
         COLLECTION_ASSETS_PATH, HEALTH_PATH, IMPORT_URL_PATH, SCAN_PATH, SEARCH_IDS_PATH,
         SEARCH_PATH, TAGS_PATH,
     };
@@ -431,6 +432,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn screenshot_upload_over_http_lands_as_file_asset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("shot.db");
+        let db = Db::connect(&db_path).await.expect("db connect");
+        let models = crate::local_models::open_manager(&dir.path().join("models")).expect("models");
+        let config = ServerConfig {
+            data_dir: dir.path().to_path_buf(),
+            db_path,
+            ..ServerConfig::default()
+        };
+        let state = AppState::new(db, config.clone(), models);
+        let router = build_router(&config, state).expect("router");
+
+        // 超过 axum 默认 2MB 的 body：这条就是 DefaultBodyLimit 的回归断言。
+        let png = noise_png(1200);
+        assert!(png.len() > 2 * 1024 * 1024, "样例图得大于 2MB 才有意义");
+
+        let uri = format!(
+            "{ASSET_SCREENSHOTS_PATH}?page_url=https%3A%2F%2Fexample.com%2Fpost%2F1&title=%E4%B8%80%E7%AF%87%E5%A5%BD%E6%96%87%E7%AB%A0&kind=page"
+        );
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "image/png")
+                    .body(Body::from(png))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: ScreenshotCreateResponse = serde_json::from_slice(&bytes).unwrap();
+        assert!(!body.deduped);
+        assert_eq!(body.asset.kind, AssetKind::File);
+        assert_eq!(body.asset.capture_kind, Some(CaptureKind::Page));
+        assert_eq!(body.asset.file_name, "一篇好文章 - 整页截图.png");
+        assert_eq!(body.asset.source_url.as_deref(), Some("https://example.com/post/1"));
+
+        // 列表里也带 capture_kind：卡片角标只靠列表数据，不会为每条再查详情。
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/assets")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let list: AssetListResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(list.total, 1);
+        assert_eq!(list.items[0].capture_kind, Some(CaptureKind::Page));
+    }
+
+    /// 随机像素生成的 PNG：噪声压不动，尺寸随边长平方增长。
+    fn noise_png(edge: u32) -> Vec<u8> {
+        let mut image = image::RgbImage::new(edge, edge);
+        let mut seed: u32 = 1;
+        for pixel in image.pixels_mut() {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            *pixel = image::Rgb([(seed >> 16) as u8, (seed >> 8) as u8, seed as u8]);
+        }
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut buffer, image::ImageFormat::Png)
+            .expect("编码 PNG");
+        buffer.into_inner()
     }
 
     #[tokio::test]

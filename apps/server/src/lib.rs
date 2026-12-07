@@ -178,6 +178,15 @@ pub async fn start(
         tracing::warn!(error = %format!("{error:#}"), "FTS 索引回填失败，搜索结果可能不完整");
     }
 
+    // 剪藏配图补标内联附件（迭代 26）：旧库里它们还是独立素材，会挤在列表里。
+    // 幂等，且只影响旧数据，失败不阻断启动。
+    if let Err(error) = assets::web::backfill_attachment_marks(&db).await {
+        tracing::warn!(
+            error = %format!("{error:#}"),
+            "剪藏附件标记回填失败，旧剪藏图片可能仍显示在列表里"
+        );
+    }
+
     // 颜色存量回填：迭代 03 之前的库里 color_dominant 全是 NULL，不补就没法按颜色筛。
     // 单次最多 1000 条，避免旧库首次启动就把队列塞满。
     if let Err(error) = assets::analysis::enqueue_color_backfill(&db, 1000).await {

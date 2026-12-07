@@ -52,14 +52,14 @@ pub async fn list_trash(
 
 /// 还原：清 `deleted_at`、重建 FTS、补缩略图/颜色任务。
 pub async fn restore_asset(db: &Db, id: &str) -> Result<AssetDTO, ApiError> {
-    let row: Option<(String, Option<String>)> =
-        sqlx::query_as("SELECT file_path, deleted_at FROM assets WHERE id = ?")
+    let row: Option<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT file_path, asset_kind, deleted_at FROM assets WHERE id = ?")
             .bind(id)
             .fetch_optional(db.pool())
             .await
             .map_err(anyhow::Error::from)?;
 
-    let Some((file_path, deleted_at)) = row else {
+    let Some((file_path, asset_kind, deleted_at)) = row else {
         return Err(ApiError::AssetNotFound);
     };
     if deleted_at.is_none() {
@@ -71,14 +71,33 @@ pub async fn restore_asset(db: &Db, id: &str) -> Result<AssetDTO, ApiError> {
         return items.into_iter().next().ok_or(ApiError::AssetNotFound);
     }
 
-    let conflict: Option<(String,)> = sqlx::query_as(
-        "SELECT id FROM assets WHERE file_path = ? AND deleted_at IS NULL AND id <> ? LIMIT 1",
-    )
-    .bind(&file_path)
-    .bind(id)
-    .fetch_optional(db.pool())
-    .await
-    .map_err(anyhow::Error::from)?;
+    // 冲突检查按种类来：本地文件看路径，链接看网址，摘录不查重
+    // （空 file_path 会让所有摘录互相判冲突）。
+    let conflict: Option<(String,)> = match asset_kind.as_str() {
+        "file" => {
+            sqlx::query_as(
+                "SELECT id FROM assets WHERE file_path = ? AND deleted_at IS NULL AND id <> ? LIMIT 1",
+            )
+            .bind(&file_path)
+            .bind(id)
+            .fetch_optional(db.pool())
+            .await
+            .map_err(anyhow::Error::from)?
+        }
+        "link" => {
+            sqlx::query_as(
+                "SELECT id FROM assets
+                 WHERE source_url = ? AND asset_kind = 'link' AND deleted_at IS NULL AND id <> ?
+                 LIMIT 1",
+            )
+            .bind(&file_path)
+            .bind(id)
+            .fetch_optional(db.pool())
+            .await
+            .map_err(anyhow::Error::from)?
+        }
+        _ => None,
+    };
     if conflict.is_some() {
         return Err(ApiError::AssetPathConflict);
     }
@@ -99,17 +118,28 @@ pub async fn restore_asset(db: &Db, id: &str) -> Result<AssetDTO, ApiError> {
 
     search::reindex_asset(db, id).await?;
 
-    let extension: Option<String> = sqlx::query_scalar("SELECT extension FROM assets WHERE id = ?")
-        .bind(id)
-        .fetch_optional(db.pool())
-        .await
-        .map_err(anyhow::Error::from)?
-        .flatten();
+    let asset_kind: String =
+        sqlx::query_scalar::<_, String>("SELECT asset_kind FROM assets WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db.pool())
+            .await
+            .map_err(anyhow::Error::from)?
+            .unwrap_or_default();
 
-    // 软删时缩略图行已被清掉，还原后重新入队。
-    analysis::enqueue_job(db, id, JOB_THUMBNAIL, 10).await?;
-    if color::is_supported_extension(extension.as_deref()) {
-        analysis::enqueue_job(db, id, JOB_COLOR, 3).await?;
+    // 链接 / 摘录没有缩略图与主色，还原时不必入队（否则只会攒失败任务）。
+    if asset_kind == "file" {
+        let extension: Option<String> =
+            sqlx::query_scalar("SELECT extension FROM assets WHERE id = ?")
+                .bind(id)
+                .fetch_optional(db.pool())
+                .await
+                .map_err(anyhow::Error::from)?
+                .flatten();
+        // 软删时缩略图行已被清掉，还原后重新入队。
+        analysis::enqueue_job(db, id, JOB_THUMBNAIL, 10).await?;
+        if color::is_supported_extension(extension.as_deref()) {
+            analysis::enqueue_job(db, id, JOB_COLOR, 3).await?;
+        }
     }
 
     let asset = db::get_asset(db, id)
@@ -121,14 +151,14 @@ pub async fn restore_asset(db: &Db, id: &str) -> Result<AssetDTO, ApiError> {
 
 /// 彻底删除：必须已在回收站；可选删磁盘源文件。
 pub async fn purge_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), ApiError> {
-    let existing: Option<(String, Option<String>)> =
-        sqlx::query_as("SELECT file_path, deleted_at FROM assets WHERE id = ?")
+    let existing: Option<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT file_path, asset_kind, deleted_at FROM assets WHERE id = ?")
             .bind(id)
             .fetch_optional(db.pool())
             .await
             .map_err(anyhow::Error::from)?;
 
-    let Some((file_path, deleted_at)) = existing else {
+    let Some((file_path, asset_kind, deleted_at)) = existing else {
         return Err(ApiError::AssetNotFound);
     };
     if deleted_at.is_none() {
@@ -137,7 +167,60 @@ pub async fn purge_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), Api
         ));
     }
 
-    let asset_id = id.to_string();
+    // 剪藏配图（内联附件）不参与浏览，主素材一删就再没人能看见，文件也不该留在盘上。
+    purge_row(db, id).await?;
+    if delete_file && asset_kind == "file" {
+        remove_source(file_path).await;
+    }
+
+    // 主素材删完之后再收一次孤儿附件——此时它已经不在库里，
+    // 「是否还有活素材引用这张图」的判断才准确（共用图片不能误删）。
+    for (attachment_id, path) in orphan_attachments(db).await? {
+        purge_row(db, &attachment_id).await?;
+        if delete_file {
+            if let Some(path) = path {
+                remove_source(path).await;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// 删文件；失败只告警，回收站清理不该因为一个文件删不掉就整体失败。
+async fn remove_source(path: String) {
+    let source = std::path::PathBuf::from(path);
+    if let Err(error) = tokio::task::spawn_blocking(move || db::delete_source_file(&source)).await {
+        tracing::warn!(%error, "彻底删除源文件任务失败");
+    }
+}
+
+/// 已经没人能看见的内联附件（迭代 26）：宿主行彻底不存在，且没有活素材在正文里引用。
+///
+/// 两种来源都会命中：刚被彻底删掉的主素材的配图，以及上次因为「另一篇还在用」而留下的
+/// 共用图片——等那篇也删干净后，它就成孤儿了。
+///
+/// 宿主**只是进了回收站**（行还在）时不算孤儿：用户可能还要还原。
+async fn orphan_attachments(db: &Db) -> Result<Vec<(String, Option<String>)>, ApiError> {
+    sqlx::query_as(
+        "SELECT c.id, c.file_path FROM assets c
+         WHERE c.attachment_of IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM assets p WHERE p.id = c.attachment_of)
+           AND NOT EXISTS (
+               SELECT 1 FROM assets x
+               WHERE x.deleted_at IS NULL
+                 AND x.attachment_of IS NULL
+                 AND x.content LIKE '%mf-asset://' || c.id || '%'
+           )",
+    )
+    .fetch_all(db.pool())
+    .await
+    .map_err(|error| ApiError::Internal(error.into()))
+}
+
+/// 删掉一行素材的库内痕迹（任务、FTS、字幕、缩略图、行本身），不碰磁盘。
+async fn purge_row(db: &Db, asset_id: &str) -> Result<(), ApiError> {
+    let asset_id = asset_id.to_string();
     db.write(move |pool| async move {
         sqlx::query("DELETE FROM analysis_jobs WHERE asset_id = ?")
             .bind(&asset_id)
@@ -165,15 +248,6 @@ pub async fn purge_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), Api
         Ok(())
     })
     .await?;
-
-    if delete_file {
-        let source = std::path::PathBuf::from(file_path);
-        if let Err(error) = tokio::task::spawn_blocking(move || db::delete_source_file(&source)).await
-        {
-            tracing::warn!(%error, "彻底删除源文件任务失败");
-        }
-    }
-
     Ok(())
 }
 
@@ -187,6 +261,16 @@ pub async fn empty_trash(db: &Db, delete_file: bool) -> Result<u64, ApiError> {
 
     let mut purged = 0_u64;
     for (id,) in ids {
+        // 主素材彻底删除时会顺带清掉孤儿附件，等轮到附件自己时行可能已经没了。
+        let still_there: Option<(String,)> =
+            sqlx::query_as("SELECT id FROM assets WHERE id = ? AND deleted_at IS NOT NULL")
+                .bind(&id)
+                .fetch_optional(db.pool())
+                .await
+                .map_err(anyhow::Error::from)?;
+        if still_there.is_none() {
+            continue;
+        }
         purge_asset(db, &id, delete_file).await?;
         purged += 1;
     }
@@ -286,5 +370,95 @@ mod tests {
         let id = insert_live(&fx.db, "live.png").await;
         let err = purge_asset(&fx.db, &id, false).await.unwrap_err();
         assert!(matches!(err, ApiError::InvalidRequest(_)));
+    }
+
+    /// 插一条剪藏（link + 正文）与一条 file 素材（可指定归属的附件）。
+    async fn insert_clip(db: &Db, id: &str, content: &str) {
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO assets (id, asset_kind, file_path, file_name, content, usage_status,
+                                 created_at, updated_at)
+             VALUES (?, 'link', 'https://example.com/post', ?, ?, 0, ?, ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(content)
+        .bind(&now)
+        .bind(&now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn insert_attachment(db: &Db, id: &str, parent: &str) {
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO assets (id, file_path, file_name, extension, file_size, attachment_of,
+                                 usage_status, created_at, updated_at)
+             VALUES (?, ?, ?, 'png', 10, ?, 0, ?, ?)",
+        )
+        .bind(id)
+        .bind(format!("C:/media/{id}.png"))
+        .bind(id)
+        .bind(parent)
+        .bind(&now)
+        .bind(&now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn row_exists(db: &Db, id: &str) -> bool {
+        let found: Option<(String,)> = sqlx::query_as("SELECT id FROM assets WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+        found.is_some()
+    }
+
+    #[tokio::test]
+    async fn purge_takes_attachments_but_keeps_shared_images() {
+        let fx = fixture().await;
+        insert_clip(&fx.db, "clip-a", "![x](mf-asset://img-shared) ![y](mf-asset://img-only-a)")
+            .await;
+        insert_clip(&fx.db, "clip-b", "![x](mf-asset://img-shared)").await;
+        insert_attachment(&fx.db, "img-shared", "clip-a").await;
+        insert_attachment(&fx.db, "img-only-a", "clip-a").await;
+
+        db::delete_asset(&fx.db, "clip-a", false).await.unwrap();
+        purge_asset(&fx.db, "clip-a", false).await.unwrap();
+
+        assert!(!row_exists(&fx.db, "clip-a").await);
+        assert!(
+            !row_exists(&fx.db, "img-only-a").await,
+            "只被这篇剪藏引用的配图应该跟着消失"
+        );
+        assert!(
+            row_exists(&fx.db, "img-shared").await,
+            "另一篇剪藏还在用的图必须留着，否则那边正文变裂图"
+        );
+
+        // 后一篇也删掉后，共用的图才成为孤儿。
+        db::delete_asset(&fx.db, "clip-b", false).await.unwrap();
+        purge_asset(&fx.db, "clip-b", false).await.unwrap();
+        assert!(!row_exists(&fx.db, "img-shared").await);
+    }
+
+    #[tokio::test]
+    async fn empty_trash_survives_cascaded_attachments() {
+        let fx = fixture().await;
+        insert_clip(&fx.db, "clip-c", "![x](mf-asset://img-c)").await;
+        insert_attachment(&fx.db, "img-c", "clip-c").await;
+
+        db::delete_asset(&fx.db, "clip-c", false).await.unwrap();
+        db::delete_asset(&fx.db, "img-c", false).await.unwrap();
+
+        // 两条都在回收站：清理 clip-c 时会把 img-c 一起带走，轮到 img-c 时行已不存在。
+        // 遍历顺序不定，无论谁先被处理都不该报错，最终两行都得没。
+        let purged = empty_trash(&fx.db, false).await.unwrap();
+        assert!(purged >= 1);
+        assert!(!row_exists(&fx.db, "img-c").await);
+        assert!(!row_exists(&fx.db, "clip-c").await);
     }
 }

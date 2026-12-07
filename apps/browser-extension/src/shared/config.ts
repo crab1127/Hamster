@@ -71,6 +71,18 @@ export const IMPORT_URL_PATH = "/api/import/url";
 /** 采集任务（迭代 18 / D-061），与契约 `COLLECT_TASKS_PATH` 一致。 */
 export const COLLECT_TASKS_PATH = "/api/collect/tasks";
 
+/** 网页素材：收藏链接（迭代 23 / D-074），与契约 `ASSET_LINKS_PATH` 一致。 */
+export const ASSET_LINKS_PATH = "/api/assets/links";
+
+/** 网页素材：保存选中文本，与契约 `ASSET_TEXTS_PATH` 一致。 */
+export const ASSET_TEXTS_PATH = "/api/assets/texts";
+
+/** 网页剪藏：正文 markdown + 图片落地（迭代 24），与契约 `ASSET_CLIPS_PATH` 一致。 */
+export const ASSET_CLIPS_PATH = "/api/assets/clips";
+
+/** 网页截图：PNG 走请求体，元信息（页面地址 / 标题 / 整页还是区域）走 query（迭代 25）。 */
+export const ASSET_SCREENSHOTS_PATH = "/api/assets/screenshots";
+
 /**
  * 单次探活的超时。
  *

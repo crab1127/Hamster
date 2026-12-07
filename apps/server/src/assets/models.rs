@@ -7,6 +7,8 @@ use sqlx::FromRow;
 #[derive(Debug, Clone, FromRow)]
 pub struct AssetRow {
     pub id: String,
+    /// file / link / text（迭代 23）。
+    pub asset_kind: String,
     pub file_path: String,
     pub file_name: String,
     pub extension: Option<String>,
@@ -28,6 +30,12 @@ pub struct AssetRow {
     /// 1–5 星；NULL = 未评分。
     pub rating: Option<i32>,
     pub description: Option<String>,
+    /// 截图来源（迭代 25）：`page` / `region`，普通素材为 NULL。
+    /// 截图仍然是 `asset_kind = 'file'`，这一列只做来源标记（D-076）。
+    pub capture_kind: Option<String>,
+    /// 是否有剪藏正文。由 `ASSET_COLUMNS` 里的 `content <> ''` 现算，
+    /// 不进库（正文本身动辄上万字，列表不能整列读出来）。
+    pub has_content: i64,
     pub usage_status: i32,
     pub created_at: String,
     pub updated_at: String,

@@ -20,11 +20,22 @@ pub const MAX_DESCRIPTION_CHARS: usize = 2000;
 pub const MAX_SOURCE_URL_CHARS: usize = 2048;
 
 /// 列顺序必须与 [`AssetRow`] 的字段顺序一致，`FromRow` 才能按名匹配（这里显式列名，顺序无所谓，但保持整齐）。
+///
+/// `has_content` 是现算的：列表只需要「有没有正文」这一个布尔，正文全文只有详情接口才读，
+/// 否则一页 50 条能把响应撑到几 MB（D-077）。
 pub(crate) const ASSET_COLUMNS: &str =
-    "a.id, a.file_path, a.file_name, a.extension, a.mime_type, a.file_size, \
+    "a.id, a.asset_kind, a.file_path, a.file_name, a.extension, a.mime_type, a.file_size, \
      a.fast_hash, a.full_hash, a.width, a.height, a.duration_ms, a.fps, a.sample_rate, \
      a.channels, a.color_dominant, a.color_palette, a.platform_source, a.source_url, \
-     a.rating, a.description, a.usage_status, a.created_at, a.updated_at, a.deleted_at";
+     a.rating, a.description, a.capture_kind, \
+     CASE WHEN a.content IS NOT NULL AND a.content <> '' THEN 1 ELSE 0 END AS has_content, \
+     a.usage_status, a.created_at, a.updated_at, a.deleted_at";
+
+/// 浏览用的可见性条件：软删的不算，剪藏正文里的内联附件也不算（迭代 26）。
+///
+/// 附件（`attachment_of` 非空）是文章的一部分，不是独立素材：列表、搜索、重复检测
+/// 全部复用这一句，避免出现「列表里看不到、搜索却能搜到」这种自相矛盾。
+pub(crate) const VISIBLE_FILTER: &str = "a.deleted_at IS NULL AND a.attachment_of IS NULL";
 
 #[derive(Debug, Clone, Copy)]
 pub struct AssetListParams<'a> {
@@ -62,7 +73,7 @@ pub async fn list_assets(
     db: &Db,
     params: AssetListParams<'_>,
 ) -> anyhow::Result<(Vec<AssetRow>, i64)> {
-    let mut filter = String::from(" WHERE a.deleted_at IS NULL");
+    let mut filter = format!(" WHERE {VISIBLE_FILTER}");
     let mut binds: Vec<String> = Vec::new();
 
     if let Some(project_id) = params.project_id {
@@ -421,14 +432,14 @@ pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Res
 ///
 /// `delete_file = true` 时才删源文件；删除失败只记日志，接口仍按成功返回。
 pub async fn delete_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), ApiError> {
-    let existing: Option<(String, Option<String>)> =
-        sqlx::query_as("SELECT file_path, deleted_at FROM assets WHERE id = ?")
+    let existing: Option<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT file_path, asset_kind, deleted_at FROM assets WHERE id = ?")
             .bind(id)
             .fetch_optional(db.pool())
             .await
             .map_err(anyhow::Error::from)?;
 
-    let Some((file_path, deleted_at)) = existing else {
+    let Some((file_path, asset_kind, deleted_at)) = existing else {
         return Err(ApiError::AssetNotFound);
     };
     // 已软删的直接成功：幂等，且不重复删源文件。
@@ -439,7 +450,8 @@ pub async fn delete_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), Ap
     let thumbnail_paths = soft_delete_row(db, id).await?;
     remove_files(&thumbnail_paths).await;
 
-    if delete_file {
+    // 链接的 file_path 是 URL、摘录是空串：都不是磁盘文件，别去删。
+    if delete_file && asset_kind == "file" {
         let source = std::path::PathBuf::from(&file_path);
         // spawn_blocking：同步删文件可能卡在慢盘/网络盘上，不能占住 async worker。
         if let Err(error) = tokio::task::spawn_blocking(move || delete_source_file(&source)).await {

@@ -1,5 +1,9 @@
 import {
   API_TIMEOUT_MS,
+  ASSET_CLIPS_PATH,
+  ASSET_LINKS_PATH,
+  ASSET_SCREENSHOTS_PATH,
+  ASSET_TEXTS_PATH,
   COLLECT_TASKS_PATH,
   IMPORT_TIMEOUT_MS,
   IMPORT_URL_PATH,
@@ -8,8 +12,15 @@ import type {
   ApiReply,
   CollectCreateRequest,
   CollectTaskView,
+  CreateClipRequest,
+  CreateClipResult,
+  CreateLinkRequest,
+  CreateTextRequest,
+  CreateWebAssetResult,
   ImportUrlRequest,
   ImportUrlResult,
+  ScreenshotQuery,
+  ScreenshotResult,
 } from "@/shared/messages";
 import { connectServer } from "@/shared/server";
 import { getRequestHeaders } from "./network";
@@ -25,7 +36,16 @@ import { getRequestHeaders } from "./network";
  * 命中时只发一个 `/api/health`；服务端换端口 / 重启也能自愈。
  */
 
-type FetchInit = { method: "GET" | "POST"; body?: unknown; timeoutMs?: number };
+type FetchInit = {
+  method: "GET" | "POST";
+  /** JSON 请求体；与 `raw` 互斥。 */
+  body?: unknown;
+  /** 原始字节请求体（截图上传是几 MB 的 PNG，套 JSON + base64 只会白白胖 33%）。 */
+  raw?: Blob;
+  /** `raw` 的 content-type，默认 `application/octet-stream`。 */
+  contentType?: string;
+  timeoutMs?: number;
+};
 
 /** 失败分支与 T 无关，单独抽出，`call<T>` 不必到处 `as ApiReply<T>`。 */
 interface ApiFailure {
@@ -52,12 +72,19 @@ async function call<T>(path: string, init: FetchInit): Promise<ApiReply<T>> {
     return failure("OFFLINE", errorText(error), null);
   }
 
+  const headers = init.raw
+    ? { "content-type": init.contentType ?? "application/octet-stream" }
+    : init.body === undefined
+      ? undefined
+      : { "content-type": "application/json" };
+  const body = init.raw ?? (init.body === undefined ? undefined : JSON.stringify(init.body));
+
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
       method: init.method,
-      headers: init.body === undefined ? undefined : { "content-type": "application/json" },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      headers,
+      body,
       cache: "no-store",
       signal: AbortSignal.timeout(init.timeoutMs ?? API_TIMEOUT_MS),
     });
@@ -127,4 +154,71 @@ export function createCollect(request: CollectCreateRequest): Promise<ApiReply<C
 /** `GET /api/collect/tasks`：按 id 找任务进度（服务端没有单条查询接口）。 */
 export function listCollect(): Promise<ApiReply<CollectTaskView[]>> {
   return call<CollectTaskView[]>(COLLECT_TASKS_PATH, { method: "GET" });
+}
+
+/**
+ * `POST /api/assets/links`：把一个网址存成素材（迭代 23）。
+ *
+ * 按网址幂等：收藏过的链接不会新建，服务端返回 `deduped=true` 与原记录。
+ * 纯 DB 写入，不需要 import 那种长超时。
+ */
+export function createLink(request: CreateLinkRequest): Promise<ApiReply<CreateWebAssetResult>> {
+  return call<CreateWebAssetResult>(ASSET_LINKS_PATH, { method: "POST", body: request });
+}
+
+/** `POST /api/assets/texts`：把选中文字存成一条素材。 */
+export function createText(request: CreateTextRequest): Promise<ApiReply<CreateWebAssetResult>> {
+  return call<CreateWebAssetResult>(ASSET_TEXTS_PATH, { method: "POST", body: request });
+}
+
+/**
+ * `POST /api/assets/clips`：网页剪藏（迭代 24）。
+ *
+ * 服务端要逐张下载正文里的图片，耗时远长于纯 DB 写入，所以用 import 那档超时。
+ * 请求头从 sw 内存里取（D-073）：图片防盗链要靠原站 Cookie / Referer，
+ * 侧栏与右键都拿不到，只有这里有一份。
+ */
+export function createClip(
+  request: CreateClipRequest,
+  requestUrl?: string,
+): Promise<ApiReply<CreateClipResult>> {
+  const captured = getRequestHeaders(requestUrl ?? request.url);
+  const enriched: CreateClipRequest = {
+    ...request,
+    cookie: captured?.cookie ?? request.cookie,
+    user_agent: captured?.userAgent ?? request.user_agent,
+  };
+  return call<CreateClipResult>(ASSET_CLIPS_PATH, {
+    method: "POST",
+    body: enriched,
+    timeoutMs: IMPORT_TIMEOUT_MS,
+  });
+}
+
+/**
+ * `POST /api/assets/screenshots`：上传截图 PNG（迭代 25）。
+ *
+ * 元信息走 query、字节走 body：自定义请求头会多一次 preflight，而标题这类
+ * 短文本塞 query 完全够用（服务端只拿它起文件名，长度也有上限）。
+ */
+export function createScreenshot(
+  blob: Blob,
+  query: ScreenshotQuery,
+): Promise<ApiReply<ScreenshotResult>> {
+  const params = new URLSearchParams();
+  if (query.page_url) {
+    params.set("page_url", query.page_url);
+  }
+  if (query.title) {
+    params.set("title", query.title);
+  }
+  params.set("kind", query.kind);
+
+  return call<ScreenshotResult>(`${ASSET_SCREENSHOTS_PATH}?${params.toString()}`, {
+    method: "POST",
+    raw: blob,
+    contentType: "image/png",
+    // 服务端要落盘 + 算哈希 + 生成缩略图任务，给到导入那一档超时。
+    timeoutMs: IMPORT_TIMEOUT_MS,
+  });
 }

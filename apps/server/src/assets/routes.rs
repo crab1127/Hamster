@@ -8,7 +8,7 @@ use axum::{
     body::Bytes,
     extract::{
         rejection::{JsonRejection, QueryRejection},
-        Path, Query, State,
+        DefaultBodyLimit, Path, Query, State,
     },
     http::{header, StatusCode},
     response::{
@@ -22,9 +22,12 @@ use futures_util::StreamExt;
 use model_runtime::ToolId;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
-    CollectionDTO, CreateCollectionRequest, CreateTagRequest, CreateVirtualFolderRequest,
-    CreateWatchRootRequest, DuplicateListResponse, FetchSubtitleResponse, ImportUrlRequest,
-    ImportUrlResponse, ScanRequest, ScanResponse, ScanStatusResponse, SearchIdsResponse,
+    CaptureKind, CollectionDTO, ClipCreateResponse, CreateClipRequest, CreateCollectionRequest,
+    CreateLinkRequest, CreateTagRequest,
+    CreateTextRequest, CreateVirtualFolderRequest, CreateWatchRootRequest, CreateWebAssetResponse,
+    DuplicateListResponse, FetchSubtitleResponse, ImportUrlRequest,
+    ImportUrlResponse, ScanRequest, ScanResponse, ScanStatusResponse, ScreenshotCreateResponse,
+    ScreenshotQuery, SearchIdsResponse,
     SearchRequest, SortField, SortOrder, SubtitleSearchRequest, SubtitleSearchResponse,
     SubtitleSegmentsDTO, SubtitleTrackDTO, TagDTO, ThumbnailSize, TranscribeStartResponse,
     TranscribeStatusDTO, UpdateAssetRequest,
@@ -34,10 +37,12 @@ use hdm_api_contract::{
     ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH,
     ASSET_CONTENT_PATH, ASSET_SUBTITLES_PATH, ASSET_SUBTITLE_BY_LANG_PATH,
     ASSET_SUBTITLE_FETCH_PATH, ASSET_SUBTITLE_TRANSCRIBE_PATH, ASSET_TAGS_PATH,
-    ASSET_TAG_BY_ID_PATH, ASSET_THUMBNAIL_PATH,
+    ASSET_LINKS_PATH, ASSET_CLIPS_PATH, ASSET_SCREENSHOTS_PATH, ASSET_TAG_BY_ID_PATH,
+    ASSET_TEXTS_PATH, ASSET_THUMBNAIL_PATH,
     COLLECTIONS_PATH,
     COLLECTION_ASSETS_PATH, COLLECTION_BY_ID_PATH, EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH,
-    SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH, SUBTITLES_SEARCH_PATH, TAGS_PATH,
+    SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
+    SUBTITLES_SEARCH_PATH, TAGS_PATH,
     TAG_BY_ID_PATH,
     TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_PATH,
     VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH, VIRTUAL_FOLDER_MEMBERS_PATH,
@@ -51,9 +56,8 @@ use crate::{
         batch, collection,
         db::{self, AssetListParams},
         dto::{load_asset_dtos, Pagination},
-        analysis, asr, content, duplicate, import, scanner, search, subtitle, tags, text_embed, thumbnail,
-        trash,
-        virtual_folder, watcher,
+        analysis, asr, content, duplicate, import, scanner, screenshot, search, subtitle, tags,
+        text_embed, thumbnail, trash, virtual_folder, watcher, web,
     },
     error::ApiError,
     AppState,
@@ -149,6 +153,18 @@ pub fn router() -> Router<AppState> {
             VIRTUAL_FOLDER_MEMBERS_PATH,
             post(add_virtual_folder_members).delete(remove_virtual_folder_members),
         )
+        // ============ 网页素材：链接 / 摘录 / 剪藏（迭代 23–24） ============
+        .route(ASSET_LINKS_PATH, post(create_link))
+        .route(ASSET_TEXTS_PATH, post(create_text))
+        .route(ASSET_CLIPS_PATH, post(create_clip))
+        // ============ 网页截图（迭代 25） ============
+        // 请求体是原始 PNG：axum 默认 2MB 上限会先把整页截图 413 掉，这里单独放宽。
+        .route(
+            ASSET_SCREENSHOTS_PATH,
+            post(create_screenshot).layer(DefaultBodyLimit::max(
+                screenshot::MAX_SCREENSHOT_BYTES,
+            )),
+        )
 }
 
 /// `POST /api/import/url`：把远程图片下载并入库（迭代 20 / D-064）。
@@ -236,11 +252,10 @@ async fn asset_detail(
         .await?
         .ok_or(ApiError::AssetNotFound)?;
     let items = load_asset_dtos(&state.db, std::slice::from_ref(&row)).await?;
-    items
-        .into_iter()
-        .next()
-        .map(Json)
-        .ok_or(ApiError::AssetNotFound)
+    let mut asset = items.into_iter().next().ok_or(ApiError::AssetNotFound)?;
+    // 正文只在详情里返回：列表一页 50 条各带几万字会把响应撑到几 MB。
+    asset.content = web::read_content(&state.db, &id).await?;
+    Ok(Json(asset))
 }
 
 /// `PATCH /api/assets/{id}`：只改 `usage_status` / `platform_source`，返回更新后的详情。
@@ -856,6 +871,81 @@ async fn remove_virtual_folder_members(
     ))
 }
 
+// ============ 网页素材：链接 / 摘录（迭代 23） ============
+
+/// `POST /api/assets/links`：按网址幂等。新建 201，已收藏过返回 200 + `deduped=true`。
+async fn create_link(
+    State(state): State<AppState>,
+    payload: Result<Json<CreateLinkRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<CreateWebAssetResponse>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let response = web::create_link(&state.db, request).await?;
+    let status = if response.deduped {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(response)))
+}
+
+/// `POST /api/assets/texts`：存一段选中文字，正文进 `description`。
+async fn create_text(
+    State(state): State<AppState>,
+    payload: Result<Json<CreateTextRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<CreateWebAssetResponse>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let response = web::create_text(&state.db, request).await?;
+    let status = if response.deduped {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(response)))
+}
+
+/// `POST /api/assets/clips`：网页剪藏（正文 markdown + 图片落地，迭代 24）。
+async fn create_clip(
+    State(state): State<AppState>,
+    payload: Result<Json<CreateClipRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ClipCreateResponse>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let response = web::create_clip(&state.db, &state.config, request).await?;
+    let status = if response.deduped {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(response)))
+}
+
+/// `POST /api/assets/screenshots`：扩展上传 PNG，存成一条 `file` 素材（迭代 25 / D-076）。
+///
+/// 请求体是原始 PNG，元信息（页面地址 / 标题 / 整页还是区域）走 query：
+/// 不套 JSON + base64 是为了省掉 33% 膨胀，而自定义请求头会多一次 preflight。
+async fn create_screenshot(
+    State(state): State<AppState>,
+    query: Result<Query<ScreenshotQuery>, QueryRejection>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<ScreenshotCreateResponse>), ApiError> {
+    let Query(query) = query.map_err(invalid_query)?;
+    let response = screenshot::create_screenshot(
+        &state.db,
+        &state.config,
+        query.kind.unwrap_or(CaptureKind::Page),
+        query.page_url.as_deref(),
+        query.title.as_deref(),
+        &body,
+    )
+    .await?;
+
+    let status = if response.deduped {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(response)))
+}
+
 /// SSE：广播通道容量 256，落后的客户端只记 warn，不断流。
 async fn events(
     State(state): State<AppState>,
@@ -901,6 +991,10 @@ mod tests {
             MODEL_STATUS_PATH,
             WATCH_ROOT_BY_ID_PATH,
             WATCH_ROOT_SUBFOLDERS_PATH,
+            ASSET_LINKS_PATH,
+            ASSET_TEXTS_PATH,
+            ASSET_CLIPS_PATH,
+            ASSET_SCREENSHOTS_PATH,
         ] {
             assert!(!path.contains(':'), "路径不能用 `:param` 语法: {path}");
         }

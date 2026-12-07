@@ -225,7 +225,8 @@ fn normalize_hex_prefix(raw: &str) -> Result<String, ApiError> {
 
 /// 把筛选条件写进 `WHERE`。`items` 与 `COUNT(*)` 都调用它，保证两边的条件永远一致。
 fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
-    query.push(" WHERE a.deleted_at IS NULL");
+    // 与列表共用一个可见性口径：剪藏正文里的内联附件不出现在搜索结果里（迭代 26）。
+    query.push(format!(" WHERE {}", super::db::VISIBLE_FILTER));
 
     if let Some(fts) = &filter.fts {
         // MATCH 的右值是绑定参数，查询串已在 sanitize 阶段净化。
@@ -687,7 +688,8 @@ pub async fn reindex_asset_in(pool: &SqlitePool, asset_id: &str) -> Result<(), s
         .await?;
 
     sqlx::query(
-        "INSERT INTO assets_fts (asset_id, file_name, file_path, tags_text, transcript, description)
+        "INSERT INTO assets_fts
+             (asset_id, file_name, file_path, tags_text, transcript, description, content)
          SELECT a.id, a.file_name, a.file_path,
                 COALESCE((SELECT GROUP_CONCAT(t.name, ' ')
                           FROM asset_tags at JOIN tags t ON t.id = at.tag_id
@@ -695,7 +697,8 @@ pub async fn reindex_asset_in(pool: &SqlitePool, asset_id: &str) -> Result<(), s
                 COALESCE((SELECT result_json FROM analysis_jobs
                           WHERE asset_id = a.id AND job_type = 'transcribe' AND state = 'done'
                           LIMIT 1), ''),
-                COALESCE(a.description, '')
+                COALESCE(a.description, ''),
+                COALESCE(a.content, '')
          FROM assets a
          WHERE a.id = ? AND a.deleted_at IS NULL",
     )
@@ -750,7 +753,8 @@ pub async fn reindex_all(db: &Db) -> anyhow::Result<()> {
     db.write(|pool| async move {
         sqlx::query("DELETE FROM assets_fts").execute(&pool).await?;
         sqlx::query(
-            "INSERT INTO assets_fts (asset_id, file_name, file_path, tags_text, transcript, description)
+            "INSERT INTO assets_fts
+                 (asset_id, file_name, file_path, tags_text, transcript, description, content)
              SELECT a.id, a.file_name, a.file_path,
                     COALESCE((SELECT GROUP_CONCAT(t.name, ' ')
                               FROM asset_tags at JOIN tags t ON t.id = at.tag_id
@@ -758,7 +762,8 @@ pub async fn reindex_all(db: &Db) -> anyhow::Result<()> {
                     COALESCE((SELECT result_json FROM analysis_jobs
                               WHERE asset_id = a.id AND job_type = 'transcribe' AND state = 'done'
                               LIMIT 1), ''),
-                    COALESCE(a.description, '')
+                    COALESCE(a.description, ''),
+                    COALESCE(a.content, '')
              FROM assets a
              WHERE a.deleted_at IS NULL",
         )

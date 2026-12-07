@@ -3,8 +3,8 @@
 > 更新规则：每轮完成后勾选对应里程碑，并把顶部“当前迭代”改成下一轮。
 > 只记状态，不写实现细节；设计与取舍写 [`DECISIONS.md`](./DECISIONS.md)。
 
-**当前迭代**：20、22 已完成；下一轮待定（词级字幕 / 素材级台词 FTS）
-**最后更新**：2026-12-06
+**当前迭代**：24 已完成；下一轮待定（整页/区域截图）
+**最后更新**：2026-12-07
 
 ---
 
@@ -34,6 +34,8 @@
 | 20 | 浏览器扩展：侧栏资源嗅探与入库 | ✅ 完成 | 2026-12-06 | 批次 1–6 完成，验收 8 项全覆盖（#2 真 web 5 条、#4 B 站真视频、#8 250 图压测） |
 | 21 | 字幕采集、字幕检索与时间点跳转 | ✅ 完成 | 2026-12-06 | AI + 真实 yt-dlp（本地 HLS）+ CDP 14/14 |
 | 22 | 本地 ASR 与字幕语义检索 | ✅ 完成 | 2026-12-06 | AI + 真实 whisper.cpp 转写 + CDP 18/18 |
+| 23 | 网页素材：链接与摘录 | ✅ 完成 | 2026-12-07 | AI + 真实库迁移 + 真实 HTTP 链路 |
+| 24 | 网页剪藏：正文与图片本地化 | ✅ 完成 | 2026-12-07 | AI + 真实库迁移 + 真实 HTTP 链路（含图片落地） |
 
 状态：⬜ 未开始 / 🟨 进行中 / ✅ 完成 / ⛔ 阻塞
 
@@ -361,3 +363,59 @@
 - [x] CDP 18/18（含「字面 0 条 → 点语义命中 0.665」「点本地转写走完整状态机」「台词引擎选中」）
 - [x] 门禁：`cargo test` 4 / 41 / 265、clippy 0 warning、web build、lint 0 error；验证报告 `docs/reports/2026-12-06-迭代22-本地ASR与字幕语义检索验证.md`
 - [ ] 明确未做：`assets_fts.transcript` 未灌台词文本、跨语言检索、词级时间戳、说话人分离、GPU 包、校正 UI、B 站登录态 CC 字幕
+
+## 迭代 23 — 网页素材：链接与摘录
+
+- [x] `0011_asset_links.sql`：`assets.asset_kind`（file/link/text）；路径唯一索引改为只约束 `file`，新增链接按 `source_url` 唯一；`DROP TABLE saved_items`（收集箱取消）
+- [x] 契约：`AssetKind` + `AssetDTO.kind`、`CreateLinkRequest` / `CreateTextRequest` / `CreateWebAssetResponse`、`ASSET_LINKS_PATH` / `ASSET_TEXTS_PATH`；web `types.ts` 手写镜像
+- [x] 服务端 `assets/web.rs`：链接按网址幂等且不覆盖已有标题、摘录按 (来源页, 正文) 去重、正文进 `description` 并被 FTS 收录；查重与写入同一写许可
+- [x] 「当文件用」的路径全部让开：`/content` 非文件 415、删源文件/还原缩略图只对 file、还原冲突检查按种类分支
+- [x] 前端：`AssetCard` 链接显示域名、摘录显示正文；`AssetDetailDrawer` 按种类换预览与元数据，文件专属操作对非文件隐藏；无「收集箱」入口与 `/saved` 路由
+- [x] 扩展：右键「收藏本页链接 / 收藏此链接 / 保存选中文本」→ `/api/assets/links|texts`，结果进「最近入库」+ 徽标
+- [x] 门禁：服务端 269 单测、clippy 0 warning、扩展 typecheck+lint+build、web tsc+lint+build
+- [x] 真实库迁移（31 条素材，0010 → 0011）+ 真实 HTTP 链路（列表/收藏/重复/摘录/搜索/回收站/彻底删）
+- [ ] 装扩展后右键 → 素材库出现卡片（人工或带扩展的 headless）
+- [ ] 明确未做：正文抓取（Readability + turndown）、整页/区域截图、链接 URL 词中片段检索（T-01）
+
+## 迭代 24 — 网页剪藏：正文与图片本地化
+
+- [x] `0012_web_clips.sql`：`assets.content` 存正文 markdown；`assets_fts` 重建加入 `content`（FTS5 不能 ALTER），启动 `ensure_fts_backfill` 回填
+- [x] 契约：`AssetDTO.content`（只在详情返回）、`CreateClipRequest` / `ClipImage` / `ClipCreateResponse`、`ASSET_CLIPS_PATH`；web `types.ts` 镜像
+- [x] 服务端 `assets/web.rs::create_clip`：按 `source_url` 幂等升级（补正文不新建）、图片先落地再写库、`mf-asset://<id>` 占位替换；`asset_detail` 补正文
+- [x] 扩展：`@mozilla/readability` + `turndown` 进 content script（+51 KB）；`clipExtract` 消息；图片转绝对地址并去重；提不出正文 / 服务端拒收静默退回「只存链接」
+- [x] 右键菜单：page 上下文第一项改为「剪藏本页内容到素材库」，yt-dlp 入口改名「下载本页音视频到 MediaForge」并后移
+- [x] 前端：`ClipMarkdown`（react-markdown + remark-gfm）渲染正文并替换 `mf-asset://`；详情预览区加高、元数据显示正文字数
+- [x] 门禁：服务端 271 单测、clippy 0 warning、扩展 typecheck+lint+build、web tsc+lint+build
+- [x] 真实库副本：0012 已应用（34 条素材无损、FTS 回填 34 行）；HTTP 链路：剪藏 201 → 重复 200+deduped → 图片落地并替换 → 详情带正文/列表不带 → 正文可搜 → 图片为独立 file 素材
+- [x] 边界：链接升级为剪藏同一条记录、空正文 400、非法 URL 400、坏图不阻断（`images_failed=1`）
+- [ ] 装扩展后右键实测（内容脚本注入 + 目标站点上的 Readability 表现）
+- [ ] 明确未做：整页/区域截图、卡片区分「剪藏 / 纯链接」（需 `has_content` 标记）、yt-dlp 失败的可见反馈
+
+## 迭代 25 — 网页截图：整页与区域
+
+- [x] `0013_screenshots.sql`：`assets.capture_kind`（`page` / `region` / NULL）。**不新增 `AssetKind`**：截图就是 `file` 素材，否则 `/content` 415、缩略图与还原都要开分支（D-076）
+- [x] 契约：`CaptureKind`、`AssetDTO.capture_kind` / `has_content`、`ScreenshotQuery` / `ScreenshotCreateResponse`、`ASSET_SCREENSHOTS_PATH`；web `types.ts` 镜像
+- [x] 服务端 `assets/screenshot.rs`：PNG 魔数 + 尺寸校验、`{标题} - 整页截图.png` 落盘（撞名 ` (2)`，先写 `.part`）、复用 `process_file` / `resolve_asset`、新记录才写 `capture_kind` + 尺寸 + 来源
+- [x] 路由 `POST /api/assets/screenshots`：原始 PNG 请求体 + query 元信息，**单独叠 `DefaultBodyLimit::max(32MB)`**（axum 默认 2MB 会先 413）
+- [x] 列表 `has_content` 现算（`ASSET_COLUMNS` 一条表达式，四处查询同时生效，D-077）
+- [x] 扩展：`content/capture.ts`（隐藏 fixed/sticky、滚到位置、还原、区域遮罩拖框）、`background/screenshot.ts`（逐屏 `captureVisibleTab` + `OffscreenCanvas` 按实际 `scrollY` 拼接、550ms 限流、30000px 上限、dataURL 手工解码）、`api.ts` 支持二进制上传
+- [x] 右键菜单：「整页截图存入素材库」「框选区域截图存入素材库」排在剪藏之后；成功 / 失败 / 用户取消三种回音区分
+- [x] 前端：`AssetCard` 左下角角标（整页截图 / 区域截图 / 剪藏 / 链接 / 摘录）、链接行文案随 `has_content` 变化；`AssetDetailDrawer` 元数据加「来源」
+- [x] 门禁：服务端 276 单测、clippy 0 warning、扩展 typecheck+lint+build、web tsc+lint+build
+- [x] 真实库副本：0013 无损应用（迁移前后 94 条素材不变）；HTTP 链路：上传 201 → 同内容 200+deduped（不新增）→ 同页两张并存（96 条）→ 列表带 `capture_kind` / `has_content` → 原图字节一致 → 缩略图生成
+- [ ] 装扩展后右键实测整页（拼接接缝、懒加载页面）与区域（拖框、Esc 取消）
+- [ ] 明确未做：截图标注 / 打码、文字 OCR、长截图手动分段、yt-dlp 失败的可见反馈
+
+## 迭代 26 — 剪藏配图内联 + 框选可调整
+
+- [x] `0014_clip_attachments.sql`：`assets.attachment_of`（宿主素材 id，NULL = 独立素材）+ 部分索引。**不新增 `AssetKind`**：附件仍是 `file`，只是不参与浏览（D-078）
+- [x] 可见性单点定义 `db::VISIBLE_FILTER`：列表 / 搜索（含 ids 与语义候选池）/ 重复检测三处复用，杜绝「列表看不到、搜索搜得到」
+- [x] `create_clip`：新下载的图标成附件（`deduped` 的不动，可能是用户自己的图或另一篇剪藏在用），与写正文同一事务
+- [x] 存量回填 `web::backfill_attachment_marks`：扫 `content LIKE '%mf-asset://%'` 补标，幂等，启动时执行
+- [x] 彻底删除主素材连带清孤儿附件（行 + 缩略图 + FTS + 源文件）；共用图按「有无活素材引用正文」判定保留；软删不动附件
+- [x] 扩展 `selectRegion` 重写：拖框 → 八个把手缩放 / 框内拖动移位 → 确认按钮 / Enter / 双击，Esc 取消；尺寸实时显示；调整期间锁滚动与滚动键；指针捕获
+- [x] 门禁：服务端 281 单测、clippy 0 warning、扩展 typecheck+lint+build、web tsc+lint+build
+- [x] 真实库副本：`0014` 应用成功、回填 55 张配图（列表 96 → 41）；HTTP：剪藏带图 201 → 列表只 +1 → 图片 `/content` 200 → 搜索只命中文章 → 彻底删除后行与文件同时消失
+- [x] 框选 UI 自动化（Edge headless + CDP）：拖框 → 拉把手 → 拖动位移 → Enter 回传正确矩形并移除遮罩
+- [ ] 装扩展后人工过一遍：真实页面上的框选手感（把手命中区、工具条遮挡）
+- [ ] 明确未做：截图标注 / 打码、OCR、把附件「提为独立素材」的入口、删除主素材时清理已在回收站的附件
