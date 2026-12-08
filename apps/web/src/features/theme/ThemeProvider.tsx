@@ -1,0 +1,80 @@
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Monitor, Moon, Sun } from "lucide-react";
+import {
+  MODES,
+  STORAGE_KEY,
+  ThemeContext,
+  systemPrefersDark,
+  readStoredMode,
+  useTheme,
+  type ResolvedTheme,
+  type ThemeMode,
+} from "./theme";
+
+/**
+ * 双主题：默认跟随系统，用户可显式锁浅色 / 深色。
+ *
+ * 首帧的 class 由 `index.html` 的内联脚本（浏览器）或 `main.tsx` 的
+ * `applyStoredTheme()`（桌面端，CSP 拦内联脚本）先打上，避免闪白；
+ * 这里只负责后续切换与系统主题变化。
+ */
+export function ThemeProvider({ children }: { children: ReactNode }) {
+  const [mode, setModeState] = useState<ThemeMode>(readStoredMode);
+  const [systemDark, setSystemDark] = useState(systemPrefersDark);
+
+  // resolved 在渲染期算出来，不在 effect 里 setState。
+  const resolved: ResolvedTheme = mode === "system" ? (systemDark ? "dark" : "light") : mode;
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("dark", resolved === "dark");
+    root.style.colorScheme = resolved;
+  }, [resolved]);
+
+  const setMode = useCallback((next: ThemeMode) => {
+    setModeState(next);
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      /* 存不下就只在本次会话生效 */
+    }
+  }, []);
+
+  const value = useMemo(() => ({ mode, resolved, setMode }), [mode, resolved, setMode]);
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}
+
+const MODE_META: Record<ThemeMode, { label: string; icon: typeof Monitor }> = {
+  system: { label: "跟随系统", icon: Monitor },
+  light: { label: "浅色", icon: Sun },
+  dark: { label: "深色", icon: Moon },
+};
+
+/** 侧栏底部的主题切换：点一次换一档（系统 → 浅色 → 深色 → 系统）。 */
+export function ThemeToggle({ compact = false }: { compact?: boolean }) {
+  const { mode, setMode } = useTheme();
+  const meta = MODE_META[mode];
+  const Icon = meta.icon;
+  const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+
+  return (
+    <button
+      type="button"
+      onClick={() => setMode(next)}
+      title={`主题：${meta.label}（点击切到「${MODE_META[next].label}」）`}
+      aria-label={`主题：${meta.label}，点击切换`}
+      className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+    >
+      <Icon className="size-4 shrink-0" aria-hidden />
+      {!compact && <span className="truncate">主题 · {meta.label}</span>}
+    </button>
+  );
+}

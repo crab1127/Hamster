@@ -44,6 +44,7 @@ use hdm_api_contract::{
     SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
     SUBTITLES_SEARCH_PATH, TAGS_PATH,
     TAG_BY_ID_PATH,
+    TASK_CANCEL_PATH, TASK_RETRY_PATH, TASKS_PATH,
     TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_PATH,
     VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH, VIRTUAL_FOLDER_MEMBERS_PATH,
     WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH, WATCH_ROOT_SUBFOLDERS_PATH,
@@ -57,7 +58,7 @@ use crate::{
         db::{self, AssetListParams},
         dto::{load_asset_dtos, Pagination},
         analysis, asr, content, duplicate, import, scanner, screenshot, search, subtitle, tags,
-        text_embed, thumbnail, trash, virtual_folder, watcher, web,
+        tasks, text_embed, thumbnail, trash, virtual_folder, watcher, web,
     },
     error::ApiError,
     AppState,
@@ -132,6 +133,11 @@ pub fn router() -> Router<AppState> {
         .route(SEARCH_PATH, post(search_assets))
         .route(SEARCH_IDS_PATH, post(search_asset_ids))
         .route(EVENTS_PATH, get(events))
+        // ============ 任务中心（迭代 28） ============
+        // 五类后台任务聚合成一份视图，页面与侧栏角标共用。
+        .route(TASKS_PATH, get(tasks::summary))
+        .route(TASK_CANCEL_PATH, post(tasks::cancel_task))
+        .route(TASK_RETRY_PATH, post(tasks::retry_task))
         // ============ 监控目录 ============
         .route(
             WATCH_ROOTS_PATH,

@@ -89,9 +89,9 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
 
   return (
     <Root className="flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border px-4 py-2.5">
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-background/85 px-5 py-3 backdrop-blur-sm">
         <div className="min-w-0">
-          {!embedded && <h1 className="text-sm font-semibold">重复文件</h1>}
+          {!embedded && <h1 className="text-[15px] font-semibold tracking-tight">重复文件</h1>}
           <p className="text-[11px] text-muted-foreground">
             {query.isLoading
               ? "加载中…"
@@ -137,8 +137,8 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
           const keepId = keepFor(group);
           const duplicateCount = group.items.length - 1;
           return (
-            <section key={group.full_hash} className="border border-border">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2 text-[11px]">
+            <section key={group.full_hash} className="overflow-hidden rounded-xl border border-border/70 bg-card shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-4 py-2.5 text-[11px]">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
                   <span className="font-mono">哈希 {group.full_hash.slice(0, 12)}…</span>
                   <span>{group.items.length} 个文件</span>

@@ -110,10 +110,10 @@ function SubfolderNode(props: {
           to={to}
           title={props.item.path_prefix}
           className={({ isActive }) =>
-            "flex h-8 min-w-0 flex-1 items-center gap-1.5 px-1 text-xs transition-colors " +
+            "flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors " +
             (isActive
-              ? "bg-background font-medium text-foreground shadow-sm"
-              : "text-muted-foreground hover:bg-background/60 hover:text-foreground")
+              ? "bg-primary/10 font-medium text-primary"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground")
           }
         >
           <FolderOpen className="size-3.5 shrink-0" aria-hidden />
@@ -154,10 +154,10 @@ function RootNode(props: {
           end
           title={props.root.path}
           className={({ isActive }) =>
-            "flex h-8 min-w-0 flex-1 items-center gap-1.5 px-1 text-xs transition-colors " +
+            "flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors " +
             (isActive
-              ? "bg-background font-medium text-foreground shadow-sm"
-              : "text-muted-foreground hover:bg-background/60 hover:text-foreground")
+              ? "bg-primary/10 font-medium text-primary"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground")
           }
         >
           <FolderOpen className="size-3.5 shrink-0" aria-hidden />
@@ -252,10 +252,10 @@ function VirtualNode(props: {
           to={to}
           title="虚拟文件夹 · 拖入素材可加入（不改磁盘路径）"
           className={({ isActive }) =>
-            "flex h-8 min-w-0 flex-1 items-center gap-1.5 px-1 text-xs transition-colors " +
+            "flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors " +
             (isActive
-              ? "bg-background font-medium text-foreground shadow-sm"
-              : "text-muted-foreground hover:bg-background/60 hover:text-foreground")
+              ? "bg-primary/10 font-medium text-primary"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground")
           }
         >
           <Folder className="size-3.5 shrink-0" aria-hidden />
@@ -479,8 +479,8 @@ export function FolderTree() {
 
   return (
     <div className="flex min-h-0 flex-col gap-1">
-      <div className="flex items-center justify-between px-3">
-        <span className="text-[11px] font-medium tracking-wide text-muted-foreground">文件夹</span>
+      <div className="flex items-center justify-between px-3 pb-1">
+        <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">文件夹</span>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
@@ -491,7 +491,7 @@ export function FolderTree() {
               setVirtualName("");
               setAddingOpen(false);
             }}
-            className="flex size-6 items-center justify-center text-muted-foreground hover:text-foreground"
+            className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
           >
             <Folder className="size-3.5" aria-hidden />
           </button>
@@ -503,7 +503,7 @@ export function FolderTree() {
               setAddingOpen((value) => !value);
               setCreatingVirtual(null);
             }}
-            className="flex size-6 items-center justify-center text-muted-foreground hover:text-foreground"
+            className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
           >
             <Plus className="size-3.5" aria-hidden />
           </button>
@@ -511,13 +511,13 @@ export function FolderTree() {
       </div>
 
       {addingOpen && (
-        <div className="mx-2 mb-1 space-y-1.5 border border-border p-2">
+        <div className="mx-2 mb-1 space-y-1.5 rounded-lg border border-border bg-background/70 p-2">
           {desktop && (
             <button
               type="button"
               disabled={createMutation.isPending || scanning}
               onClick={() => void addFromDialog()}
-              className="flex h-7 w-full items-center justify-center border border-input text-[11px] hover:bg-background"
+              className="flex h-7 w-full items-center justify-center rounded-md border border-input bg-background text-[11px] transition-colors hover:bg-muted"
             >
               选择目录
             </button>
@@ -533,13 +533,13 @@ export function FolderTree() {
               }}
               placeholder="或输入绝对路径"
               aria-label="文件夹路径"
-              className="h-7 min-w-0 flex-1 border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
+              className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-[11px] outline-none focus-visible:border-ring"
             />
             <button
               type="button"
               disabled={createMutation.isPending || scanning}
               onClick={addFromInput}
-              className="h-7 shrink-0 border border-input px-2 text-[11px] hover:bg-background"
+              className="h-7 shrink-0 rounded-md border border-input bg-background px-2 text-[11px] transition-colors hover:bg-muted"
             >
               添加
             </button>
@@ -548,7 +548,7 @@ export function FolderTree() {
       )}
 
       {creatingVirtual && (
-        <div className="mx-2 mb-1 space-y-1.5 border border-border p-2">
+        <div className="mx-2 mb-1 space-y-1.5 rounded-lg border border-border bg-background/70 p-2">
           <p className="text-[11px] text-muted-foreground">
             {creatingVirtual.parentId ? "新建子虚拟文件夹" : "新建虚拟文件夹"}
           </p>
@@ -567,13 +567,13 @@ export function FolderTree() {
               }}
               placeholder="名称"
               aria-label="虚拟文件夹名称"
-              className="h-7 min-w-0 flex-1 border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
+              className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-[11px] outline-none focus-visible:border-ring"
             />
             <button
               type="button"
               disabled={createVirtualMutation.isPending || !virtualName.trim()}
               onClick={submitCreateVirtual}
-              className="h-7 shrink-0 border border-input px-2 text-[11px] hover:bg-background"
+              className="h-7 shrink-0 rounded-md border border-input bg-background px-2 text-[11px] transition-colors hover:bg-muted"
             >
               创建
             </button>
@@ -582,7 +582,7 @@ export function FolderTree() {
       )}
 
       {renaming && (
-        <div className="mx-2 mb-1 space-y-1.5 border border-border p-2">
+        <div className="mx-2 mb-1 space-y-1.5 rounded-lg border border-border bg-background/70 p-2">
           <p className="text-[11px] text-muted-foreground">重命名「{renaming.name}」</p>
           <div className="flex gap-1">
             <input
@@ -598,13 +598,13 @@ export function FolderTree() {
                 }
               }}
               aria-label="新名称"
-              className="h-7 min-w-0 flex-1 border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
+              className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-[11px] outline-none focus-visible:border-ring"
             />
             <button
               type="button"
               disabled={renameVirtualMutation.isPending || !renameValue.trim()}
               onClick={submitRename}
-              className="h-7 shrink-0 border border-input px-2 text-[11px] hover:bg-background"
+              className="h-7 shrink-0 rounded-md border border-input bg-background px-2 text-[11px] transition-colors hover:bg-muted"
             >
               保存
             </button>

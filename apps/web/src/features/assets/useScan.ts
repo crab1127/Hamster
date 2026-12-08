@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { assetsApi } from "@/api/assets";
+import { TASKS_QUERY_KEY } from "@/features/tasks/useTasks";
 import { describeError } from "@/lib/errors";
 import { notify } from "@/lib/desktop";
 import type { ScanState, ScanStatusResponse } from "@/api/types";
@@ -102,6 +103,8 @@ export function useScan(): UseScanResult {
       setError(null);
       try {
         const { scan_id } = await assetsApi.scan(cleaned);
+        // 立刻让任务中心的角标亮起来，不必等下一次慢轮询。
+        void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
         scanIdRef.current = scan_id;
         setStatus({ scan_id, scanned: 0, total: 0, state: "running" });
         void poll(scan_id);
@@ -109,7 +112,7 @@ export function useScan(): UseScanResult {
         setError(describeError(cause));
       }
     },
-    [poll],
+    [poll, queryClient],
   );
 
   const cancelScan = useCallback(async () => {

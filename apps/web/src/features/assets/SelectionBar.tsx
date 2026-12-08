@@ -144,8 +144,8 @@ export function SelectionBar({
   }, []);
 
   return (
-    <footer className="flex h-11 shrink-0 items-center gap-2 border-t border-border bg-muted/40 px-4 text-xs">
-      <span className="font-medium">已选 {selectedIds.length} 项</span>
+    <footer className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-border bg-popover/95 px-3.5 py-2 text-xs shadow-float backdrop-blur-md">
+      <span className="shrink-0 font-medium">已选 {selectedIds.length} 项</span>
 
       <div className="ml-2 flex items-center gap-1.5">
         <TagPicker
@@ -186,7 +186,7 @@ export function SelectionBar({
             });
             event.target.value = "";
           }}
-          className="h-8 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring disabled:opacity-50"
+          className="h-8 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring disabled:opacity-50"
         >
           <option value="">使用状态…</option>
           <option value="0">标为未使用</option>
@@ -194,7 +194,7 @@ export function SelectionBar({
           <option value="2">标为已导出</option>
         </select>
 
-        <label className="flex h-8 items-center gap-1 border border-input px-2">
+        <label className="flex h-8 items-center gap-1 rounded-md border border-input bg-background px-2">
           <FolderPlus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <select
             aria-label="添加到虚拟文件夹"

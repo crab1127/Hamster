@@ -105,6 +105,107 @@ pub async fn transcribe_status(
     })
 }
 
+/// 任务中心用的一条活跃任务快照（`pending` / `running` / `failed`）。
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ActiveJobRow {
+    pub id: String,
+    pub asset_id: String,
+    pub job_type: String,
+    pub state: String,
+    pub attempts: i64,
+    pub max_attempts: i64,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    /// 素材展示名（JOIN `assets`）；素材被彻底删掉时为 `None`。
+    pub file_name: Option<String>,
+}
+
+/// 列出还在队列里、或失败待处理的分析任务。
+///
+/// 三个约束必须遵守：
+/// 1. `analysis_jobs` **没有 `updated_at` 列**，排序只能用 `created_at`；
+/// 2. completed 行会随使用无限累积，所以只取三种状态并**强制 `LIMIT`**；
+/// 3. 排序是「运行中 → 失败 → 排队」：`failed` 必须排在 `pending` 前面，
+///    否则几千条排队任务会把失败任务挤出 `LIMIT` 窗口，用户根本看不到。
+pub async fn list_active_jobs(db: &Db, limit: i64) -> anyhow::Result<Vec<ActiveJobRow>> {
+    let rows = sqlx::query_as::<_, ActiveJobRow>(
+        "SELECT j.id, j.asset_id, j.job_type, j.state, j.attempts, j.max_attempts,
+                j.error_message, j.created_at, j.started_at,
+                a.file_name AS file_name
+         FROM analysis_jobs j
+         LEFT JOIN assets a ON a.id = j.asset_id
+         WHERE j.state IN ('pending', 'running', 'failed')
+         ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END,
+                  j.created_at ASC
+         LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(db.pool())
+    .await?;
+    Ok(rows)
+}
+
+/// 按 `job_type + state` 统计活跃任务数量。
+///
+/// 分组摘要要的是真实总数，不能拿 `list_active_jobs` 的结果算（那个被 `LIMIT` 截过）。
+pub async fn count_active_jobs(db: &Db) -> anyhow::Result<Vec<(String, String, i64)>> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT job_type, state, COUNT(*)
+         FROM analysis_jobs
+         WHERE state IN ('pending', 'running', 'failed')
+         GROUP BY job_type, state",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    Ok(rows)
+}
+
+/// 取消一条分析任务，只对 `pending` / `running` 生效。
+///
+/// 正在跑的那次不会被打断（没有 per-job 的 CancellationToken），但
+/// `mark_done` / `handle_failure` 的 UPDATE 都带了 `state = 'running'` 条件，
+/// 所以跑完后**不会把 cancelled 覆盖回 done**，状态机不会倒退。
+pub async fn cancel_job(db: &Db, id: &str) -> anyhow::Result<bool> {
+    let id = id.to_string();
+    db.write(move |pool| async move {
+        let now = now_rfc3339();
+        let result = sqlx::query(
+            "UPDATE analysis_jobs
+             SET state = 'cancelled', finished_at = ?, error_message = NULL
+             WHERE id = ? AND state IN ('pending', 'running')",
+        )
+        .bind(&now)
+        .bind(&id)
+        .execute(&pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    })
+    .await
+}
+
+/// 重试一条失败的分析任务（`failed` → `pending`）。
+///
+/// 用 `UPDATE OR IGNORE`：`idx_jobs_active_unique` 只约束 `pending` / `running`，
+/// 若同一素材同类型已经有新任务在排队，这里撞索引就跳过并返回 `false`，
+/// 由上层提示「已有同类任务在排队」，而不是报 500。
+pub async fn retry_job(db: &Db, id: &str) -> anyhow::Result<bool> {
+    let id = id.to_string();
+    db.write(move |pool| async move {
+        let result = sqlx::query(
+            "UPDATE OR IGNORE analysis_jobs
+             SET state = 'pending', attempts = 0, priority = 0,
+                 error_message = NULL, started_at = NULL, finished_at = NULL
+             WHERE id = ? AND state = 'failed'",
+        )
+        .bind(&id)
+        .execute(&pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    })
+    .await
+}
+
 /// 进程重启后把残留的 `running` 收回去。
 ///
 /// 被杀掉的那次执行也算一次尝试：否则一个稳定崩溃的任务会无限重启。
@@ -980,7 +1081,7 @@ impl AnalysisWorker {
                 sqlx::query(
                     "UPDATE analysis_jobs
                      SET state = 'done', finished_at = ?, result_json = ?, error_message = NULL
-                     WHERE id = ?",
+                     WHERE id = ? AND state = 'running'",
                 )
                 .bind(&now)
                 .bind(&result_json)
@@ -1032,7 +1133,7 @@ impl AnalysisWorker {
                         "UPDATE analysis_jobs
                          SET state = 'failed', attempts = ?, error_message = ?,
                              finished_at = ?, started_at = NULL
-                         WHERE id = ?",
+                         WHERE id = ? AND state = 'running'",
                     )
                     .bind(attempts)
                     .bind(&error_message)
@@ -1046,7 +1147,7 @@ impl AnalysisWorker {
                         "UPDATE analysis_jobs
                          SET state = 'pending', attempts = ?, error_message = ?,
                              priority = priority - 1, started_at = NULL
-                         WHERE id = ?",
+                         WHERE id = ? AND state = 'running'",
                     )
                     .bind(attempts)
                     .bind(&error_message)

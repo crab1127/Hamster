@@ -57,6 +57,8 @@ import type {
   CreateWebAssetResponse,
   CreateClipRequest,
   ClipCreateResponse,
+  TaskSource,
+  TaskSummaryDTO,
 } from "./types";
 
 const PREFIX = "/api";
@@ -64,6 +66,12 @@ const PREFIX = "/api";
 const PATHS = {
   health: `${PREFIX}/health`,
   events: `${PREFIX}/events`,
+  // 任务中心（迭代 28）：五类后台任务聚合视图。
+  tasks: `${PREFIX}/tasks`,
+  taskCancel: (source: string, id: string) =>
+    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/cancel`,
+  taskRetry: (source: string, id: string) =>
+    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/retry`,
   assets: `${PREFIX}/assets`,
   batch: `${PREFIX}/assets/batch`,
   duplicates: `${PREFIX}/assets/duplicates`,
@@ -101,8 +109,7 @@ const PATHS = {
     `${PREFIX}/watch-roots/${encodeURIComponent(id)}/subfolders`,
   virtualFolders: `${PREFIX}/virtual-folders`,
   virtualFoldersTree: `${PREFIX}/virtual-folders/tree`,
-  virtualFolder: (id: string) => `${PREFIX}/virtual-folders/${encodeURIComponent(id)}`,
-  virtualFolderMembers: (id: string) =>
+  virtualFolder: (id: string) => `${PREFIX}/virtual-folders/${encodeURIComponent(id)}`,  virtualFolderMembers: (id: string) =>
     `${PREFIX}/virtual-folders/${encodeURIComponent(id)}/members`,
   models: `${PREFIX}/models`,
   modelsPreferences: `${PREFIX}/models/preferences`,
@@ -426,4 +433,20 @@ export const webAssetsApi = {
 export const systemApi = {
   health: () => apiFetch<HealthResponse>(PATHS.health),
   eventsUrl: (baseUrl: string) => `${baseUrl}${PATHS.events}`,
+};
+
+/**
+ * 任务中心（迭代 28 / D-084）。
+ *
+ * 只返回「进行中」与「失败待处理」：已完成的历史留在采集页 / 设置页里看。
+ * 取消与重试按来源分发，服务端决定哪些来源真的支持重试。
+ */
+export const tasksApi = {
+  summary: () => apiFetch<TaskSummaryDTO>(PATHS.tasks),
+
+  cancel: (source: TaskSource, id: string) =>
+    apiFetch<void>(PATHS.taskCancel(source, id), { method: "POST" }),
+
+  retry: (source: TaskSource, id: string) =>
+    apiFetch<void>(PATHS.taskRetry(source, id), { method: "POST" }),
 };

@@ -107,7 +107,7 @@ export function ModelsSettings() {
   const models = listQuery.data ?? [];
 
   return (
-    <div className="space-y-4 px-4 py-4">
+    <div className="space-y-5 px-5 py-5">
       <div className="space-y-2">
         <p className="text-[11px] text-muted-foreground">
           模型按需下载到本机数据目录；安装完成以文件校验为准。语义搜索与合集 AI
@@ -142,7 +142,7 @@ export function ModelsSettings() {
               value={baseDraft ?? ""}
               onChange={(event) => setBaseDraft(event.target.value)}
               aria-label="国内镜像基址"
-              className="h-8 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
             />
             <Button
               size="sm"
@@ -177,7 +177,7 @@ export function ModelsSettings() {
           return (
             <li
               key={model.id}
-              className="border border-border px-3 py-2.5 text-xs"
+              className="rounded-xl border border-border/70 bg-card px-4 py-3 text-xs shadow-sm"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">

@@ -8,9 +8,9 @@ export function PlaceholderView(props: {
 }) {
   return (
     <main className="flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-4 py-2.5">
+      <header className="flex shrink-0 items-start justify-between gap-4 border-b border-border bg-background/85 px-5 py-3 backdrop-blur-sm">
         <div className="min-w-0">
-          <h1 className="text-sm font-semibold">{props.title}</h1>
+          <h1 className="text-[15px] font-semibold tracking-tight">{props.title}</h1>
           <p className="text-[11px] text-muted-foreground">{props.description}</p>
         </div>
       </header>

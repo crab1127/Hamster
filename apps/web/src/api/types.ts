@@ -619,3 +619,46 @@ export interface ClipCreateResponse {
   images_saved: number;
   images_failed: number;
 }
+
+// ============ 任务中心（迭代 28 / D-084） ============
+// 服务端把五类后台任务归一化后聚合，只返回「进行中」与「失败待处理」。
+
+export type TaskSource = "download" | "scan" | "analysis" | "model" | "tool";
+
+/** 五套原始状态机压成三态；`waiting` 同时覆盖排队与已暂停。 */
+export type TaskState = "waiting" | "running" | "failed";
+
+export interface TaskItemDTO {
+  /** 各自域里的主键：download 是 task id、scan 是 scan_id、analysis 是 job id。 */
+  id: string;
+  source: TaskSource;
+  state: TaskState;
+  title: string;
+  subtitle?: string | null;
+  /** 0..1；分析任务是离散 job，没有连续进度，为 null。 */
+  progress?: number | null;
+  detail?: string | null;
+  error?: string | null;
+  cancelable: boolean;
+  retryable: boolean;
+  started_at?: string | null;
+}
+
+export interface TaskGroupDTO {
+  source: TaskSource;
+  title: string;
+  summary: string;
+  running: number;
+  waiting: number;
+  failed: number;
+  items: TaskItemDTO[];
+  /** `items` 被服务端截断（分析任务可能上千条）。 */
+  truncated: boolean;
+}
+
+export interface TaskSummaryDTO {
+  running: number;
+  waiting: number;
+  failed: number;
+  groups: TaskGroupDTO[];
+}

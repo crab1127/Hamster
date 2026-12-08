@@ -16,7 +16,7 @@ import { formatBytes, formatDate, formatDuration, formatScore } from "@/lib/form
 /** 固定行高：虚拟滚动按这个值估算，不能因“列表就几列”改成不定高。 */
 const ROW_HEIGHT = 52;
 /** 有语义分数时在右侧多一列「相似度」，列宽与其他列一样固定，行高不变。 */
-const COLUMNS = "32px 56px minmax(160px,2fr) 72px 88px 100px 72px 72px minmax(100px,1fr) 92px";
+const COLUMNS = "28px 44px minmax(130px,1.5fr) 52px 72px 88px 52px 64px minmax(80px,1fr) 80px";
 const SKELETON_COUNT = 12;
 
 interface AssetListProps {
@@ -89,7 +89,7 @@ export function AssetList({
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto">
       <div
-        className="sticky top-0 z-10 grid h-8 items-center gap-2 border-b border-border bg-background px-4 text-[11px] font-medium text-muted-foreground"
+        className="sticky top-0 z-10 grid h-9 items-center gap-1.5 border-b border-border/70 bg-background/95 px-5 text-[11px] font-medium text-muted-foreground backdrop-blur-sm"
         style={{ gridTemplateColumns: gridTemplate }}
       >
         <span aria-label="选择" />
@@ -108,7 +108,7 @@ export function AssetList({
       {isLoading && (
         <div className="space-y-1 p-4">
           {Array.from({ length: SKELETON_COUNT }, (_, index) => (
-            <Skeleton key={index} className="h-[44px] w-full" />
+            <Skeleton key={index} className="h-[44px] w-full rounded-lg" />
           ))}
         </div>
       )}
@@ -124,7 +124,7 @@ export function AssetList({
               <EmptyContent>
                 <button
                   type="button"
-                  className="border border-border px-3 py-1 text-xs hover:bg-muted"
+                  className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
                   onClick={onRetry}
                 >
                   重试
@@ -150,7 +150,7 @@ export function AssetList({
               <EmptyContent>
                 <button
                   type="button"
-                  className="border border-border px-3 py-1 text-xs hover:bg-muted"
+                  className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
                   onClick={onClearFilter}
                 >
                   清空筛选
@@ -183,7 +183,7 @@ export function AssetList({
                     event.dataTransfer.setData(HDM_ASSET_IDS_MIME, JSON.stringify(dragIds));
                     event.dataTransfer.effectAllowed = "copy";
                   }}
-                  className={`absolute left-0 top-0 grid w-full cursor-pointer items-center gap-2 border-b border-border px-4 text-xs hover:bg-muted/50 ${
+                  className={`absolute left-0 top-0 grid w-full cursor-pointer items-center gap-1.5 border-b border-border/50 px-5 text-xs transition-colors hover:bg-accent/40 ${
                     selected ? "bg-primary/10" : ""
                   }`}
                   style={{
@@ -200,7 +200,7 @@ export function AssetList({
                     onChange={() => onToggle(asset.id)}
                     className="size-3.5"
                   />
-                  <span className="flex size-11 items-center justify-center overflow-hidden border border-border bg-muted">
+                  <span className="flex size-10 items-center justify-center overflow-hidden rounded-md border border-border/60 bg-muted">
                     {baseUrl && asset.has_thumbnail ? (
                       <img
                         src={assetsApi.thumbnailUrl(baseUrl, asset.id, "small")}
@@ -240,7 +240,7 @@ export function AssetList({
             })}
           </div>
 
-          <div className="flex h-8 items-center justify-center text-xs text-muted-foreground">
+          <div className="flex h-10 items-center justify-center text-[11px] text-muted-foreground/80">
             {isFetchingNextPage
               ? "加载中…"
               : hasNextPage

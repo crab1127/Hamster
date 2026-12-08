@@ -70,6 +70,10 @@ struct FileFacts {
 
 /// 单次扫描的内存状态。计数用原子量，状态用短临界区 Mutex。
 pub struct ScanEntry {
+    /// 任务中心展示用：`D:\photos` 或 `D:\a 等 3 个路径`。
+    label: String,
+    started_at: String,
+    finished_at: Mutex<Option<String>>,
     pub total: AtomicU64,
     pub scanned: AtomicU64,
     pub inserted: AtomicU64,
@@ -83,8 +87,11 @@ pub struct ScanEntry {
 }
 
 impl ScanEntry {
-    fn new() -> Self {
+    fn new(label: String) -> Self {
         Self {
+            label,
+            started_at: utils::now_rfc3339(),
+            finished_at: Mutex::new(None),
             total: AtomicU64::new(0),
             scanned: AtomicU64::new(0),
             inserted: AtomicU64::new(0),
@@ -104,6 +111,12 @@ impl ScanEntry {
 
     fn set_state(&self, state: ScanState) {
         *self.state.lock().expect("扫描状态锁被污染") = state;
+        if !matches!(state, ScanState::Running) {
+            let mut finished = self.finished_at.lock().expect("扫描结束时间锁被污染");
+            if finished.is_none() {
+                *finished = Some(utils::now_rfc3339());
+            }
+        }
     }
 
     fn set_error(&self, message: String) {
@@ -123,7 +136,38 @@ impl ScanEntry {
             error: self.error.lock().expect("扫描错误锁被污染").clone(),
         }
     }
+
+    /// 任务中心用：比 `snapshot` 多带 label / 插入数 / 开始时间。
+    fn task_snapshot(&self, scan_id: &str) -> ScanTaskSnapshot {
+        ScanTaskSnapshot {
+            scan_id: scan_id.to_string(),
+            label: self.label.clone(),
+            state: self.state(),
+            scanned: self.scanned.load(Ordering::Relaxed),
+            total: self.total.load(Ordering::Relaxed),
+            inserted: self.inserted.load(Ordering::Relaxed),
+            error: self.error.lock().expect("扫描错误锁被污染").clone(),
+            started_at: self.started_at.clone(),
+        }
+    }
 }
+
+/// 任务中心用的扫描快照（只读）。
+#[derive(Debug, Clone)]
+pub struct ScanTaskSnapshot {
+    pub scan_id: String,
+    pub label: String,
+    pub state: ScanState,
+    pub scanned: u64,
+    pub total: u64,
+    pub inserted: u64,
+    pub error: Option<String>,
+    pub started_at: String,
+}
+
+/// 终态扫描在内存里最多留这么多条：任务页要能看到刚失败的那次，
+/// 但没必要为历史把这张表养大（重启本来就会清空）。
+const FINISHED_RETENTION: usize = 8;
 
 /// 进程内的扫描表：状态只活到进程结束，重启后旧 scan_id 一律 404。
 #[derive(Clone, Default)]
@@ -151,6 +195,55 @@ impl ScanRegistry {
             .get(scan_id)
             .cloned()
     }
+
+    /// 列出「还在跑」与「失败待处理」的扫描，给任务中心用。
+    ///
+    /// `done` / `cancelled` 不返回：任务页只看需要人关注的，已完成的历史
+    /// 留在扫描自己的结果提示里。
+    pub fn list_active(&self) -> Vec<ScanTaskSnapshot> {
+        let entries: Vec<(String, Arc<ScanEntry>)> = {
+            let guard = self.inner.lock().expect("扫描表锁被污染");
+            guard
+                .iter()
+                .map(|(id, entry)| (id.clone(), Arc::clone(entry)))
+                .collect()
+        };
+
+        entries
+            .into_iter()
+            .map(|(scan_id, entry)| entry.task_snapshot(&scan_id))
+            .filter(|snap| matches!(snap.state, ScanState::Running | ScanState::Failed))
+            .collect()
+    }
+
+    /// 每次新扫描开始时收一遍终态条目，避免这张内存表随扫描次数无限增长。
+    fn prune_finished(&self) {
+        let mut guard = self.inner.lock().expect("扫描表锁被污染");
+        let mut finished: Vec<(String, String)> = guard
+            .iter()
+            .filter(|(_, entry)| !matches!(entry.state(), ScanState::Running))
+            .map(|(id, entry)| (id.clone(), entry.started_at.clone()))
+            .collect();
+
+        if finished.len() <= FINISHED_RETENTION {
+            return;
+        }
+
+        // `started_at` 是 RFC3339 UTC，字典序即时间序；保留最近的若干条。
+        finished.sort_by(|a, b| b.1.cmp(&a.1));
+        for (id, _) in finished.into_iter().skip(FINISHED_RETENTION) {
+            guard.remove(&id);
+        }
+    }
+}
+
+/// 任务中心展示用：单个路径原样，多个路径给「第一个 等 N 个路径」。
+fn scan_label(paths: &[String]) -> String {
+    match paths.split_first() {
+        None => "扫描".to_string(),
+        Some((first, [])) => first.clone(),
+        Some((first, rest)) => format!("{first} 等 {} 个路径", rest.len() + 1),
+    }
 }
 
 /// 校验路径 → 建 entry → 后台跑，立即返回 scan_id。
@@ -174,7 +267,8 @@ pub fn start_scan(
     }
 
     let scan_id = uuid::Uuid::now_v7().to_string();
-    let entry = Arc::new(ScanEntry::new());
+    let entry = Arc::new(ScanEntry::new(scan_label(&request.paths)));
+    registry.prune_finished();
     registry
         .inner
         .lock()

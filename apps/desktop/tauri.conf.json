@@ -8,7 +8,7 @@
       "script": "pnpm dev",
       "cwd": "../web"
     },
-    "devUrl": "http://localhost:5173",
+    "devUrl": "http://127.0.0.1:5173",
     "beforeBuildCommand": {
       "script": "pnpm build",
       "cwd": "../web"
@@ -24,7 +24,10 @@
         "height": 800,
         "minWidth": 960,
         "minHeight": 640,
-        "center": true
+        "center": true,
+        "decorations": false,
+        "shadow": true,
+        "dragDropEnabled": true
       }
     ],
     "security": {

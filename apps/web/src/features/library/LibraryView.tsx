@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { BookmarkPlus, LayoutGrid, List } from "lucide-react";
+import { BookmarkPlus, LayoutGrid, List, PanelRightClose, PanelRightOpen } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -222,12 +222,28 @@ export function LibraryView({ scope }: LibraryViewProps) {
 
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [detailId, setDetailId] = useState<string | null>(null);
+  /** 右侧详情栏（第三栏）是否展开；折叠后网格自动占满。窄窗口默认收起，避免把网格挤成一条。 */
+  const [inspectorOpen, setInspectorOpen] = useState(
+    () => typeof window === "undefined" || window.innerWidth >= 1180,
+  );
   // 字幕命中带过来的时间点：token 保证「重复点同一条」也能再跳一次
   const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [selectAllOpen, setSelectAllOpen] = useState(false);
+
+  // 窗口缩到 1180 以下时自动收起详情栏；放大回来不强行弹出，尊重用户当前选择。
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 1179px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setInspectorOpen(false);
+      }
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
 
   const anchorRef = useRef<string | null>(null);
   const assetsRef = useRef<AssetDTO[]>(assets);
@@ -276,6 +292,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
     }
 
     setDetailId(id);
+    setInspectorOpen(true);
   }, []);
 
   /** 列表复选框：只切选中，不动 anchor，也不开详情。 */
@@ -424,11 +441,12 @@ export function LibraryView({ scope }: LibraryViewProps) {
     : "没有符合条件的素材";
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 flex-col gap-2 border-b border-border px-4 py-2.5">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold">{title}</h1>
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      <main className="relative flex min-w-0 flex-1 flex-col">
+      <header className="flex shrink-0 flex-col gap-2.5 border-b border-border bg-background/85 px-5 py-3 backdrop-blur-sm">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="min-w-[180px] flex-1">
+            <h1 className="truncate text-[15px] font-semibold tracking-tight">{title}</h1>
             {scope === "folder" && folderRoot && (
               <nav className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
                 <button
@@ -506,7 +524,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
                 <span className="ml-2 text-muted-foreground">仅直接成员 · 不改磁盘路径</span>
               </nav>
             )}
-            <p className="text-[11px] text-muted-foreground">
+            <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
               {scope === "folder" && !folderRoot && !watchRootsQuery.isLoading
                 ? "找不到该文件夹（可能已停止监控）"
                 : scope === "virtualFolder" &&
@@ -524,16 +542,18 @@ export function LibraryView({ scope }: LibraryViewProps) {
                           : "没有素材"}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="flex border border-input" role="group" aria-label="视图模式">
+          <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+            <div className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5" role="group" aria-label="视图模式">
               <button
                 type="button"
                 aria-label="网格视图"
                 aria-pressed={urlState.view === "grid"}
                 title="网格视图"
                 onClick={() => setUrlState((previous) => ({ ...previous, view: "grid" }))}
-                className={`flex h-8 w-8 items-center justify-center ${
-                  urlState.view === "grid" ? "bg-foreground text-background" : "text-muted-foreground"
+                className={`flex size-7 items-center justify-center rounded-md transition-colors ${
+                  urlState.view === "grid"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 <LayoutGrid className="size-3.5" aria-hidden />
@@ -544,8 +564,10 @@ export function LibraryView({ scope }: LibraryViewProps) {
                 aria-pressed={urlState.view === "list"}
                 title="列表视图"
                 onClick={() => setUrlState((previous) => ({ ...previous, view: "list" }))}
-                className={`flex h-8 w-8 items-center justify-center ${
-                  urlState.view === "list" ? "bg-foreground text-background" : "text-muted-foreground"
+                className={`flex size-7 items-center justify-center rounded-md transition-colors ${
+                  urlState.view === "list"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 <List className="size-3.5" aria-hidden />
@@ -569,10 +591,25 @@ export function LibraryView({ scope }: LibraryViewProps) {
               {selectAllResults.isPending ? "选择中…" : `选择全部结果（${total}）`}
             </Button>
             <AddAssetsButton />
+            <span className="mx-1 h-5 w-px bg-border" aria-hidden />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={inspectorOpen ? "收起详情栏" : "展开详情栏"}
+              aria-pressed={inspectorOpen}
+              title={inspectorOpen ? "收起详情栏" : "展开详情栏"}
+              onClick={() => setInspectorOpen((value) => !value)}
+            >
+              {inspectorOpen ? (
+                <PanelRightClose className="size-4" aria-hidden />
+              ) : (
+                <PanelRightOpen className="size-4" aria-hidden />
+              )}
+            </Button>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <SearchBar
             value={urlState.filter.query}
             onChange={(value) => updateFilter({ query: value, similarTo: "" })}
@@ -583,7 +620,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
                   ? "描述语义：搜素材描述里的说法，如「年轻女性」"
                   : "语义搜索：描述画面内容，回车搜索"
             }
-            className="w-full max-w-xs"
+            className="w-full max-w-[260px]"
           />
           <Button
             type="button"
@@ -605,7 +642,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             语义
           </Button>
           {semantic && (
-            <div className="flex shrink-0 border border-input" role="group" aria-label="语义引擎">
+            <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5" role="group" aria-label="语义引擎">
               {SEMANTIC_ENGINES.map((option) => (
                 <button
                   key={option.value}
@@ -613,9 +650,9 @@ export function LibraryView({ scope }: LibraryViewProps) {
                   aria-pressed={engine === option.value}
                   title={option.hint}
                   onClick={() => updateFilter({ engine: option.value })}
-                  className={`flex h-8 items-center px-2 text-xs ${
+                  className={`flex h-7 items-center rounded-md px-2 text-xs transition-colors ${
                     engine === option.value
-                      ? "bg-foreground text-background"
+                      ? "bg-card text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -634,7 +671,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
           {semanticRanked ? (
             <span
               title="语义检索按相似度排序，排序方式对结果无效"
-              className="flex h-8 shrink-0 items-center border border-input px-2 text-xs text-muted-foreground"
+              className="flex h-9 shrink-0 items-center rounded-lg border border-border/70 bg-muted/60 px-2.5 text-xs text-muted-foreground"
             >
               按相似度
             </span>
@@ -643,7 +680,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
               value={sortValue}
               aria-label="排序方式"
               onChange={(event) => changeSort(event.target.value)}
-              className="h-8 shrink-0 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50"
+              className="h-9 shrink-0 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm outline-none transition-colors hover:border-muted-foreground/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
             >
               {!knownSort && <option value={sortValue}>自定义排序</option>}
               {SORT_OPTIONS.map((option) => (
@@ -753,6 +790,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             error={errorText}
             baseUrl={baseUrl}
             selectedIds={selectedIds}
+            activeId={detailId}
             onSelect={handleSelect}
             emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
             filtered={filtered}
@@ -771,20 +809,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
           onDone={clearSelection}
         />
       )}
-
-      <AssetDetailDrawer
-        assetId={detailId}
-        orderedIds={orderedIds}
-        onNavigate={setDetailId}
-        onClose={() => setDetailId(null)}
-        baseUrl={baseUrl}
-        tags={tags}
-        seek={seekRequest}
-        onFindSimilar={(id) => {
-          setDetailId(null);
-          updateFilter({ similarTo: id, query: "", semantic: false });
-        }}
-      />
 
       <Dialog open={saveOpen} onOpenChange={setSaveOpen}>
         <DialogContent className="max-w-sm">
@@ -845,6 +869,23 @@ export function LibraryView({ scope }: LibraryViewProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </main>
+      </main>
+
+      {inspectorOpen && (
+        <AssetDetailDrawer
+          assetId={detailId}
+          orderedIds={orderedIds}
+          onNavigate={setDetailId}
+          onClose={() => setDetailId(null)}
+          baseUrl={baseUrl}
+          tags={tags}
+          seek={seekRequest}
+          onFindSimilar={(id) => {
+            setDetailId(null);
+            updateFilter({ similarTo: id, query: "", semantic: false });
+          }}
+        />
+      )}
+    </div>
   );
 }

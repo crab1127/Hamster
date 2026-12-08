@@ -14,14 +14,18 @@ import { HDM_ASSET_IDS_MIME } from "@/features/library/virtualFolderTree";
 import { formatBytes, formatDuration, formatScore } from "@/lib/format";
 
 /** 卡片总高固定，虚拟滚动才能按固定行高估算。 */
-export const CARD_HEIGHT = 190;
-export const CARD_GAP = 12;
+export const CARD_HEIGHT = 196;
+export const CARD_GAP = 14;
+/** 图片区高度：卡片高减去底部两行文字。 */
+const PREVIEW_HEIGHT = 136;
 
 interface AssetCardProps {
   asset: AssetDTO;
   /** 服务端基址；未就绪时不渲染 `<img>`，避免拼出无效 URL。 */
   baseUrl?: string;
   selected: boolean;
+  /** 右侧详情栏正在预览这张（与“选中”区分：单选预览不进入批量选择）。 */
+  active?: boolean;
   /** 拖到虚拟夹时带上的 id 列表（通常为当前多选，否则仅自身）。 */
   dragIds?: string[];
   onSelect: (id: string, event: MouseEvent) => void;
@@ -61,7 +65,7 @@ function sourceBadge(asset: AssetDTO): string | null {
 
 /** 直接返回 JSX，不在渲染期“造组件”（React Compiler 不允许）。 */
 function renderFallbackIcon(asset: AssetDTO) {
-  const className = "size-7";
+  const className = "size-8 opacity-70";
   const extension = asset.extension?.toLowerCase() ?? "";
   if (asset.mime_type?.startsWith("video/")) {
     return <Film className={className} aria-hidden />;
@@ -78,7 +82,7 @@ function renderFallbackIcon(asset: AssetDTO) {
   return <File className={className} aria-hidden />;
 }
 
-export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: AssetCardProps) {
+export function AssetCard({ asset, baseUrl, selected, active, dragIds, onSelect }: AssetCardProps) {
   // 缩略图 404（还没生成）与加载失败都退化成占位；SSE 刷新后组件重挂会重新尝试。
   const [broken, setBroken] = useState(false);
   const kind = asset.kind ?? "file";
@@ -100,24 +104,33 @@ export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: Asset
       type="button"
       draggable
       aria-pressed={selected}
+      data-active={active ? "true" : undefined}
       aria-label={`${asset.file_name}${selected ? "（已选中）" : ""}`}
       onClick={(event) => onSelect(asset.id, event)}
       onDragStart={onDragStart}
       className={
-        "group flex h-full flex-col overflow-hidden rounded-md border bg-card text-left transition-colors " +
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring " +
-        (selected ? "border-primary" : "border-border hover:border-primary/60")
+        "group relative flex h-full flex-col overflow-hidden rounded-xl border bg-card text-left shadow-card transition-[box-shadow,transform,border-color] duration-200 " +
+        "hover:-translate-y-0.5 hover:shadow-card-hover " +
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 " +
+        (selected
+          ? "border-primary/70 ring-1 ring-primary/50"
+          : active
+            ? "border-primary/45 ring-1 ring-primary/25"
+            : "border-border/70 hover:border-primary/35")
       }
     >
-      <div className="relative h-[132px] w-full shrink-0 overflow-hidden bg-muted">
+      <div
+        className="relative w-full shrink-0 overflow-hidden bg-muted/60"
+        style={{ height: PREVIEW_HEIGHT }}
+      >
         {kind === "link" ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-3 text-muted-foreground">
-            <Globe2 className="size-7" aria-hidden />
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-muted/40 to-muted px-3 text-muted-foreground">
+            <Globe2 className="size-7 opacity-70" aria-hidden />
             <span className="line-clamp-2 break-all text-center text-[11px] leading-4">{host}</span>
           </div>
         ) : kind === "text" ? (
-          <div className="h-full w-full overflow-hidden p-2.5">
-            <p className="line-clamp-5 whitespace-pre-wrap break-all text-[11px] leading-4 text-muted-foreground">
+          <div className="h-full w-full overflow-hidden bg-gradient-to-br from-muted/30 to-muted/70 p-3">
+            <p className="line-clamp-5 whitespace-pre-wrap break-all text-[11px] leading-[1.55] text-muted-foreground">
               {asset.description}
             </p>
           </div>
@@ -127,13 +140,13 @@ export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: Asset
             alt={asset.file_name}
             loading="lazy"
             decoding="async"
-            className="h-full w-full object-cover"
+            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.04]"
             onError={() => setBroken(true)}
           />
         ) : (
-          <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+          <div className="flex h-full w-full items-center justify-center text-muted-foreground/70">
             {asset.has_thumbnail && broken ? (
-              <ImageOff className="size-7" aria-hidden />
+              <ImageOff className="size-8 opacity-70" aria-hidden />
             ) : (
               renderFallbackIcon(asset)
             )}
@@ -141,13 +154,13 @@ export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: Asset
         )}
 
         {badge && (
-          <span className="absolute bottom-1 left-1 rounded bg-background/90 px-1 text-[10px] font-medium leading-4 text-foreground shadow-sm">
+          <span className="absolute bottom-1.5 left-1.5 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground shadow-sm backdrop-blur-sm">
             {badge}
           </span>
         )}
 
         {duration && (
-          <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] leading-4 text-white">
+          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] leading-none text-white backdrop-blur-sm">
             {duration}
           </span>
         )}
@@ -155,7 +168,7 @@ export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: Asset
         {score && (
           <span
             title={`相似度 ${score}（越大越相似）`}
-            className="absolute left-1 top-1 rounded bg-background/90 px-1 text-[10px] font-medium leading-4 tabular-nums text-foreground shadow-sm"
+            className="absolute left-1.5 top-1.5 rounded-md bg-background/85 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none tabular-nums text-foreground shadow-sm backdrop-blur-sm"
           >
             {score}
           </span>
@@ -163,17 +176,19 @@ export function AssetCard({ asset, baseUrl, selected, dragIds, onSelect }: Asset
 
         {selected && (
           <>
-            <span className="pointer-events-none absolute inset-0 ring-2 ring-primary ring-inset" />
-            <span className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
-              <Check className="size-3" aria-hidden />
+            <span className="pointer-events-none absolute inset-0 bg-primary/5" />
+            <span className="absolute right-1.5 top-1.5 flex size-[18px] items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
+              <Check className="size-3" strokeWidth={3} aria-hidden />
             </span>
           </>
         )}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-0.5 px-2 py-1.5">
-        <span className="line-clamp-2 text-xs leading-4 break-all">{asset.file_name}</span>
-        <span className="mt-auto truncate text-[11px] text-muted-foreground">
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5 px-2.5 py-2">
+        <span className="line-clamp-2 text-xs font-medium leading-4 break-all text-foreground/90">
+          {asset.file_name}
+        </span>
+        <span className="mt-auto truncate text-[11px] leading-3 text-muted-foreground/90">
           {kind === "file"
             ? `${(asset.extension ?? "未知").toUpperCase()} · ${formatBytes(asset.file_size)}`
             : kind === "link"

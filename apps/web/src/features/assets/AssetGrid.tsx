@@ -29,6 +29,8 @@ interface AssetGridProps {
   error?: string | null;
   baseUrl?: string;
   selectedIds: ReadonlySet<string>;
+  /** 详情栏正在预览的素材 id（可选，用于卡片描边提示）。 */
+  activeId?: string | null;
   onSelect: (id: string, event: MouseEvent) => void;
   /** 空库时展示的操作（通常是“添加素材”）。 */
   emptyAction?: ReactNode;
@@ -48,6 +50,7 @@ export function AssetGrid({
   error,
   baseUrl,
   selectedIds,
+  activeId,
   onSelect,
   emptyAction,
   filtered = false,
@@ -73,8 +76,8 @@ export function AssetGrid({
     return () => observer.disconnect();
   }, []);
 
-  // p-4 的内边距要减掉，否则最后一个卡片会被挤出可视区。
-  const usableWidth = Math.max(0, contentWidth - 32);
+  // 左右各 20px 的内边距要减掉，否则最后一个卡片会被挤出可视区。
+  const usableWidth = Math.max(0, contentWidth - 40);
   const columns = Math.max(1, Math.floor((usableWidth + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP)));
   const rowCount = Math.ceil(assets.length / columns);
 
@@ -100,11 +103,11 @@ export function AssetGrid({
   }, [virtualRows, rowCount, hasNextPage, isFetchingNextPage, onLoadMore]);
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto p-4">
+    <div ref={scrollRef} className="h-full overflow-y-auto px-5 py-5">
       {isLoading && (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3.5">
           {Array.from({ length: SKELETON_COUNT }, (_, index) => (
-            <Skeleton key={index} className="h-[190px] w-full" />
+            <Skeleton key={index} className="h-[196px] w-full rounded-xl" />
           ))}
         </div>
       )}
@@ -120,7 +123,7 @@ export function AssetGrid({
               <EmptyContent>
                 <button
                   type="button"
-                  className="border border-border px-3 py-1 text-xs hover:bg-muted"
+                  className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
                   onClick={onRetry}
                 >
                   重试
@@ -146,7 +149,7 @@ export function AssetGrid({
               <EmptyContent>
                 <button
                   type="button"
-                  className="border border-border px-3 py-1 text-xs hover:bg-muted"
+                  className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
                   onClick={onClearFilter}
                 >
                   清空筛选
@@ -185,6 +188,7 @@ export function AssetGrid({
                         asset={asset}
                         baseUrl={baseUrl}
                         selected={selected}
+                        active={asset.id === activeId}
                         dragIds={dragIds}
                         onSelect={onSelect}
                       />
@@ -195,7 +199,7 @@ export function AssetGrid({
             })}
           </div>
 
-          <div className="flex h-8 items-center justify-center text-xs text-muted-foreground">
+          <div className="flex h-10 items-center justify-center text-[11px] text-muted-foreground/80">
             {isFetchingNextPage
               ? "加载中…"
               : hasNextPage

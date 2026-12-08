@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Globe2,
   LayoutGrid,
+  ListTodo,
   Pencil,
   Settings,
   Tags,
@@ -25,12 +26,15 @@ import {
 import { collectionsApi, systemApi } from "@/api/assets";
 import type { CollectionDTO } from "@/api/types";
 import { queryKeys } from "@/features/assets/hooks";
+import { ThemeToggle } from "@/features/theme/ThemeProvider";
+import { useTaskBadge } from "@/features/tasks/useTasks";
 import { TagManager } from "@/features/tags/TagManager";
 import { FolderTree } from "./FolderTree";
 import {
   LIBRARY_ALL_PATH,
   LIBRARY_COLLECT_PATH,
   LIBRARY_SETTINGS_PATH,
+  LIBRARY_TASKS_PATH,
   LIBRARY_TRASH_PATH,
   collectionPath,
 } from "./paths";
@@ -42,14 +46,30 @@ const FIXED_BEFORE_TAGS = [
 ];
 const FIXED_AFTER_TAGS = [
   { to: LIBRARY_COLLECT_PATH, label: "素材采集", icon: Globe2, end: true },
+  // 任务中心：五类后台任务的聚合视图，右侧角标是全局「还有多少在跑」。
+  { to: LIBRARY_TASKS_PATH, label: "任务中心", icon: ListTodo, end: true },
   { to: LIBRARY_TRASH_PATH, label: "回收站", icon: Trash2, end: true },
 ];
 
-const itemClass = (active: boolean) =>
-  "flex h-8 w-full items-center gap-2 px-2 text-xs transition-colors " +
+/** 一级导航行：选中态用强调色浅底 + 强调色文字，未选中只在悬停时浮起。 */
+const navRowClass = (active: boolean) =>
+  "group flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors duration-150 " +
   (active
-    ? "bg-background font-medium text-foreground shadow-sm"
-    : "text-muted-foreground hover:bg-background/60 hover:text-foreground");
+    ? "bg-primary/10 font-medium text-primary"
+    : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground");
+
+const iconClass = (active: boolean) =>
+  "size-4 shrink-0 transition-colors " + (active ? "text-primary" : "text-muted-foreground/80");
+
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between px-3 pb-1 pt-3">
+      <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
+        {children}
+      </span>
+    </div>
+  );
+}
 
 /**
  * 左侧一级导航（迭代 09 IA）：全部 / 标签 / 采集 / 回收站 → 文件夹壳 → 智能合集 → 设置。
@@ -59,6 +79,7 @@ export function LibrarySidebar() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
+  const badge = useTaskBadge();
 
   const health = useQuery({
     queryKey: ["health"],
@@ -121,19 +142,21 @@ export function LibrarySidebar() {
   const items = collections.data ?? [];
 
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-r border-border bg-muted/20">
-      <div className="flex h-14 shrink-0 items-center px-4">
-        <span className="text-sm font-semibold tracking-tight">HDM Assets</span>
-      </div>
-
-      <nav className="flex shrink-0 flex-col gap-0.5 px-2 py-2">
+    <aside className="flex w-[248px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
+      {/* 品牌与窗口按钮在 TitleBar 里，这里直接进导航，避免同一屏出现两个品牌。 */}
+      <nav className="flex shrink-0 flex-col gap-0.5 px-2.5 pb-1 pt-2.5">
         {FIXED_BEFORE_TAGS.map((item) => {
           const Icon = item.icon;
           return (
-            <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => itemClass(isActive)}>
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) => navRowClass(isActive)}
+            >
               {({ isActive }) => (
                 <>
-                  <Icon className="size-3.5" aria-hidden />
+                  <Icon className={iconClass(isActive)} aria-hidden />
                   {item.label}
                   {isActive && <span className="sr-only">（当前）</span>}
                 </>
@@ -141,18 +164,38 @@ export function LibrarySidebar() {
             </NavLink>
           );
         })}
-        <button type="button" onClick={() => setTagsOpen(true)} className={itemClass(false)}>
-          <Tags className="size-3.5" aria-hidden />
+        <button type="button" onClick={() => setTagsOpen(true)} className={navRowClass(false)}>
+          <Tags className={iconClass(false)} aria-hidden />
           标签管理
         </button>
         {FIXED_AFTER_TAGS.map((item) => {
           const Icon = item.icon;
+          const isTaskCenter = item.to === LIBRARY_TASKS_PATH;
+          // 有失败优先显示失败数（红色），否则显示还有多少在跑 / 排队。
+          const badgeValue = badge.failed > 0 ? badge.failed : badge.active;
           return (
-            <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => itemClass(isActive)}>
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) => navRowClass(isActive)}
+            >
               {({ isActive }) => (
                 <>
-                  <Icon className="size-3.5" aria-hidden />
+                  <Icon className={iconClass(isActive)} aria-hidden />
                   {item.label}
+                  {isTaskCenter && badgeValue > 0 && (
+                    <span
+                      className={
+                        "ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums " +
+                        (badge.failed > 0
+                          ? "bg-destructive/15 text-destructive"
+                          : "bg-primary/15 text-primary")
+                      }
+                    >
+                      {badgeValue}
+                    </span>
+                  )}
                   {isActive && <span className="sr-only">（当前）</span>}
                 </>
               )}
@@ -161,17 +204,17 @@ export function LibrarySidebar() {
         })}
       </nav>
 
-      <div className="shrink-0 border-t border-border py-2">
+      <div className="mx-3 my-2 h-px shrink-0 bg-sidebar-border" />
+
+      <div className="shrink-0">
         <FolderTree />
       </div>
 
-      <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-1">
-        <span className="text-[11px] font-medium tracking-wide text-muted-foreground">智能合集</span>
-      </div>
+      <SectionLabel>智能合集</SectionLabel>
 
       {error && <p className="shrink-0 px-3 pb-1 text-[11px] text-destructive">{error}</p>}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
         {collections.isLoading && (
           <p className="px-2 py-1 text-[11px] text-muted-foreground">加载合集…</p>
         )}
@@ -184,7 +227,7 @@ export function LibrarySidebar() {
         {items.map((collection) => {
           if (editingId === collection.id) {
             return (
-              <div key={collection.id} className="flex items-center gap-0.5 py-0.5">
+              <div key={collection.id} className="flex items-center gap-1 py-0.5">
                 <input
                   autoFocus
                   value={draftName}
@@ -198,13 +241,13 @@ export function LibrarySidebar() {
                       setEditingId(null);
                     }
                   }}
-                  className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
                 />
                 <button
                   type="button"
                   aria-label="确认重命名"
                   onClick={submitRename}
-                  className="flex size-6 items-center justify-center text-muted-foreground hover:text-foreground"
+                  className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
                 >
                   <Check className="size-3.5" aria-hidden />
                 </button>
@@ -212,7 +255,7 @@ export function LibrarySidebar() {
                   type="button"
                   aria-label="取消重命名"
                   onClick={() => setEditingId(null)}
-                  className="flex size-6 items-center justify-center text-muted-foreground hover:text-foreground"
+                  className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
                 >
                   <X className="size-3.5" aria-hidden />
                 </button>
@@ -225,10 +268,14 @@ export function LibrarySidebar() {
               <NavLink
                 to={collectionPath(collection.id)}
                 title={collection.name}
-                className={({ isActive }) => `${itemClass(isActive)} min-w-0`}
+                className={({ isActive }) => `${navRowClass(isActive)} min-w-0`}
               >
-                <FolderOpen className="size-3.5 shrink-0" aria-hidden />
-                <span className="truncate">{collection.name}</span>
+                {({ isActive }) => (
+                  <>
+                    <FolderOpen className={iconClass(isActive)} aria-hidden />
+                    <span className="truncate">{collection.name}</span>
+                  </>
+                )}
               </NavLink>
               <button
                 type="button"
@@ -238,7 +285,7 @@ export function LibrarySidebar() {
                   setDraftName(collection.name);
                   setError(null);
                 }}
-                className="flex size-6 items-center justify-center text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+                className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-sidebar-accent hover:text-foreground group-hover:opacity-100"
               >
                 <Pencil className="size-3" aria-hidden />
               </button>
@@ -246,7 +293,7 @@ export function LibrarySidebar() {
                 type="button"
                 aria-label={`删除合集 ${collection.name}`}
                 onClick={() => setPendingDelete(collection)}
-                className="flex size-6 items-center justify-center text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
               >
                 <Trash2 className="size-3" aria-hidden />
               </button>
@@ -255,22 +302,27 @@ export function LibrarySidebar() {
         })}
       </div>
 
-      <div className="shrink-0 border-t border-border px-2 py-2">
-        <NavLink to={LIBRARY_SETTINGS_PATH} className={({ isActive }) => itemClass(isActive)}>
+      <div className="shrink-0 border-t border-sidebar-border px-2.5 py-2">
+        <NavLink
+          to={LIBRARY_SETTINGS_PATH}
+          className={({ isActive }) => navRowClass(isActive)}
+        >
           {({ isActive }) => (
             <>
-              <Settings className="size-3.5" aria-hidden />
+              <Settings className={iconClass(isActive)} aria-hidden />
               设置
               {isActive && <span className="sr-only">（当前）</span>}
             </>
           )}
         </NavLink>
-        <div className="px-2 pt-2 text-[11px] text-muted-foreground">
+        <ThemeToggle />
+        <div className="px-2.5 pt-1.5 text-[10px] text-muted-foreground">
           {health.isLoading && "连接服务端…"}
           {health.isError && <span className="text-destructive">服务端未连接</span>}
           {health.data && (
             <span className="flex items-center gap-1.5">
-              <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />v{health.data.version}
+              <span className="size-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_3px] shadow-emerald-500/15" aria-hidden />
+              <span className="font-mono">v{health.data.version}</span>
             </span>
           )}
         </div>

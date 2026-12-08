@@ -22,6 +22,7 @@ pub mod screenshot;
 pub mod search;
 pub mod subtitle;
 pub mod tags;
+pub mod tasks;
 pub mod text_embed;
 pub mod thumbnail;
 pub mod trash;

@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@hdm/ui/components/toast";
 import { TooltipProvider } from "@hdm/ui/components/tooltip";
 import { AppRouter } from "@/router/appRouter.tsx";
+import { ThemeProvider } from "@/features/theme/ThemeProvider";
+import { DesktopFrame } from "@/features/desktop/DesktopFrame";
 import { isTauri } from "@/lib/env";
 
 const pages = import.meta.glob("./pages/**/*.tsx", { eager: false });
@@ -20,15 +22,19 @@ const defaultPage = {
 
 function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <Toaster>
-          <Router>
-            <AppRouter pages={pages} defaultPage={defaultPage} />
-          </Router>
-        </Toaster>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <Toaster>
+            <DesktopFrame>
+              <Router>
+                <AppRouter pages={pages} defaultPage={defaultPage} />
+              </Router>
+            </DesktopFrame>
+          </Toaster>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </ThemeProvider>
   );
 }
 

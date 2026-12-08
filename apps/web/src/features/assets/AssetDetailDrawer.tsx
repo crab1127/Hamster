@@ -7,6 +7,8 @@ import {
   FolderOpen,
   Globe2,
   ImageOff,
+  Loader2,
+  MousePointerClick,
   Star,
   Trash2,
   X,
@@ -22,13 +24,6 @@ import {
   AlertDialogTitle,
 } from "@hdm/ui/components/alert-dialog";
 import { Button } from "@hdm/ui/components/button";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@hdm/ui/components/sheet";
 import { assetsApi, tagsApi } from "@/api/assets";
 import type { AssetDTO, TagDTO } from "@/api/types";
 import { AssetPlayer, type SeekRequest } from "@/features/assets/AssetPlayer";
@@ -62,8 +57,8 @@ interface AssetDetailDrawerProps {
 
 function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex gap-3 py-1 text-xs">
-      <span className="w-16 shrink-0 text-muted-foreground">{label}</span>
+    <div className="flex gap-3 py-1 text-[11px] leading-5">
+      <span className="w-[68px] shrink-0 text-muted-foreground/80">{label}</span>
       <span className="min-w-0 flex-1 break-all">{children}</span>
     </div>
   );
@@ -329,16 +324,38 @@ export function AssetDetailDrawer({
             ? `失败：${transcribeStatus.data?.error ?? "未知原因"}`
             : "未转写";
 
+  const kindLabel = kind === "file" ? "文件" : kind === "link" ? (isClip ? "剪藏" : "链接") : "摘录";
+
   return (
     <>
-      <Sheet open={Boolean(assetId)} onOpenChange={(open) => !open && onClose()}>
-        <SheetContent side="right" className="flex w-[440px] max-w-[92vw] flex-col gap-0 p-0 sm:max-w-[480px]">
-          <SheetHeader className="shrink-0 border-b border-border px-4 py-3">
-            <div className="flex items-center justify-between gap-2">
-              <SheetTitle className="min-w-0 flex-1 truncate text-sm">
-                {current?.file_name ?? "加载中…"}
-              </SheetTitle>
-              <div className="flex shrink-0 items-center gap-1">
+      <aside className="flex w-[360px] shrink-0 flex-col border-l border-border bg-card">
+        {!assetId ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
+            <div className="grid size-12 place-items-center rounded-full bg-muted text-muted-foreground/50">
+              <MousePointerClick className="size-5" aria-hidden />
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs font-medium">未选择素材</p>
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                点网格里的任意一张查看大图、元数据与标签；选中后可用 ← → 连续切换。
+              </p>
+            </div>
+          </div>
+        ) : !current ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
+            <Loader2 className="size-5 animate-spin" aria-hidden />
+            <p className="text-[11px]">加载详情…</p>
+          </div>
+        ) : (
+          <>
+            <header className="flex h-[60px] shrink-0 items-center gap-1 border-b border-border px-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-semibold leading-tight">{current.file_name}</p>
+                <p className="mt-0.5 truncate text-[10px] leading-tight text-muted-foreground">
+                  {index >= 0 ? `${index + 1} / ${orderedIds.length}` : "素材详情"} · {kindLabel}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5">
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -361,18 +378,15 @@ export function AssetDetailDrawer({
                   <X className="size-4" aria-hidden />
                 </Button>
               </div>
-            </div>
-            <SheetDescription className="text-[11px]">
-              {index >= 0 ? `第 ${index + 1} / ${orderedIds.length} 张` : "素材详情"}
-            </SheetDescription>
-          </SheetHeader>
+            </header>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <div
-              className={`flex items-center justify-center border-b border-border bg-muted ${
-                isClip ? "h-80" : "h-56"
-              }`}
-            >
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="px-3.5 pt-3.5">
+                <div
+                  className={`relative flex items-center justify-center overflow-hidden rounded-xl border border-border/70 bg-muted/50 ${
+                    isClip ? "h-72" : "h-52"
+                  }`}
+                >
               {current && isClip ? (
                 <div className="h-full w-full overflow-y-auto p-4 text-left">
                   <ClipMarkdown markdown={current.content ?? ""} baseUrl={baseUrl ?? null} />
@@ -413,13 +427,14 @@ export function AssetDetailDrawer({
                   </span>
                 </div>
               )}
-            </div>
+                </div>
+              </div>
 
-            <div className="space-y-4 p-4">
+              <div className="space-y-5 px-4 py-4">
               {error && <p className="text-[11px] text-destructive">{error}</p>}
 
               <section>
-                <h3 className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+                <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
                   元数据
                 </h3>
                 {kind === "file" ? (
@@ -550,7 +565,7 @@ export function AssetDetailDrawer({
                         <span
                           key={color}
                           title={color}
-                          className="size-4 border border-border"
+                          className="size-4 rounded border border-border/60"
                           style={{ backgroundColor: color }}
                         />
                       ))}
@@ -563,7 +578,7 @@ export function AssetDetailDrawer({
               </section>
 
               <section>
-                <h3 className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+                <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
                   评分
                 </h3>
                 <RatingStars
@@ -575,7 +590,7 @@ export function AssetDetailDrawer({
 
               <section>
                 <div className="mb-1 flex items-center justify-between">
-                  <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground">标签</h3>
+                  <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">标签</h3>
                   <TagPicker
                     tags={availableTags}
                     value={[]}
@@ -595,7 +610,7 @@ export function AssetDetailDrawer({
                   {(current?.tags ?? []).map((tag) => (
                     <span
                       key={tag.id}
-                      className="inline-flex items-center gap-1 border border-border px-1.5 py-0.5 text-[11px]"
+                      className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-1 text-[11px]"
                     >
                       <span
                         className="size-2 rounded-full"
@@ -618,7 +633,7 @@ export function AssetDetailDrawer({
               </section>
 
               <section className="space-y-2">
-                <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
                   描述
                 </h3>
                 <textarea
@@ -635,22 +650,22 @@ export function AssetDetailDrawer({
                       updateMutation.mutate({ description: next });
                     }
                   }}
-                  className="min-h-[4.5rem] w-full resize-y border border-input bg-transparent px-2 py-1.5 text-xs outline-none focus-visible:border-ring"
+                  className="min-h-[4.5rem] w-full resize-y rounded-lg border border-input bg-background px-2.5 py-2 text-xs leading-5 outline-none transition-colors placeholder:text-muted-foreground/70 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
                 />
               </section>
 
               <section className="space-y-2">
-                <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
                   状态与来源
                 </h3>
                 <label className="flex items-center gap-2 text-xs">
-                  <span className="w-16 shrink-0 text-muted-foreground">使用状态</span>
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">使用状态</span>
                   <select
                     aria-label="使用状态"
                     value={current?.usage_status ?? 0}
                     disabled={!current || updateMutation.isPending}
                     onChange={(event) => updateMutation.mutate({ usage_status: Number(event.target.value) })}
-                    className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
                   >
                     {STATUS_OPTIONS.map((option) => (
                       <option key={option.value} value={option.value}>
@@ -660,7 +675,7 @@ export function AssetDetailDrawer({
                   </select>
                 </label>
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="w-16 shrink-0 text-muted-foreground">平台来源</span>
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">平台来源</span>
                   <input
                     value={sourceDraft}
                     aria-label="平台来源"
@@ -677,12 +692,12 @@ export function AssetDetailDrawer({
                         event.currentTarget.blur();
                       }
                     }}
-                    className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
                   />
                 </div>
                 {kind === "file" ? (
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="w-16 shrink-0 text-muted-foreground">来源链接</span>
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">来源链接</span>
                   <input
                     value={sourceUrlDraft}
                     aria-label="来源链接"
@@ -706,7 +721,7 @@ export function AssetDetailDrawer({
                         event.currentTarget.blur();
                       }
                     }}
-                    className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
                   />
                   {current?.source_url && (
                     <a
@@ -715,7 +730,7 @@ export function AssetDetailDrawer({
                       rel="noreferrer"
                       aria-label="打开来源链接"
                       data-testid="asset-source-open"
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center border border-input text-muted-foreground hover:text-foreground"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-input bg-background text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                     >
                       <ExternalLink className="size-3.5" aria-hidden />
                     </a>
@@ -724,7 +739,7 @@ export function AssetDetailDrawer({
                 ) : null}
               </section>
 
-              <section className="flex flex-wrap gap-2 border-t border-border pt-3">
+              <section className="flex flex-wrap gap-2 border-t border-border/70 pt-3">
                 {isDesktop() && current && kind === "file" && (
                   <Button
                     variant="outline"
@@ -750,7 +765,7 @@ export function AssetDetailDrawer({
                     href={assetsApi.thumbnailUrl(baseUrl ?? "", current.id, "large")}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex h-8 items-center gap-1 border border-input px-2 text-xs text-muted-foreground hover:text-foreground"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <ExternalLink className="size-3.5" aria-hidden />
                     新窗口打开
@@ -767,10 +782,11 @@ export function AssetDetailDrawer({
                   从库中移除
                 </Button>
               </section>
+              </div>
             </div>
-          </div>
-        </SheetContent>
-      </Sheet>
+          </>
+        )}
+      </aside>
 
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>

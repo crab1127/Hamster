@@ -142,7 +142,7 @@ export function ToolsSettings() {
   const proxyValue = proxyDraft ?? proxy;
 
   return (
-    <div className="space-y-4 px-4 py-4">
+    <div className="space-y-5 px-5 py-5">
       <div className="space-y-2">
         <div className="flex max-w-xl items-center gap-2">
           <input
@@ -191,7 +191,7 @@ export function ToolsSettings() {
           return (
             <li
               key={tool.id}
-              className="border border-border px-3 py-2.5 text-xs"
+              className="rounded-xl border border-border/70 bg-card px-4 py-3 text-xs shadow-sm"
               data-testid={`tool-${tool.id}`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">

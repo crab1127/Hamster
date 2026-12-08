@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { Progress } from "@hdm/ui/components/progress";
+import { FileDropLayer } from "@/features/assets/FileDropLayer";
 import { ScanProvider, useScanContext } from "@/features/assets/ScanProvider";
 import { useLiveEvents } from "@/features/live/useLiveEvents";
 import { LibrarySidebar } from "./LibrarySidebar";
@@ -25,7 +26,7 @@ function ScanToast() {
     status && status.total > 0 ? Math.min(100, Math.round((status.scanned / status.total) * 100)) : 0;
 
   return (
-    <div className="pointer-events-auto absolute bottom-14 right-4 z-40 w-64 border border-border bg-popover p-3 text-xs shadow-lg">
+    <div className="pointer-events-auto absolute bottom-5 right-5 z-40 w-64 rounded-xl border border-border bg-popover p-3.5 text-xs shadow-float">
       {scanning && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
@@ -70,26 +71,28 @@ function LiveHint() {
     return null;
   }
   return (
-    <div className="pointer-events-none absolute right-4 top-2 z-40 border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
+    <div className="pointer-events-none absolute right-5 top-3 z-40 rounded-full border border-destructive/40 bg-destructive/10 px-2.5 py-1 text-[11px] text-destructive backdrop-blur">
       实时更新已断开，正在重连…
     </div>
   );
 }
 
 /**
- * 素材库的两栏壳：左侧一级导航 + 右侧内容区。
+ * 素材库外壳：左侧一级导航 + 右侧内容区（内容区内部再分「网格 / 详情栏」两栏）。
  * 视图即 pathname（全部 / 采集 / 回收站 / 文件夹 / 合集 / 设置）；壳只负责导航、扫描与实时通道。
  */
 export function LibraryShell() {
   return (
     <ScanProvider>
-      <div className="flex h-screen overflow-hidden bg-background text-foreground">
+      <div className="relative flex h-full overflow-hidden bg-background text-foreground">
         <LibrarySidebar />
         <div className="relative flex min-w-0 flex-1 flex-col">
           <Outlet />
           <ScanToast />
           <LiveHint />
         </div>
+        {/* 覆盖整窗（含侧栏）：拖到哪都能落，和「添加文件/文件夹」同一条扫描链路。 */}
+        <FileDropLayer />
       </div>
     </ScanProvider>
   );

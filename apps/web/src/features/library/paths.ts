@@ -2,6 +2,7 @@
 
 export const LIBRARY_ALL_PATH = "/index";
 export const LIBRARY_COLLECT_PATH = "/collect";
+export const LIBRARY_TASKS_PATH = "/tasks";
 export const LIBRARY_TRASH_PATH = "/trash";
 export const LIBRARY_FOLDERS_PATH = "/folders";
 export const LIBRARY_SETTINGS_PATH = "/settings";

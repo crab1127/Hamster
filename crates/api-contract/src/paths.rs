@@ -78,6 +78,12 @@ pub const ASSET_CLIPS_PATH: &str = "/api/assets/clips";
 /// 网页截图：请求体是 PNG 原始字节，元信息走 query（迭代 25）。
 pub const ASSET_SCREENSHOTS_PATH: &str = "/api/assets/screenshots";
 
+// ============ 任务中心（迭代 28 / D-084） ============
+// 把下载 / 扫描 / 分析 / 模型 / 工具五类后台任务聚合成一份视图。
+pub const TASKS_PATH: &str = "/api/tasks";
+pub const TASK_CANCEL_PATH: &str = "/api/tasks/{source}/{id}/cancel";
+pub const TASK_RETRY_PATH: &str = "/api/tasks/{source}/{id}/retry";
+
 // ============ 搜索 ============
 pub const SEARCH_PATH: &str = "/api/search";
 pub const SEARCH_IDS_PATH: &str = "/api/search/ids";

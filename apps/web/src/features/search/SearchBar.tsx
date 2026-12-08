@@ -68,7 +68,7 @@ export function SearchBar({ value, onChange, placeholder, className }: SearchBar
   return (
     <div className={"relative " + (className ?? "")}>
       <Search
-        className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+        className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/80"
         aria-hidden
       />
       <input
@@ -83,7 +83,7 @@ export function SearchBar({ value, onChange, placeholder, className }: SearchBar
             commit(text);
           }
         }}
-        className="h-8 w-full appearance-none rounded-none border border-input bg-transparent pl-7 pr-7 text-xs outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50 [&::-webkit-search-cancel-button]:hidden"
+        className="h-9 w-full appearance-none rounded-lg border border-input bg-card pl-9 pr-8 text-xs shadow-sm outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/70 hover:border-muted-foreground/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 [&::-webkit-search-cancel-button]:hidden"
       />
       {text && (
         <button
@@ -93,7 +93,7 @@ export function SearchBar({ value, onChange, placeholder, className }: SearchBar
             setText("");
             commit("");
           }}
-          className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center text-muted-foreground hover:text-foreground"
+          className="absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <X className="size-3.5" aria-hidden />
         </button>

@@ -1,10 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>web</title>
+    <title>HDM Assets</title>
+    <script>
+      // 主题要在首帧之前落到 <html> 上，否则深色系统会先闪一下白底。
+      (function () {
+        try {
+          var mode = localStorage.getItem("hdm.theme") || "system";
+          var dark =
+            mode === "dark" ||
+            (mode === "system" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.classList.add("dark");
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        } catch (error) {
+          /* 隐私模式下 localStorage 会抛，忽略即可 */
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

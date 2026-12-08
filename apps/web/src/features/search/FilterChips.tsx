@@ -113,11 +113,11 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
   }
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-4 py-2 text-[11px]">
+    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/70 bg-muted/20 px-5 py-2 text-[11px]">
       {chips.map((chip) => (
         <span
           key={chip.key}
-          className="flex h-6 items-center gap-1 border border-border bg-muted/40 pl-1.5 pr-0.5"
+          className="flex h-6 items-center gap-1 rounded-full border border-border/70 bg-card pl-2 pr-0.5 shadow-sm"
         >
           {chip.swatch && (
             <span
@@ -131,7 +131,7 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
             type="button"
             aria-label={`移除筛选：${chip.label}`}
             onClick={chip.onRemove}
-            className="flex size-5 items-center justify-center text-muted-foreground hover:text-foreground"
+            className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <X className="size-3" aria-hidden />
           </button>

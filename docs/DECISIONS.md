@@ -984,6 +984,72 @@ where
 - **后果**：Edge headless + CDP 实测：拖框 400×260 → 拉 SE 把手 560×420 → 内部拖动位移 (−40,−40) → Enter 回传 `{260,160,560,420}`、遮罩移除。
 - **被否**：`chrome.debugger` 一次成像（权限与顶部调试横条，见 D-076）；把整帧 dataURL 回灌页面做「冻结画面」（几 MB 消息、性能与 CSP 都不划算）；松手后弹系统级确认对话框（打断感强，且不如直接在框上拖直观）。
 
+## D-082 三栏常驻：详情从浮层抽屉改成右侧第三栏
+
+- **日期**：2026-12-08
+- **背景**：用户要求布局「和其他素材管理软件一样」，三栏结构并整体美化。原来详情是 `Sheet` 浮层（440px + 遮罩），打开就盖住网格，本质仍是两栏。
+- **决策**：
+  1. 详情改为 `main` 的同级 `<aside>`，常驻 360px、`border-l` 分隔；未选中时渲染空态而不是不渲染，保证栏宽稳定。
+  2. 工具条右侧一个按钮折叠详情栏，折叠后网格按剩余宽度重排（1440 下 3 → 5 列）。
+  3. **`< 1180px` 自动收起**详情栏，放大回来不自动弹开：窄窗下 360px 会把网格挤成一条，但用户手动展开的意图要保留。
+  4. 视觉统一走 `globals.css` 令牌：`--radius 0.75rem`、`--shadow-card/-hover/-float`、系统无衬线字体、靛蓝主色；按钮基类 `rounded-none → rounded-lg` 一处改全局生效。
+  5. 双主题默认跟随系统，三档切换存 `localStorage("hdm.theme")`，首帧 class 由 `index.html` 内联脚本先落，避免闪白。
+  6. 卡片新增「正在预览」态（淡描边），与 Ctrl/Shift 的「选中」（实描边 + 勾）区分。
+- **后果**：三栏在 1440/1280/1000 三档实测正常；列表视图列宽收窄到 690px 后 `scrollWidth === clientWidth`，不再横向滚动。业务逻辑与接口零改动。
+- **被否**：保留 `Sheet` 只在宽屏改成常驻（两套壳，状态与焦点管理翻倍）；详情栏拖拽调宽（本轮不做，见迭代 27 §5）；窄窗把详情做成覆盖式浮层（又回到遮罩遮挡的老问题）。
+
+---
+
+## D-083 去掉原生标题栏，自绘标题条 + 窗口按钮
+
+- **日期**：2026-12-08
+- **背景**：Windows 原生标题栏（浅色系统条 + 系统按钮）与改版后的界面割裂，且侧栏品牌与标题栏文字重复。用户要求去掉。
+- **决策**：
+  1. `tauri.conf.json` 主窗口设 `decorations: false` + `shadow: true`。**不要自己实现缩放边框**：tao 0.38 在 `WM_NCCALCSIZE` 里返回 0 去掉非客户区，并在 `WM_NCHITTEST` 里按 `SM_CXFRAME/SM_CYFRAME` 做边缘命中（带 shadow 时只额外补顶边），所以窗口仍可拖边缩放、保留 DWM 阴影，最大化时也按工作区避开任务栏。
+  2. 标题条 `apps/web/src/features/desktop/TitleBar.tsx`：36px，`bg-sidebar` 与左栏同色，左侧应用图标 + 名称，右侧最小化 / 最大化-还原 / 关闭（46px 宽，关闭悬停红）。
+  3. 拖拽用 `data-tauri-drag-region="deep"` 挂在整条 `<header>` 上：`deep` 让子树任意位置都能拖，`<button>` 属可点击元素会自动阻断拖拽，不必逐个元素加属性；双击由 Tauri 内部脚本转成 `internal_toggle_maximize`。
+  4. 侧栏 60px 品牌块删除（品牌已上移），导航直接从顶部开始。
+  5. `capabilities/default.json` 补 `core:window:allow-minimize / toggle-maximize / maximize / unmaximize / close / start-dragging`（`core:default` 只给了读状态和 `internal-toggle-maximize`）。
+  6. 外壳 `DesktopFrame` 只在 `isTauri()` 为真时套「标题条 + 内容」的 `h-screen` 列；浏览器里原样返回 children。配套把 `html/body/#root` 高度设 100%、`LibraryShell` 的 `h-screen` 改 `h-full`，否则会多出 36px 溢出。
+- **后果**：Windows 上无原生标题栏，标题条与左栏同色连成一片；按钮的 IPC 权限已实测（最大化 → `is_maximized` 为 true 且图标切成「向下还原」，还原、最小化同样生效）。代价是 Win11 悬停最大化的 Snap Layouts 弹层用不了（非原生按钮拿不到），以及窗口圆角由 DWM 决定。
+- **被否**：只把 `titleBarStyle` 设成 overlay（仅 macOS 支持，Windows 无效）；保留原生栏只改标题文字/图标（改不动）；自绘窗口按钮但保留 `decorations: true`（原生栏还在，按钮重复）。
+
+---
+
+## D-084 任务中心：服务端聚合五类后台任务，只暴露「运行中 + 失败待处理」
+
+- **日期**：2026-12-08
+- **背景**：后台任务分散在五个互不统属的状态源里——`download_tasks`（可枚举）、内存 `ScanRegistry`（只能按 id 查）、`analysis_jobs`（无 list 接口）、`ModelManager`、`ToolManager`。用户在界面上感知不到后台在忙什么，卡住了也不知道。用户要求一个能看「所有在运行的任务」的页面。
+- **决策**：
+  1. **服务端聚合**，新增 `GET /api/tasks` 返回 `TaskSummaryDTO`。前端并发发五路请求会与采集页已有的 1s 轮询叠加成双倍请求，且每加一类任务就要改一遍页面；聚合后页面、侧栏角标、未来的标题栏指示器共用同一个 query key。
+  2. **状态归一化成三态** `waiting` / `running` / `failed`：`queued`/`paused`/`pending` → waiting，`preparing`/`downloading`/`verifying`/`extracting` → running。新增任务类型只改聚合层，前端不动。
+  3. **只返回运行中与失败，不返回已完成**（用户明确「只做正在运行」）。completed/cancelled/done 留在采集页与设置页。失败保留，因为它是「需要人处理」而不是「历史」。
+  4. **分析任务摘要 + 截断**：计数走 `GROUP BY job_type, state`（真实总数），明细强制 `LIMIT 200` 并给 `truncated`。排序**必须**是「运行中 → 失败 → 排队」：第一版把 failed 排在 pending 后，几千条排队把失败任务挤出 200 条窗口，用户根本看不到失败（验收实测后修正）。`analysis_jobs` 没有 `updated_at`，排序只能用 `created_at`。
+  5. **取消不能让状态机回退**：分析任务没有 per-job `CancellationToken`，所以 `mark_done` / `handle_failure` 的 UPDATE 都加 `AND state = 'running'`。用户取消后 worker 跑完影响 0 行，状态停在 `cancelled`。
+  6. **重试只给能重试的**：下载（`resume`）、分析（`failed → pending`，`UPDATE OR IGNORE` 避开 `idx_jobs_active_unique`）。扫描失败要重新选路径（多路径已折叠进 label，无法原样重放），模型/工具重装要选版本与下载源，一律明确拒绝并提示回对应页面，不假装成功。
+  7. **`ScanRegistry` 加内存回收**：原来只增不减，每次扫描留一条到进程结束。`prune_finished` 在每次新扫描开始时清理终态条目、只留最近 8 条；`list_active` 只返回 running + failed。
+  8. **前端折叠**：默认展开 `failed > 0` 或（`running > 0` 且 `items ≤ 30`）；用户点开之后以 `overrides` 为准，轮询刷新不重置（实测 4 轮轮询 + 手动刷新仍保持展开）。
+- **后果**：一个页面 + 侧栏角标覆盖全部后台任务；新增任务类型只改服务端聚合层。代价是 `/api/tasks` 每次要读五个来源（下载/分析各一次 SQL，扫描/模型/工具读内存），在 1s 轮询下实测无压力；分析任务仍无连续进度，只有「第 N/M 次尝试」。
+- **被否**：前端聚合（请求数翻倍、扩展成本高）；把 `analysis_jobs` 逐条全量返回（上千条淹没有用信息）；为分析任务引入 per-job 取消令牌（侵入 worker 调度，收益不抵成本）；扫描状态落库做历史（用户明确不要历史）。
+
+---
+
+## D-085 拖拽入库：桌面端走 Tauri 事件、浏览器端明确拒绝，服务端零改动
+
+- **日期**：2026-12-09
+- **背景**：用户要求「拖拽到软件添加素材，文件/文件夹」。现有入口只有原生对话框（`AddAssetsButton` → `pickAssets` → `startScan`）。需要判断拖拽是否要新接口、是否要「复制进库」语义。
+- **决策**：
+  1. **不新增接口**：`POST /api/assets/scan` 的 `paths` 本就允许文件与目录混传，`collect_files` 已有 `is_file()` 分支。拖拽只是给同一条链路补入口，「拖入文件夹」与「添加文件夹」行为完全一致（原地索引、不复制）。
+  2. **桌面端只能用 `onDragDropEvent`**：`dragDropEnabled` 为 true 时操作系统拖拽由 Rust 接管，网页收不到 HTML5 `drop`，`dataTransfer.files` 也没有真实路径。`enter` 阶段就带 `paths`，因此悬停时能预览「要加的是什么」，不必等松手。
+  3. **浏览器端明确拒绝**：拿不到路径，服务端也没有通用上传接口。只出遮罩 + `drop` 时提示需要桌面端，不假装成功、不引入「先上传再入库」的第二套语义。判定用 `dataTransfer.types.includes("Files")`，与素材卡片内部拖拽（`HDM_ASSET_IDS_MIME`）互不干扰。
+  4. **遮罩 `pointer-events-none`**：否则遮罩会吃掉 `drop`，浏览器端连提示都弹不出来。
+  5. **扫描进行中拒绝再次拖入**：与「添加文件/文件夹」按钮在扫描时 disabled 保持一致。`useScan` 是单状态机，第二个 `scan_id` 会顶掉第一个，导致前一个扫描的进度与列表刷新丢失。
+  6. **`tauri.conf.json` 显式声明 `dragDropEnabled: true`**：功能依赖它，默认值不该靠记忆。
+  7. **顺带修 `devUrl`**：`localhost:5173` → `127.0.0.1:5173`。Vite 只绑 127.0.0.1，WebView2 把 `localhost` 解析到 `::1`，debug 构建会 `ERR_CONNECTION_REFUSED` 白屏。
+- **后果**：拖拽与两个按钮共用一条链路，服务端与表结构零改动；桌面端能预览被拖入项；浏览器预览不会产生「看着能拖其实没入库」的错觉。代价是浏览器端不能拖（受限于拿不到路径），以及拖到具体虚拟文件夹归类还没做（`project_id` 未接）。
+- **被否**：新增 `POST /api/assets/import/local`（重复 `scan` 已有能力）；把拖入的文件复制进 `imports_dir()`（会与「原地索引 + 监控目录」的既有模型冲突，同一文件出现两份）；浏览器端先上传再入库（新接口 + 新存储语义，收益只覆盖调试场景）。
+- **附带修正（迭代 28 遗留）**：`useTasks` 空闲时 `refetchInterval` 返回 `false`，导致空闲启动后角标永不更新，用户必须手动刷新才知道后台在干活。改为空闲 5s 慢轮询 + `refetchIntervalInBackground: false`，并在 `startScan` 成功后立即 invalidate `["tasks"]`。
+
 ---
 
 ## 待办决策（尚未定）

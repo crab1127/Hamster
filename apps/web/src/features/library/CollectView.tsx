@@ -222,9 +222,9 @@ export function CollectView() {
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-4 py-2.5">
+      <header className="flex shrink-0 items-start justify-between gap-4 border-b border-border bg-background/85 px-5 py-3 backdrop-blur-sm">
         <div className="min-w-0">
-          <h1 className="text-sm font-semibold">素材采集</h1>
+          <h1 className="text-[15px] font-semibold tracking-tight">素材采集</h1>
           <p className="text-[11px] text-muted-foreground">
             {statusQuery.data
               ? ready
@@ -241,9 +241,9 @@ export function CollectView() {
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* ---------- 搜索 ---------- */}
-        <section className="border-b border-border px-4 py-3">
+        <section className="border-b border-border/70 px-5 py-4">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex h-8 min-w-0 flex-1 items-center gap-2 border border-input px-2">
+            <div className="flex h-9 min-w-0 max-w-2xl flex-1 items-center gap-2 rounded-lg border border-input bg-card px-3 shadow-sm transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
               <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
               <input
                 value={keyword}
@@ -274,7 +274,7 @@ export function CollectView() {
               aria-label="采集来源"
               value={provider}
               onChange={(event) => setProvider(event.target.value)}
-              className="h-8 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+              className="h-9 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
             >
               {PROVIDERS.map((item) => (
                 <option key={item.value} value={item.value}>
@@ -288,7 +288,7 @@ export function CollectView() {
               value={quality}
               onChange={(event) => setQuality(event.target.value as CollectQuality)}
               data-testid="collect-quality"
-              className="h-8 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+              className="h-9 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
             >
               {QUALITIES.map((item) => (
                 <option key={item.value} value={item.value}>
@@ -301,7 +301,7 @@ export function CollectView() {
               aria-label="结果条数"
               value={limit}
               onChange={(event) => setLimit(Number(event.target.value))}
-              className="h-8 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+              className="h-9 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
             >
               {LIMITS.map((value) => (
                 <option key={value} value={value}>
@@ -312,7 +312,7 @@ export function CollectView() {
 
             <Button
               type="button"
-              size="sm"
+              className="h-9 px-4"
               disabled={searchMutation.isPending || !ready}
               onClick={submitSearch}
               data-testid="collect-search-button"
@@ -322,7 +322,7 @@ export function CollectView() {
           </div>
 
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <div className="flex h-8 min-w-0 flex-1 items-center gap-2 border border-input px-2">
+            <div className="flex h-9 min-w-0 max-w-2xl flex-1 items-center gap-2 rounded-lg border border-input bg-card px-3 shadow-sm transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
               <Link2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
               <input
                 value={url}
@@ -340,7 +340,7 @@ export function CollectView() {
             </div>
             <Button
               type="button"
-              size="sm"
+              className="h-9 px-3"
               variant="outline"
               disabled={busy || !ready}
               onClick={downloadUrl}
