@@ -2,7 +2,7 @@
 
 /*
  * 侧栏的尺寸完全由浏览器决定（用户可拖拽宽度），所以只能撑满容器，
- * 不能像 popup 那样写死 px。滚动交给列表自己（App 里的 overflow-y-auto）。
+ * 不能写死 px（侧栏宽度由用户拖动）。滚动交给列表自己（App 里的 overflow-y-auto）。
  */
 html,
 body,

@@ -8,6 +8,7 @@
 //! 本文件负责把它们粘起来：`CollectService` 持有**内存里的进度与进程控制**，
 //! 并提供 HTTP 路由。进度不落库的实时值以内存为准（D-061 第 5 条）。
 
+pub mod probe;
 pub mod runner;
 pub mod search;
 pub mod task;
@@ -33,9 +34,9 @@ use axum::{
 };
 use hdm_api_contract::{
     CollectProvider, CollectQuality, CollectSearchItemDTO, CollectSearchResponseDTO,
-    CollectStatusDTO, CreateDownloadRequest, DownloadStateDto, DownloadTaskDTO,
-    COLLECT_PATH, COLLECT_SEARCH_PATH, COLLECT_TASK_BY_ID_PATH, COLLECT_TASK_CANCEL_PATH,
-    COLLECT_TASK_PAUSE_PATH, COLLECT_TASK_RESUME_PATH, COLLECT_TASKS_PATH,
+    CollectStatusDTO, CreateDownloadRequest, DownloadStateDto, DownloadTaskDTO, ProbeRequest,
+    ProbeResultDTO, COLLECT_PATH, COLLECT_PROBE_PATH, COLLECT_SEARCH_PATH, COLLECT_TASK_BY_ID_PATH,
+    COLLECT_TASK_CANCEL_PATH, COLLECT_TASK_PAUSE_PATH, COLLECT_TASK_RESUME_PATH, COLLECT_TASKS_PATH,
 };
 use model_runtime::{ProgressLine, Provider, Quality, SearchHit, ToolId, ToolManager};
 use serde::Deserialize;
@@ -51,6 +52,10 @@ pub const MAX_CONCURRENT: usize = 2;
 const LIST_LIMIT: i64 = 200;
 /// 搜索结果缓存时长。同一关键词反复搜不该反复打上游。
 const SEARCH_CACHE_TTL: Duration = Duration::from_secs(300);
+/// 链接解析缓存时长（迭代 23 / D-079）：用户会反复点「解析」比较格式，5 分钟内不必再打上游。
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(300);
+/// 解析缓存最多留几条。结果带格式列表，攒多了白占内存。
+const PROBE_CACHE_MAX: usize = 32;
 /// 进度落库节流间隔（D-061 第 5 条）。
 const PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -112,11 +117,19 @@ struct CacheEntry {
     items: Vec<SearchHit>,
 }
 
+#[derive(Debug)]
+struct ProbeCacheEntry {
+    at: Instant,
+    dto: ProbeResultDTO,
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     live: HashMap<String, Live>,
     control: HashMap<String, Arc<TaskControl>>,
     cache: HashMap<String, CacheEntry>,
+    /// 链接解析结果，key 是规范化后的 URL。
+    probe_cache: HashMap<String, ProbeCacheEntry>,
     /// 自上次落库以来有变化的任务
     dirty: HashSet<String>,
 }
@@ -603,8 +616,81 @@ impl CollectService {
         })
     }
 
+    /// 链接解析（迭代 23 / D-079）。
+    ///
+    /// 顺序有讲究：**先判图片**再跑 yt-dlp。图床让 yt-dlp 解析经常直接失败，
+    /// 而且用户要的只是一次同步导入，没必要等几秒。
+    pub async fn probe(&self, request: ProbeRequest) -> Result<ProbeResultDTO, ApiError> {
+        let started = Instant::now();
+        // probe 会让 yt-dlp 访问用户手输的任意地址，风险与 import 同级，走同一套私网拒绝。
+        let target = crate::assets::import::ensure_public_url(&request.url).await?;
+        let url = target.to_string();
+
+        if let Some(hit) = self.cached_probe(&url) {
+            return Ok(hit);
+        }
+
+        if probe::looks_like_image(&url) {
+            let dto = probe::image_dto(&url, started.elapsed().as_millis() as u64);
+            self.store_probe(url, dto.clone());
+            return Ok(dto);
+        }
+
+        let ytdlp = self.tools.executable(ToolId::YtDlp).ok_or_else(|| ApiError::ToolNotReady {
+            tool: "yt-dlp".to_string(),
+            hint: "去 设置 → 外部工具 下载安装".to_string(),
+        })?;
+
+        let info = probe::run(&ytdlp, &url, &probe_headers(&request))
+            .await
+            .map_err(ApiError::UpstreamUnavailable)?;
+        let dto = probe::to_dto(info, &url, started.elapsed().as_millis() as u64, false);
+        self.store_probe(url, dto.clone());
+        Ok(dto)
+    }
+
+    fn cached_probe(&self, url: &str) -> Option<ProbeResultDTO> {
+        let guard = self.inner.lock().ok()?;
+        let entry = guard.probe_cache.get(url)?;
+        if entry.at.elapsed() >= PROBE_CACHE_TTL {
+            return None;
+        }
+        Some(ProbeResultDTO {
+            cached: true,
+            elapsed_ms: 0,
+            ..entry.dto.clone()
+        })
+    }
+
+    fn store_probe(&self, url: String, dto: ProbeResultDTO) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        // 顺手清过期的；满了就整表清空（解析结果只用于「刚点过的那几个链接」）。
+        guard.probe_cache.retain(|_, entry| entry.at.elapsed() < PROBE_CACHE_TTL);
+        if guard.probe_cache.len() >= PROBE_CACHE_MAX {
+            guard.probe_cache.clear();
+        }
+        guard.probe_cache.insert(
+            url,
+            ProbeCacheEntry {
+                at: Instant::now(),
+                dto,
+            },
+        );
+    }
+
     pub async fn create(&self, request: CreateDownloadRequest) -> Result<DownloadTaskDTO, ApiError> {
         let quality = CollectQuality::parse_loose(request.quality.as_deref());
+        // probe 给的选择器（可能形如 `137+ba`）。它会被拼进 `yt-dlp -f`，必须先洗。
+        let format_id = request
+            .format_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(model_runtime::validate_format_id)
+            .transpose()
+            .map_err(ApiError::InvalidRequest)?;
 
         // 直链优先；没直链就用 video_id + provider 拼站点 URL
         let (url, provider, video_id) = if let Some(raw) = request
@@ -665,6 +751,7 @@ impl CollectService {
                 duration_ms: request.duration_ms,
                 thumbnail_url: request.thumbnail_url.filter(|value| !value.trim().is_empty()),
                 quality: quality.as_str().to_string(),
+                format_id,
             },
         )
         .await
@@ -985,6 +1072,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(COLLECT_PATH, get(get_status))
         .route(COLLECT_SEARCH_PATH, get(do_search))
+        .route(COLLECT_PROBE_PATH, post(do_probe))
         .route(COLLECT_TASKS_PATH, get(list_tasks).post(create_task))
         .route(COLLECT_TASK_BY_ID_PATH, delete(remove_task))
         .route(COLLECT_TASK_PAUSE_PATH, post(pause_task))
@@ -1021,6 +1109,38 @@ async fn do_search(
 
 async fn list_tasks(State(state): State<AppState>) -> Result<Json<Vec<DownloadTaskDTO>>, ApiError> {
     Ok(Json(state.collect.list().await?))
+}
+
+/// `POST /api/collect/probe`：解析用户粘贴的链接（迭代 23 / D-079）。
+async fn do_probe(
+    State(state): State<AppState>,
+    payload: Result<Json<ProbeRequest>, JsonRejection>,
+) -> Result<Json<ProbeResultDTO>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    if request.url.trim().is_empty() {
+        return Err(ApiError::InvalidRequest("缺少链接 url".to_string()));
+    }
+    Ok(Json(state.collect.probe(request).await?))
+}
+
+/// 原站请求头透传给 yt-dlp。值必须先洗：它会被拼进 `--add-header`，
+/// CR/LF 就是参数注入；超长值多半是垃圾数据，直接丢。
+fn probe_headers(request: &ProbeRequest) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    for (name, value) in [
+        ("Referer", request.referer.as_deref()),
+        ("Cookie", request.cookie.as_deref()),
+        ("User-Agent", request.user_agent.as_deref()),
+    ] {
+        let Some(trimmed) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        if trimmed.chars().count() > 4096 || trimmed.contains('\r') || trimmed.contains('\n') {
+            continue;
+        }
+        headers.push((name.to_string(), trimmed.to_string()));
+    }
+    headers
 }
 
 async fn create_task(
@@ -1098,6 +1218,7 @@ mod tests {
             duration_ms: None,
             thumbnail_url: None,
             quality: "best".into(),
+            format_id: None,
         }
     }
 
@@ -1408,6 +1529,7 @@ mod tests {
             duration_ms: None,
             thumbnail_url: None,
             quality: "best".into(),
+            format_id: None,
             state: "downloading".into(),
             progress: 0.5,
             bytes_downloaded: 50,

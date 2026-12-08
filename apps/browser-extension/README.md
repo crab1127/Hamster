@@ -1,8 +1,9 @@
 # MediaForge 浏览器扩展
 
 MV3 扩展，用 [CRXJS](https://crxjs.dev/vite-plugin) v3 + Vite 8 + React 19 开发。
-当前进度：开发环境 + 端口发现 + **侧栏嗅探（DOM + 网络 + performance 三路合并）** + **一键入库（图片 import / 音视频采集 / 右键 / popup）**。
-整体计划见 `docs/iterations/20-*.md`；迭代 20 已完成，验收 8 项全覆盖（真实服务端导入、B 站整页采集、250 图压测）。
+当前进度：开发环境 + 端口发现 + **侧栏嗅探（DOM + 网络 + 持续采集三路合并）** + **卡片网格与多维度筛选** + **链接解析（服务端 yt-dlp）** + **一键入库（图片 import / 音视频采集 / 右键）**。
+点工具栏图标**直接打开侧栏**（没有 popup 浮层，D-075）。
+整体计划见 `docs/iterations/20-*.md`（嗅探与入库）与 `23-*.md`（链接解析与嗅探增强）；两者均已完成。
 
 ## 目录
 
@@ -10,15 +11,18 @@ MV3 扩展，用 [CRXJS](https://crxjs.dev/vite-plugin) v3 + Vite 8 + React 19 �
 manifest.config.ts      # 唯一的扩展清单，编译期注入，别手写 dist/manifest.json
 vite.config.ts          # CRXJS + React Compiler + Tailwind v4
 src/
-  sidepanel/            # 侧栏（主入口）：嗅探列表、筛选、排序、勾选、批量入库、采集进度
+  sidepanel/            # 侧栏（唯一 UI 入口）：嗅探 / 解析两个面板
+  sidepanel/MediaCard.tsx    # 素材卡片：缩略图 + 角标 + 勾选 + 尺寸回填
+  sidepanel/FilterBar.tsx    # 平铺筛选条：类型 / 分辨率 / 大小 / 格式 / 方向 / 排序
+  sidepanel/ProbePanel.tsx   # 链接解析：粘贴 / 拖拽 / 解析本页 → 结果累积成历史 → 格式选择 → 下载
   sidepanel/useIngest.ts# 入库编排：图片队列 / 采集任务 / 2s 轮询
-  popup/                # 工具栏弹窗：状态 + 最近入库 + 「打开侧栏」「素材库」入口
-  background/index.ts   # service worker：消息分发 + 侧栏保活端口
-  background/api.ts     # 唯一的服务端 HTTP 客户端（import / collect / list）
+  background/index.ts   # service worker：消息分发 + 侧栏保活端口 + 「点图标开侧栏」
+  background/api.ts     # 唯一的服务端 HTTP 客户端（import / collect / list / probe）
   background/context-menu.ts # 右键 4 项 + toolbar 徽标反馈
-  background/recent.ts  # 「最近入库」storage（popup 与侧栏共用）
+  background/recent.ts  # 「最近入库」storage（侧栏打开时消费并清角标）
   background/network.ts # webRequest 网络嗅探：按 tab 聚合、镜像到 storage.session
-  content/index.ts      # 内容脚本：应答说明（page-media / sniff），不注入 UI
+  content/index.ts      # 内容脚本（顶层）：应答 DOM 嗅探，不注入 UI
+  content/collector.ts  # 内容脚本（全帧）：持续上报 performance 条目，顺带唤醒 worker
   content/sniff.ts      # DOM 嗅探 + performance 资源条目
   shared/config.ts      # 候选地址（3000–3010）+ 超时 + 入库路径
   shared/server.ts      # 端口探测与「上次连上的地址」记忆
@@ -27,52 +31,76 @@ src/
   shared/errors.ts      # 服务端错误码 → 中文文案
   shared/merge.ts       # 三路合并：DOM > 网络 > performance，按 URL 去重
   shared/keepalive.ts   # 侧栏打开期间保活 service worker
-  shared/media.ts       # MediaItem 类型、来源推断、排序与展示格式化
+  shared/media.ts       # MediaItem 类型、三路共用的类型判定、筛选 / 排序与展示格式化
   shared/messages.ts    # 消息协议（mediaforge: 前缀）+ 入库 DTO
 public/icons/           # 16/32/48/128 图标（由脚本生成，勿手改）
 ```
 
 ## 侧栏怎么用
 
-1. `pnpm dev:ext` 后加载 `dist`，点工具栏图标 → **打开侧栏**（`chrome.sidePanel.open` 只在用户手势里能调）。
-2. 侧栏列出面板所在窗口**当前激活标签页**的素材，切换标签页 / 导航 / 刷新会自动重扫。
-3. 筛选：按图片 / 视频 / 音频；「隐藏小图」把短边 < 64px 的图标、追踪像素过滤掉。
-4. 排序：**页面顺序**（默认，DOM 文档顺序在前、补出来的条目追加在后）/ **按大小** / **按尺寸**，未知值垫底。
-5. 行尾的「网络」「性能」徽标表示这条**不是 DOM 里能直接看到的**：
+1. `pnpm build:ext` 后加载 `dist`，**点工具栏图标即开侧栏**（`sidePanel.setPanelBehavior({ openPanelOnActionClick: true })`，不需要先开 popup）。
+2. 顶部两个入口：**嗅探**（这一页有什么）/ **解析**（我手上这个链接）。嗅探面板跟着面板所在窗口**当前激活标签页**走，切换标签页 / 导航 / 刷新会自动重扫。
+3. 素材以**卡片网格**呈现（`repeat(auto-fill, minmax(140px, 1fr))`：320px 宽 2 列、480px 3 列），图上角标是格式 / 尺寸 / 体积 / 时长；尺寸未知的只显示已知项，不编 0。
+4. 筛选条（平铺，不是抽屉）：
+   - **类型**：全部 / 图片 / 视频 / 音频，带条数；
+   - **分辨率**：≥720p / ≥1080p / ≥2K / ≥4K / 自定义短边阈值，**按短边判定**（竖屏 1080×1920 属于 1080p）；
+   - **大小**：< 100 KB / 100 KB–1 MB / 1–10 MB / > 10 MB / 自定义下限；
+   - **格式**：列表里实际出现过的扩展名；**方向**：横 / 竖 / 方（只对图片，且尺寸未知时不参与判断）；
+   - **排序**：页面顺序（默认）/ 大小 / 尺寸 / 时长，未知值垫底。
+   - **尺寸 / 大小未知的条目不会被筛掉**——宁可留一条角标是「—」的，也不让你以为扩展漏了。
+5. 卡片左上角「网络」「性能」徽标表示这条**不是 DOM 里能直接看到的**：
    - **网络**：`webRequest` 观察到的响应（XHR 抓的图、CSS 背景、播放器加载的流清单），带 `content-length` 与真实 MIME；
-   - **性能**：页面 `performance` 条目补的（worker 醒着之前就发生的请求、Service Worker 缓存命中），只有 URL 与体积，类型靠后缀猜。
-6. 列表底部的「已忽略 N 个内联流 / 不支持格式」是**知道但收不进来**的资源：`blob:` 流服务端取不到地址，svg/avif/ico 没有解码器；「已忽略 N 个流分片」是 HLS `.ts` / DASH `.m4s`，一个视频几百个，只计数。
-7. 图片的「入库地址」优先取**外层原图链接 > srcset 最大候选 > 懒加载 data-src > 当前显示那张**；后三种情况下尺寸可能显示为空或估算值（`naturalWidth` 在 srcset 下是按 `sizes` 折算的 CSS 像素，不是文件像素）。
+   - **性能**：`performance` 条目补的（worker 启动窗口内的请求、Service Worker 缓存命中），只有 URL 与体积，类型按后缀 / `initiatorType` / 清单特征判断。
+6. 底部的「已忽略 N 个内联流 / 不支持格式」是**知道但收不进来**的资源：`blob:` 流服务端取不到地址，svg/ico 没有素材价值；「已忽略 N 个流分片」是 HLS `.ts` / DASH `.m4s`（**只有本页出现过 m3u8 / mpd 清单时**才这么算，否则 `.ts` 按完整视频收）。
+7. **AVIF / HEIC 会列出来但标「不可入库」**：服务端没有解码器，入库会被 422 拒。列出并禁用勾选，比静默吞掉诚实。
+8. 图片的「入库地址」优先取**外层原图链接 > srcset 最大候选 > 懒加载 data-src > 当前显示那张**；后三种情况下尺寸可能显示为空或估算值（`naturalWidth` 在 srcset 下是按 `sizes` 折算的 CSS 像素，不是文件像素）。
+9. 卡片渲染时会把真实尺寸回填（`<img onLoad>` 的 `naturalWidth`、无封面视频用 `<video preload="metadata">` 的 `videoWidth`），所以**滚动到之后分辨率筛选才认得它**——懒加载图在嗅探瞬间是拿不到尺寸的。
+10. 列表每 2 秒拉一次后台快照（`updatedAt` 变了才重绘）：**播放之后才发出的 m3u8 / 分片会自动出现**，不用点「刷新」。
 
-## 网络嗅探为什么「要打开侧栏才灵」
+## 链接解析怎么用
 
-MV3 的 service worker 空闲约 30 秒就被回收，而 **`webRequest` 事件不能唤醒已终止的 worker**。实测：扩展刚装好、页面加载时 worker 已经死掉 → 首屏请求一条都记录不到；被任何消息唤醒之后的新请求才进得来。
+「解析」面板处理的是**你手上那个地址**（别的标签页看到的、聊天窗口里复制的），跟当前页无关：
 
-所以三路分工是：
+1. 把链接**拖进侧栏**、粘贴进输入框回车，或点「从剪贴板」。
+2. **「解析本页」** 拿当前标签页地址解析——当前页是拖不进来的（拖拽只能拖页面里的元素，拖不进页面自身），所以这一项必须点按钮。读不到标签页地址时按钮是灰的。
+3. **解析结果会累积，不会互相清空**：连着解析三个链接，三条都在列表里，最新的排最前，每条自己记着选中的画质；同一地址再解析只刷新那一条（不堆重复项），最多留 12 条，顶部「清空」一次性收拾。切到「嗅探」再切回来，记录还在。
+4. 扩展只把地址递给服务端 `POST /api/collect/probe`（`yt-dlp -J --no-playlist --skip-download`，30s 上限、结果缓存 5 分钟），由服务端判定 `route`：
+   - `route=collect`（视频 / 音频）→ 列出**可选格式**（按高度降序，纯音频沉底），挑一个后带 `format_id` 建采集任务；
+   - `route=import`（图片直链）→ 直接走同步 import 入库，不建 yt-dlp 任务。
+5. 判型只在服务端做一份，前端不重复实现——否则「解析看到 4K、下载却只给 720p」这类漂移迟早出现。
+6. 拖拽时 `dragover` 必须无条件 `preventDefault`：否则浏览器会把整个侧栏导航到那个 URL，面板直接废掉，只能关掉重开。
+7. 解析请求会带上原站请求头（Referer / Cookie / UA，只存 service worker 内存、5 分钟过期），B 站这类站点不带 Referer 直接 403。
+8. 失败的条目也留着（带服务端原因和「重试」）：`INVALID_URL` 说明地址被 SSRF 规则挡了，`OFFLINE` 说明服务端没起——这两种错法完全不同，静默消失只会让人重复踩。
 
-| 时机 | 覆盖 |
-|---|---|
-| 页面首屏（worker 死着） | DOM 嗅探 + `performance` 条目（无 MIME，无扩展名的 CDN 图会漏） |
-| 侧栏打开之后 | `webRequest` 全量（带 `content-length` 与 MIME，HLS 分片只计数） |
+## 网络嗅探：三路怎么分工
+
+MV3 的 service worker 空闲约 30 秒就被回收。Chrome 158 实测 `webRequest` 事件**能**唤醒已终止的 worker，丢的只是 worker 启动那一小段；但用户往往「打开页面 → 才开侧栏」，这段时间根本没有监听者。所以三条通道各管一段：
+
+| 通道 | 何时生效 | 提供什么 |
+|---|---|---|
+| DOM 嗅探（顶层内容脚本，`document_idle`） | 侧栏请求时 | 页面里真实渲染的 `img` / `video` / 外层原图链接，按文档顺序 |
+| `webRequest`（service worker） | worker 醒着时的所有请求 | `content-type` / `content-length` / `content-range`；iframe 播放器、XHR 拉的清单都算 |
+| `collector`（全帧内容脚本，`document_start` 起每 700ms 增量上报） | 页面从载入到关闭 | `performance` 资源条目；上报消息本身会唤醒 worker，覆盖启动窗口与缓存命中 |
 
 侧栏挂载时会 `chrome.runtime.connect` 建一条长连接并每 20 秒 ping 一次（`shared/keepalive.ts`），把 worker 拴住；关闭侧栏即断开，不做常驻。没有这条连接，用户滚动画廊触发的懒加载、播放器新分片就都收不到。
 
-工作流是：打开侧栏 → 上下滚一滚 / 让它加载 → 点「刷新」补齐。首屏那批由「性能」徽标的条目兜住，不会丢。
+侧栏同时每 2 秒拉一次后台快照（`updatedAt` 变了才重绘），所以**打开侧栏之后新出现的 m3u8 / mp4 / 懒加载图会自动进列表**，不需要手动刷新；同址刷新（F5）仍由 `tabs.onUpdated` 的 `complete` 触发一次重扫。
 
 ## 怎么把素材收进库
 
-侧栏列表每行有勾选框，操作条上有「全选」（只作用于当前筛选结果）、「入库选中 (N)」「采集本页」。
+点卡片即勾选（不可入库的卡片是 `disabled` 的），操作条上有「全选」（只作用于当前筛选结果）、「入库选中 (N)」「采集本页」。
 
 | 类型 | 走哪条路 | 说明 |
 |---|---|---|
 | 图片 | `POST /api/import/url` | 并发 3 队列，逐条显示「排队中 / 导入中 / 已入库 / 已存在 / 失败」。`referer` 自动带页面地址（绕防盗链），`file_name` 取 URL 末段 |
 | 视频 / 音频 | `POST /api/collect/tasks` | yt-dlp 下载，2s 轮询显示进度；直链可采。已完成的条目不重发，失败项可重新勾选重试 |
 | 整页 | 「采集本页」按钮 | 用**页面地址**建一个采集任务。B 站 / YouTube 的 `<video src>` 往往是 `blob:`，取不到地址，只能整页交给 yt-dlp 解析 |
+| 解析面板选中的格式 | `POST /api/collect/tasks` + `format_id` | `format_id` 是 probe 给的 `selector`（可能形如 `137+ba`），服务端用白名单洗过才拼进 `yt-dlp -f`；纯视频轨会自动补音轨 |
 
 - **`deduped`（「已存在」）不是失败**：库里已有同一张图时服务端返回已有素材 id，扩展不报错，只是不新增。重复收藏同一批是常态。
 - **失败原因按错误码翻译成中文**（`shared/errors.ts`），例如 `INVALID_URL` → 「地址不合法：只允许公网 http(s)，内网 / 回环地址会被拒绝」；`TOOL_NOT_READY` → 「yt-dlp 还没安装」。
-- 所有入库 HTTP 都在 **service worker** 里发（`background/api.ts`）：popup / 侧栏没有本机端口的 host 权限，直连会被 CORS 挡；sw 还复用 `connectServer()` 探出的实际地址，端口漂移可自愈。
-- **右键菜单**：图片上右键 → 直接单张收藏；链接 / 音视频 / 页面右键 → 收藏或整页采集。结果用工具栏图标上的**徽标计数**提示，并在 popup 的「最近入库」里列出（不申请系统通知权限）。
+- 所有入库 HTTP 都在 **service worker** 里发（`background/api.ts`）：侧栏没有本机端口的 host 权限，直连会被 CORS 挡；sw 还复用 `connectServer()` 探出的实际地址，端口漂移可自愈。
+- **右键菜单**：图片上右键 → 直接单张收藏；链接 / 音视频 / 页面右键 → 收藏或整页采集。结果用工具栏图标上的**徽标计数**提示，记录写进 `chrome.storage.local`；打开侧栏即清角标（不申请系统通知权限）。
 - 勾选与状态按「标签页 + URL + 刷新序号」隔离：换页 / 刷新后归零，不会把上一页的「已入库」贴到新页面。
 
 ## 怎么找到服务端
@@ -82,7 +110,7 @@ MV3 的 service worker 空闲约 30 秒就被回收，而 **`webRequest` 事件�
 
 1. 先单请求试 `chrome.storage.local` 里记着的上一个地址（`mediaforge.serverBaseUrl`）；
 2. 不行就把 3000–3010 **并行**扫一遍（每个 1.5s 超时），第一个返回带 `version` 的 `/api/health` 胜出；
-3. 连上后记住该地址；popup 的「重新检测」会跳过缓存重扫（服务端换端口后用它）。
+3. 连上后记住该地址；侧栏的「重新检测」会跳过缓存重扫（服务端换端口后用它）。
 
 所以服务端重启换了端口，扩展自己会跟上；3000–3010 全被占才会显示「未连接」。
 `manifest` 的 `host_permissions` 必须覆盖整段 11 个端口——少一个，那个端口上的服务端就会被 CORS 拦成「未启动」。
@@ -96,8 +124,9 @@ pnpm dev:ext                 # 等价于 pnpm --filter browser-extension dev
 
 1. dev server 起在 `http://127.0.0.1:5174`（**不是** 5173，5173 留给 `apps/web`）。
 2. 打开 `chrome://extensions`（Edge 是 `edge://extensions`），开启「开发者模式」→「加载已解压的扩展程序」→ 选 `apps/browser-extension/dist`。
-3. 改 popup 代码是 HMR，不用重载；改 `background` / `content` 时 CRXJS 会自动重载扩展。
-4. `dist` 里的 popup 页面只是一个加载页，真正的页面从 dev server 拿——**dev 期间别关 dev server**，否则弹窗显示 "An unknown error occurred"。
+3. 改侧栏代码是 HMR，不用重载；改 `background` / `content` / `manifest.config.ts` 时 CRXJS 会重载扩展——**内容脚本清单变了要手动点一次扩展的刷新**。
+4. `dist` 里的侧栏页面只是一个加载页，真正的页面从 dev server 拿——**dev 期间别关 dev server**，否则侧栏一直停在「CRXJS DEV MODE / Connecting to the Vite dev server…」。想脱离 dev server 验证，就先 `pnpm build:ext` 覆盖成生产产物再 reload 扩展（面板与内容脚本都在本地）。
+5. **验收一律用生产构建**：`pnpm dev:ext` 会把 `dist` 改写成 dev 版清单（`side_panel` 指向那个加载页，内容脚本是去 5174 取模块的 loader）。留着 dev 产物排查侧栏问题，会引入一个「必须有 5174」的隐式依赖。
 
 联调本地服务：
 
@@ -106,7 +135,7 @@ pnpm dev:server              # Rust 服务端，127.0.0.1:3000
 pnpm build:ext               # 生产包，产物同样在 dist/
 ```
 
-`pnpm build:ext` 之后 `dist` 是完整可分发目录（含 manifest、图标、popup 静态页），可以直接「加载已解压」或压成 zip 上传商店。
+`pnpm build:ext` 之后 `dist` 是完整可分发目录（含 manifest、图标、侧栏静态页），可以直接「加载已解压」或压成 zip 上传商店。
 
 ## 环境变量
 
@@ -123,7 +152,9 @@ pnpm build:ext               # 生产包，产物同样在 dist/
 ## 约定
 
 - **一切跨端消息走 `src/shared/messages.ts`**，消息体带 `mediaforge:` 前缀。新增能力先加常量与类型，再写两端的 listener。
-- **网络请求只在 background 发**：popup 与内容脚本都不直接 fetch 服务端，换鉴权/加重试只改一处。
+- **`sendMessage` 的回包必须校验**（`shared/client.ts` 的 `isReply()`）：找不到接收方会 reject，但「监听器还在、没人 `sendResponse`」时 Chrome 是 `resolve(undefined)`。直接当 DTO 用会在 `.then` 里抛 `TypeError`，状态机停摆——侧栏永久骨架屏就是这么来的（D-076）。配合 2.5s 超时与错误态的「刷新页面」按钮。
+- **骨架屏不许无限**（D-077）：`resolveTargetTab()` 有 1.5s 截止，App 另有 6s 看门狗。扩展重载后没关掉的旧面板会变成孤儿上下文（`chrome.tabs.query` 的 Promise 不回包也不报错），这时 UI 必须说「读不到当前标签页」并给「重新载入侧栏」——孤儿上下文只能整页重载，刷新网页没有任何用。
+- **网络请求只在 background 发**：侧栏与内容脚本都不直接 fetch 服务端，换鉴权/加重试只改一处。
 - 内容脚本**不注入 UI、不改页面 DOM**；只在 `chrome.runtime.onMessage` 里应答。
 - service worker 没有 DOM，也不保证常驻（会被回收）；状态用 `chrome.storage`，别放模块变量。
 - `manifest.config.ts` 里 `permissions` 只加真的要用的：目前是 `storage` / `activeTab` / `tabs` / `scripting` / `sidePanel` / `webRequest` / `contextMenus`，`host_permissions` 是本机 3000–3010 + 前端 origin + `http(s)://*/*`（网络嗅探只能观察 match 到的站点）。
@@ -139,6 +170,6 @@ pnpm build:ext               # 生产包，产物同样在 dist/
 
 - 只适配 Chromium（Edge/Chrome 116+）。Firefox 需要在 `crx({ manifest, browser: "firefox" })` 下另生成一份，尚未做。
 - **首屏的网络请求可能只有 `performance` 兜底**（worker 当时已死），带 MIME、无扩展名的 CDN 图会等到侧栏打开后才出现；这是 MV3 生命周期限制，不是嗅探漏了。
-- 侧栏自己的缩略图请求会被记到面板那个 tab 上（按 tabId 取用不会串页，只是多占几条 session 存储），单 tab 上限 400 条。
-- 把 popup 页面当普通标签页打开时，「当前页面」会显示“当前页面不允许注入脚本”——这是对的，它统计的就是它自己（扩展页没有内容脚本）。
+- 侧栏自己的缩略图请求会被记到面板那个 tab 上（按 tabId 取用不会串页，只是多占几条 session 存储），单 tab 上限 600 条。
+- **无后缀 + 只能靠响应头证明是媒体 + 又正好落在 worker 启动窗口内的 XHR** 仍可能漏（例如 `videoplayback?mime=video%2Fmp4`）：`collector` 从 `performance` 只拿得到名字。要吃掉这类只能上 `chrome.debugger`（顶部常驻调试横幅），默认不启用。
 - 图标是脚本画的占位图（黑底播放三角），设计稿到位后替换 `public/icons/*.png` 即可，manifest 不用改。

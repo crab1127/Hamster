@@ -324,7 +324,7 @@
 - [x] DOM 嗅探：`content/sniff.ts`（img 的 srcset/picture/原图链接/data-src、video 的 src/source/poster、audio）、按 `kind|url` 去重、600 条上限、内联流与不可入库格式计数
 - [x] 列表与筛选：缩略图 / 类型 / 尺寸 / 域名、图片·视频·音频分类计数、「隐藏小图（<64px）」、60 条分页
 - [x] 验证：headless Edge 端到端（测试区间 3060–3070、假服务端 3065）7 条素材、srcset 取 1600w、外链原图、懒加载、小图过滤 4 条、类型筛选 5/1/1、切换标签页归零、`chrome.sidePanel.getOptions` 已注册
-- [x] 网络嗅探：`webRequest` 权限 + `background/network.ts`（`onHeadersReceived` 只观察、`frameId===0`/2xx/类型三过滤、`content-type` 判型、HLS 分片只计数、内存 Map + `storage.session` 镜像、导航/关页清理）
+- [x] 网络嗅探：`webRequest` 权限 + `background/network.ts`（`onHeadersReceived` 只观察、2xx/304 + 类型过滤、`content-type`→`details.type`→后缀判型、HLS 分片只计数、内存 Map + `storage.session` 镜像、导航/关页清理）— **D-074 修订**：`frameId===0` 只对 image 生效、206 读 `content-range`、记录带 `pageUrl`、新增 `content/collector.ts` 持续上报与侧栏 2s 轮询
 - [x] 三路合并：`shared/merge.ts`（`kind|规范化 URL` 去重，`dom > network > performance`，体积只沿用高优先级来源）+ `content/sniff.ts` 收 `performance` 资源条目（首屏兜底）
 - [x] 侧栏：排序下拉（页面顺序/按大小/按尺寸）+「网络 / 性能」来源徽标 + 底部「额外发现 N 条 · 已忽略 N 个流分片」；`shared/keepalive.ts` 侧栏打开期间保活 worker（关闭即断开）
 - [x] 验证：headless Edge 端到端（测试区间 3060–3070）首屏 6 条 → 唤醒 worker 后新请求 → 9 条；无扩展名 CDN 图靠 `content-type` 认出并显示 200 KB；4MB 图按大小第一、800×600 按尺寸第一；流分片只计数；切页后记录清空
@@ -336,6 +336,9 @@
 - [x] 验收 #8（压测）：250 图页面侧栏 444ms 嗅探完；DOM 恒定 60 行、40 步滚动 2ms、全选覆盖 250 条、两次展开到 120/180 行勾选不变（13 项 PASS）
 - [x] 修复 B 站首页封面漏识别（D-072）：`<picture>` 的 AVIF 只做预览、入库回退 WebP/JPEG；图片后缀正则放行 `jpg@672w_378h_1c_!web-home-common-cover` 这类 `@...` 尾缀；真 B 站首页侧栏 3 条 → 36 条，入库地址全为可解码格式（typecheck / lint / 真链路 PASS）
 - [x] 请求头透传（D-073）：`onSendHeaders` + `extraHeaders` 抓取 `referer/cookie/user-agent`，只在 SW 内存暂存、5 分钟过期；按 `thumbnailUrl` 找到浏览器实际请求的 AVIF 地址取头；契约新增可选 `cookie/user_agent`，服务端校验后逐跳使用、跨站重定向丢弃；防盗链真链路 5 项 PASS（12 单测 / clippy 0 warning）
+- [x] 入口收敛（D-075）：去掉 `default_popup`，`sidePanel.setPanelBehavior({ openPanelOnActionClick: true })` 挂在 worker 顶层 + `onInstalled` + `onStartup`，点图标直接开侧栏；删除 `src/popup/` 与只服务它的 `pageMedia` 协议；「最近入库」记录保留，改由侧栏打开时消费并清角标（真机 6/6 PASS，D-074 三组回归 10/10 + 7/7 + 2/2）
+- [x] 侧栏卡死修复（D-076）：`sendMessage` 无回包时 Chrome 返回 `undefined`，原实现直接当 DTO 用 → `.then` 抛 `TypeError`、`setSnapshot` 从未执行，骨架屏永久显示；`shared/client.ts` 新增 `isReply()` 校验 + 2.5s `withTimeout`，`Promise.all` 补 `.catch`，错误态加「刷新页面」（重载页面自动重嗅探）。单元 11/11、UI 6/6（安装前打开的页面 → 错误提示 → 刷新恢复出条目），D-074 回归 10/10 + 7/7 + 2/2
+- [x] 骨架屏寿命（D-077）：扩展重载后留下孤儿面板时 `chrome.windows.getCurrent()` / `chrome.tabs.query()` 不回包，`sync()` 卡死 → `tab` 恒 null、骨架屏永不结束且无错可看。`resolveTargetTab()` 加 1.5s 截止并返回 `timeout` 原因，UI 给「重新载入侧栏」；App 加 6s 看门狗把死等转成带 `tabId` 的失败态；失败时 `console.warn` 打原因。另查明 12:30 的 `dist` 被 `pnpm dev:ext` 改成 CRXJS dev 产物（面板只是依赖 5174 的加载页），交付统一用 `vite build` 的生产构建。单测 7/7、孤儿面板 UI 5/5（1637ms 出提示），Chrome 158 + Edge 155 双回归正常
 
 ## 迭代 19 — 媒体元数据、来源地址与评分
 
@@ -361,3 +364,18 @@
 - [x] CDP 18/18（含「字面 0 条 → 点语义命中 0.665」「点本地转写走完整状态机」「台词引擎选中」）
 - [x] 门禁：`cargo test` 4 / 41 / 265、clippy 0 warning、web build、lint 0 error；验证报告 `docs/reports/2026-12-06-迭代22-本地ASR与字幕语义检索验证.md`
 - [ ] 明确未做：`assets_fts.transcript` 未灌台词文本、跨语言检索、词级时间戳、说话人分离、GPU 包、校正 UI、B 站登录态 CC 字幕
+
+## 迭代 23 — 浏览器扩展：链接解析与嗅探增强
+
+- [x] 任务书 `docs/iterations/23-浏览器扩展-链接解析与嗅探增强.md` + ADR D-078（嗅探补漏）/ D-079（probe 走服务端）/ D-080（卡片网格与筛选）
+- [x] 契约：`COLLECT_PROBE_PATH` / `ProbeKind` / `ProbeRoute` / `ProbeFormatDTO` / `ProbeRequest` / `ProbeResultDTO`；`CreateDownloadRequest.format_id`；`0010_download_task_format.sql`
+- [x] model-runtime：`probe_args`（`-J --no-playlist --skip-download`）/ `parse_probe_json` / `validate_format_id`；`download_args` 支持选择器 `{id}/bv*+ba/b` 兜底；4 条新单测
+- [x] server：`assets/collect/probe.rs`（图片分流 / 超时 30s / provider 归一 / 5 条单测）+ `CollectService::probe` 5 分钟缓存 + `do_probe` handler（请求头洗 CR/LF）+ SSRF 复用 `ensure_public_url`
+- [x] 扩展嗅探补漏：`pageUrl` 按条目过滤（SPA 不再整表清空）、补 `onResponseStarted`、Shadow DOM 递归、AVIF/HEIC 可列不可入库、`.ts` 需先见清单
+- [x] 侧栏 UI：卡片网格（`minmax(140px,1fr)`）+ 尺寸回填（`naturalWidth` / `videoWidth`）+ 平铺筛选条（类型/分辨率/大小/格式/方向/排序）
+- [x] 侧栏链接解析面板：粘贴 / 拖拽 / 解析本页 → 格式列表 → 带 `format_id` 建任务；图片直链走 import
+- [x] 门禁：`cargo test` 19（model-runtime ytdlp）/ 271（server lib）；扩展 `typecheck` + `lint` 0 warning + `build` 通过
+- [x] 端到端：隔离服务端 3077 curl 冒烟（图片 route=import + 缓存命中、私网/`file:` 拒绝、坏 JSON 400、`--exec=calc` 400、`137+ba` 真下载完成）；侧栏 CDP 实测 6 卡 / 1080p 与 720p 筛出条数正确 / 320–640px 列数 2-2-3-4 且无横向溢出
+- [ ] 明确未做：播放列表批量解析、按站点记忆上次画质、CSS 背景图嗅探、AVIF 转码入库
+- [x] 解析面板补两处（D-081）：`ProbePanel` 结果改**累积历史**（`url` 主键、最新在前、上限 12、同地址刷新置顶、每条独立 `selector`），状态提到模块级 `useSyncExternalStore`（切走再切回不丢）；「解析本页」从 ghost 小按钮改成第一排 secondary 按钮（当前页拖不进来，必须有显式入口）
+- [x] 实测：CDP 连续解析「本页 + 图片 A + 图片 B」三条同时在场、最新在前；重复解析 A 条数仍 3 且置顶；切到嗅探再切回仍 3 条

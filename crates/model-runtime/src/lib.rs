@@ -25,8 +25,9 @@ pub use tool::{
     ToolPreferences, ToolProgress, ToolRelease, ToolState, ToolStatusDto,
 };
 pub use ytdlp::{
-    clamp_limit, download_args, parse_done_line, parse_error_line, parse_progress_line,
-    parse_search_json, search_args, search_target, subtitle_fetch_args, validate_url, ProgressLine,
+    clamp_limit, download_args, parse_done_line, parse_error_line, parse_probe_json,
+    parse_progress_line, parse_search_json, probe_args, search_args, search_target,
+    subtitle_fetch_args, validate_format_id, validate_url, ProbeFormat, ProbeInfo, ProgressLine,
     Provider, Quality, SearchHit, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, SUBTITLE_FORMAT,
     SUBTITLE_LANGS,
 };

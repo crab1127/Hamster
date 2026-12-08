@@ -17,9 +17,11 @@ export default defineConfig({
   },
   // 浏览器开发时 /api 走 Vite 代理到独立运行的服务端；Tauri 里前端直接请求壳给出的地址。
   server: {
+    host: "127.0.0.1",
+    port: 5173,
     proxy: {
       "/api": {
-        target: process.env.VITE_API_BASE_URL || "http://127.0.0.1:3000",
+        target: process.env.VITE_API_BASE_URL || "http://127.0.0.1:18321",
         changeOrigin: true,
       },
     },

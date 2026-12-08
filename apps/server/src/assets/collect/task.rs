@@ -25,6 +25,8 @@ pub struct TaskRow {
     pub duration_ms: Option<i64>,
     pub thumbnail_url: Option<String>,
     pub quality: String,
+    /// probe 选定的格式选择器（迭代 23 / D-079），续传与重试都沿用它。
+    pub format_id: Option<String>,
     pub state: String,
     pub progress: f64,
     pub bytes_downloaded: i64,
@@ -52,6 +54,7 @@ pub struct NewTask {
     pub duration_ms: Option<i64>,
     pub thumbnail_url: Option<String>,
     pub quality: String,
+    pub format_id: Option<String>,
 }
 
 pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
@@ -60,8 +63,8 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         sqlx::query(
             "INSERT INTO download_tasks
                  (id, source, provider, video_id, url, title, uploader, duration_ms,
-                  thumbnail_url, quality, state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                  thumbnail_url, quality, format_id, state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         )
         .bind(&task.id)
         .bind(&task.source)
@@ -73,6 +76,7 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         .bind(task.duration_ms)
         .bind(&task.thumbnail_url)
         .bind(&task.quality)
+        .bind(&task.format_id)
         .bind(&now)
         .bind(&now)
         .execute(&pool)

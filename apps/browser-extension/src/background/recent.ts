@@ -1,10 +1,10 @@
 import type { ApiReply, RecentItem } from "@/shared/messages";
 
 /**
- * 「最近入库」记录（popup 收尾 / 右键单张收藏的反馈）。
+ * 「最近入库」记录（右键单张收藏的反馈，侧栏打开时消费并清角标）。
  *
  * 放 `chrome.storage.local` 而不是内存：service worker 会被回收，右键收藏完
- * 用户可能过一会儿才点开 popup；storage 是跨 worker 生命周期唯一可靠的地方。
+ * 用户可能过一会儿才打开侧栏；storage 是跨 worker 生命周期唯一可靠的地方。
  */
 const STORAGE_KEY = "mediaforge.recent";
 const MAX_ITEMS = 20;

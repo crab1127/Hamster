@@ -1,4 +1,11 @@
-import { fileNameOf, mediaId } from "@/shared/media";
+import {
+  canonicalUrl,
+  fileNameOf,
+  isStreamManifest,
+  kindFromResource,
+  looksLikeSegment,
+  mediaId,
+} from "@/shared/media";
 import type { MediaItem, MediaResourceHint, MediaSkipped, MediaSniffResult } from "@/shared/media";
 
 /**
@@ -8,12 +15,20 @@ import type { MediaItem, MediaResourceHint, MediaSkipped, MediaSniffResult } fro
  * - 图片：`img` 的 currentSrc / srcset（含 `<picture>` 的 source）/ 外层「点开看原图」链接 / 懒加载属性
  * - 视频：`video` 的 currentSrc / src / `<source>`，以及 poster
  * - 音频：`audio` 的 currentSrc / src / `<source>`
+ * - Shadow DOM：现代播放器 / Web Components 的媒体元素藏在 shadowRoot 里，
+ *   `document.querySelectorAll` 穿不透，必须递归进去（迭代 23 / D-078）
  *
  * 同一地址被多个元素引用只保留一条（`kind|url` 去重），尺寸取最大值。
  */
 
 /** 一次最多返回多少条：超大图库页塞 600 条已经够用，再多侧栏也没人翻。 */
 const MAX_ITEMS = 600;
+
+/** Shadow DOM 递归深度上限：再深的嵌套基本是组件库内部结构，扫了也是噪音。 */
+const MAX_SHADOW_DEPTH = 3;
+
+/** 遍历 shadow host 时的元素上限：大页面有上万个节点，不设上限会拖慢嗅探。 */
+const MAX_HOST_SCAN = 4_000;
 
 /**
  * 服务端有解码器的位图格式（`assets/import.rs::detect_image`）。
@@ -23,29 +38,32 @@ const MAX_ITEMS = 600;
  */
 const IMPORTABLE_IMAGE = /\.(jpe?g|png|webp|gif|bmp|tiff?)(?:@[^/]*)?$/i;
 
-/** 明确入库不了的：没有解码器（svg/avif/ico/heic），列出来只是浪费用户一次点击。 */
-const REJECTED_IMAGE = /\.(svg|avif|ico|heic|heif)(?:@[^/]*)?$/i;
+/**
+ * 能列出来但入不了库的位图（迭代 23 / D-078）。
+ *
+ * AVIF / HEIC 现在到处都是，直接丢弃等于让用户以为扩展漏了；列出来、标「不可入库」，
+ * 勾选时禁用并说明原因，比静默吞掉诚实。
+ */
+const UNIMPORTABLE_IMAGE = /\.(avif|heic|heif)(?:@[^/]*)?$/i;
 
-/** `<source type>` 明确声明为不可入库格式的，即使 URL 后缀不可信也要跳过。 */
-const REJECTED_SOURCE_TYPES = new Set([
-  "image/avif",
-  "image/svg+xml",
-  "image/x-icon",
-  "image/heic",
-  "image/heif",
-]);
+/** 矢量图 / 站点图标：没有素材价值，丢弃并计入「不支持格式」。 */
+const DROPPED_IMAGE = /\.(svg|ico)(?:@[^/]*)?$/i;
+
+/** `<source type>` 声明为矢量 / 图标的，即使 URL 后缀不可信也要跳过。 */
+const DROPPED_SOURCE_TYPES = new Set(["image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon"]);
 
 /** 懒加载站点的真实地址常放这几个属性里。 */
 const LAZY_ATTRS = ["data-src", "data-original", "data-lazy-src", "data-url"] as const;
 
 type SkipKey = keyof MediaSkipped;
-type Resolved = { url: string } | { skip: SkipKey };
+type Resolved = { url: string; unimportable?: boolean } | { skip: SkipKey };
 
 /**
  * 把元素上的地址解析成绝对 http(s) URL。
  *
  * `checkImage` 时按后缀剔除服务端解不了的格式；后缀不可信的站点（CDN 无扩展名）
  * 仍然放行——真正的判定在服务端解析魔数，这里只是提前止损。
+ * AVIF / HEIC 不再算「解不了」：放行但标 `unimportable`（D-078）。
  */
 function resolveUrl(raw: string | null | undefined, checkImage = false): Resolved {
   const value = raw?.trim();
@@ -69,10 +87,13 @@ function resolveUrl(raw: string | null | undefined, checkImage = false): Resolve
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { skip: "other" };
   }
-  if (checkImage && REJECTED_IMAGE.test(parsed.pathname)) {
+  if (checkImage && DROPPED_IMAGE.test(parsed.pathname)) {
     return { skip: "unsupported" };
   }
-  return { url: parsed.href };
+  return {
+    url: parsed.href,
+    unimportable: checkImage && UNIMPORTABLE_IMAGE.test(parsed.pathname),
+  };
 }
 
 interface SrcsetCandidate {
@@ -97,7 +118,7 @@ function parseSrcset(group: SrcsetGroup): SrcsetCandidate[] {
   }
 
   const types = (group.types ?? []).map((type) => type.trim().toLowerCase());
-  const typeRejected = types.some((type) => REJECTED_SOURCE_TYPES.has(type));
+  const typeRejected = types.some((type) => DROPPED_SOURCE_TYPES.has(type));
   const candidates: SrcsetCandidate[] = [];
   for (const raw of group.srcset.split(",")) {
     const part = raw.trim();
@@ -113,7 +134,9 @@ function parseSrcset(group: SrcsetGroup): SrcsetCandidate[] {
 
     let rejected = typeRejected;
     try {
-      rejected ||= REJECTED_IMAGE.test(new URL(url, document.baseURI).pathname);
+      const pathname = new URL(url, document.baseURI).pathname;
+      // AVIF / HEIC 也标成「次选」：能选到 WebP / JPEG 就别选它（服务端解不了）。
+      rejected ||= DROPPED_IMAGE.test(pathname) || UNIMPORTABLE_IMAGE.test(pathname);
     } catch {
       // 解析失败的地址留给下面的 resolveUrl 统一跳过。
     }
@@ -237,8 +260,11 @@ function readImage(img: HTMLImageElement, skipped: MediaSkipped): MediaItem | nu
 
   // B 站首页的 `<picture>` 把 AVIF 放第一，currentSrc 也指向它；服务端解不了，
   // 这时退回 `img[src]` 指向的 JPEG / WebP，而不是把整张封面丢掉。
+  const displayedUnusable =
+    ("skip" in displayed && displayed.skip === "unsupported") ||
+    ("url" in displayed && displayed.unimportable === true);
   const fallbackSrcUrl =
-    "skip" in displayed && displayed.skip === "unsupported" && "url" in srcResolved
+    displayedUnusable && "url" in srcResolved && srcResolved.unimportable !== true
       ? srcResolved.url
       : null;
 
@@ -259,11 +285,14 @@ function readImage(img: HTMLImageElement, skipped: MediaSkipped): MediaItem | nu
 
   let target: string | null = null;
   let targetWidth: number | null = null;
+  let targetUnimportable = false;
   for (const candidate of candidates) {
     const resolved = resolveUrl(candidate.raw, true);
     if ("url" in resolved) {
       target = resolved.url;
       targetWidth = candidate.width;
+      // AVIF / HEIC：照样列出来，但入库按钮要禁用（D-078）。
+      targetUnimportable = resolved.unimportable === true;
       break;
     }
   }
@@ -305,6 +334,8 @@ function readImage(img: HTMLImageElement, skipped: MediaSkipped): MediaItem | nu
     // 内容脚本拿不到响应头，MIME 只能留给网络嗅探补。
     mime: null,
     source: "dom",
+    importable: !targetUnimportable,
+    pageUrl: location.href,
   };
 }
 
@@ -335,6 +366,8 @@ function readVideo(video: HTMLVideoElement, skipped: MediaSkipped): MediaItem | 
     // 内容脚本拿不到响应头，MIME 只能留给网络嗅探补。
     mime: null,
     source: "dom",
+    importable: true,
+    pageUrl: location.href,
   };
 }
 
@@ -362,6 +395,8 @@ function readAudio(audio: HTMLAudioElement, skipped: MediaSkipped): MediaItem | 
     // 内容脚本拿不到响应头，MIME 只能留给网络嗅探补。
     mime: null,
     source: "dom",
+    importable: true,
+    pageUrl: location.href,
   };
 }
 
@@ -380,6 +415,8 @@ function mergeItems(existing: MediaItem, incoming: MediaItem): MediaItem {
     posterUrl: existing.posterUrl ?? incoming.posterUrl,
     thumbnailUrl: existing.thumbnailUrl ?? incoming.thumbnailUrl,
     label: existing.label || incoming.label,
+    // 只要有一个地址能入库，就算能入库（同一张图可能同时有 avif 与 webp 两个地址）。
+    importable: existing.importable || incoming.importable,
   };
 }
 
@@ -397,19 +434,15 @@ function readElement(element: Element, skipped: MediaSkipped): MediaItem | null 
 }
 
 /**
- * `performance` 里的资源条目。
+ * `performance` 里的资源条目（D-074 修订）。
  *
- * 为什么要它：`webRequest` 只能观察**监听器注册之后**的请求，而 service worker
- * 会被回收、页面可能早已加载完；另外 Service Worker 命中缓存时请求根本不上网络。
- * 这份条目是浏览器自己记的账，两道盲区都能补上。
+ * 它补两道盲区：`webRequest` 只能观察**监听器注册之后**的请求（worker 睡着时直接漏），
+ * 以及 Service Worker 命中缓存时请求根本不上网络。这份条目是浏览器自己记的账。
  *
- * 只按后缀粗筛（`performance` 里没有 MIME），真正的类型判定交给合并环节；
- * 拿不到体积就留空——跨源资源没有 `Timing-Allow-Origin` 时三个 size 字段都是 0。
+ * 判类型不再只看后缀：`initiatorType` 能说明「是 video / audio / img 元素自己取的」，
+ * 无扩展名的 CDN 媒体（B 站 m4s、`googlevideo.com/videoplayback`）只有靠它才认得出来。
+ * 体积继续是参考值——跨源资源没有 `Timing-Allow-Origin` 时三个 size 字段都是 0。
  */
-const RESOURCE_MEDIA_EXT =
-  /\.(jpe?g|png|webp|gif|bmp|tiff?|mp4|m4v|webm|mov|mkv|m3u8|mpd|mp3|m4a|aac|wav|ogg|oga|flac|opus)(?:@[^/]*)?$/i;
-
-/** 一页最多带 300 条出去：再多也没人看，消息体还白白变大。 */
 const MAX_RESOURCES = 300;
 
 function collectResources(): MediaResourceHint[] {
@@ -421,6 +454,11 @@ function collectResources(): MediaResourceHint[] {
     return out;
   }
 
+  // 先看这一页有没有流清单：没有清单时 `.ts` / `.m4s` 很可能就是完整文件，
+  // 无条件当分片会整类漏掉（迭代 23 / D-078）。
+  const manifestSeen = entries.some((entry) => isStreamManifest(entry.name, null));
+
+  const seen = new Set<string>();
   for (const entry of entries) {
     if (out.length >= MAX_RESOURCES) {
       break;
@@ -429,19 +467,56 @@ function collectResources(): MediaResourceHint[] {
     if (!url.startsWith("http://") && !url.startsWith("https://")) {
       continue;
     }
-    let pathname: string;
-    try {
-      pathname = new URL(url).pathname;
-    } catch {
+    const key = canonicalUrl(url);
+    if (seen.has(key)) {
       continue;
     }
-    if (!RESOURCE_MEDIA_EXT.test(pathname)) {
+    const initiatorType = (entry as PerformanceResourceTiming).initiatorType ?? "";
+    const kind =
+      kindFromResource(key, initiatorType) ??
+      (!manifestSeen && looksLikeSegment(key) ? "video" : null);
+    if (kind === null) {
       continue;
     }
+    seen.add(key);
     const size = (entry as PerformanceResourceTiming).transferSize || 0;
-    out.push({ url, size: size > 0 ? size : null });
+    out.push({ url: key, size: size > 0 ? size : null, initiatorType });
   }
   return out;
+}
+
+/**
+ * 递归收集媒体元素，**含 open shadow root**（迭代 23 / D-078）。
+ *
+ * 现代播放器与组件库把 `<video>` / `<img>` 放在 shadowRoot 里，
+ * `document.querySelectorAll` 穿不透——B 站、小红书这类站会整片漏掉。
+ * 深度与宿主元素数都有上限：再深的嵌套基本是组件库内部结构，扫了也是噪音。
+ */
+function collectMediaElements(root: Document | ShadowRoot, out: Element[], depth: number): void {
+  if (depth > MAX_SHADOW_DEPTH) {
+    return;
+  }
+  for (const element of root.querySelectorAll("img, video, audio")) {
+    out.push(element);
+    if (out.length >= MAX_ITEMS) {
+      return;
+    }
+  }
+
+  let scanned = 0;
+  for (const host of root.querySelectorAll("*")) {
+    if (scanned >= MAX_HOST_SCAN) {
+      return;
+    }
+    scanned += 1;
+    const shadow = (host as HTMLElement).shadowRoot;
+    if (shadow) {
+      collectMediaElements(shadow, out, depth + 1);
+      if (out.length >= MAX_ITEMS) {
+        return;
+      }
+    }
+  }
 }
 
 export function sniffPage(): MediaSniffResult {
@@ -449,8 +524,10 @@ export function sniffPage(): MediaSniffResult {
   const byId = new Map<string, MediaItem>();
   let truncated = false;
 
+  const elements: Element[] = [];
+  collectMediaElements(document, elements, 0);
+
   // 按文档顺序走：侧栏列表的排序就是页面从上到下的阅读顺序，用户最容易对照。
-  const elements = document.querySelectorAll("img, video, audio");
   for (const element of elements) {
     if (byId.size >= MAX_ITEMS) {
       truncated = true;

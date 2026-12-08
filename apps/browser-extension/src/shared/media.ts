@@ -35,12 +35,31 @@ export interface MediaItem {
   /** 响应头里的 content-type（去掉 charset），只有网络嗅探有；批次 5 据它决定走 import 还是 collect。 */
   mime: string | null;
   source: MediaSource;
+  /**
+   * 能否入库（迭代 23 / D-078）。
+   *
+   * AVIF / HEIC 这类服务端没有解码器的图片照常列出（用户能看见就不会以为漏了），
+   * 但标成 `false`：入库会被 422 拒掉，界面要禁用勾选并说明原因。
+   */
+  importable: boolean;
+  /**
+   * 这条属于哪个页面（规范化后）。网络记录按条目带页面身份，
+   * SPA 换路由时只丢对不上的条目，不再整表清空（D-078）。
+   */
+  pageUrl?: string | null;
 }
 
-/** 页面 `performance` 条目里筛出来的一条资源：只有地址与体积，类型靠扩展名猜。 */
+/**
+ * 页面 `performance` 条目里筛出来的一条资源。
+ *
+ * `initiatorType` 是浏览器给出的「谁发起的」（`video` / `audio` / `img` / `fetch` /
+ * `xmlhttprequest` / `css`…）。无后缀的 CDN 媒体只有它和 content-type 能认出来，
+ * 所以这里必须一路带到后台，不能像早期那样只留地址与体积（D-074）。
+ */
 export interface MediaResourceHint {
   url: string;
   size: number | null;
+  initiatorType?: string;
 }
 
 /** 后台按标签页攒的网络嗅探结果。 */
@@ -81,6 +100,9 @@ export interface MediaSniffResult {
 /** 小于这个边长的图片按图标 / 占位图 / 追踪像素处理，默认不隐藏但要能一键过滤。 */
 export const TINY_EDGE = 64;
 
+/** 三路的可信度排序：`merge.ts` 与 `background/network.ts` 共用，避免两处漂移。 */
+export const SOURCE_RANK: Record<MediaSource, number> = { dom: 3, network: 2, performance: 1 };
+
 export function mediaId(kind: MediaKind, url: string): string {
   return `${kind}|${url}`;
 }
@@ -110,8 +132,16 @@ export function canonicalUrl(url: string): string {
  */
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|tiff?)(?:@[^/]*)?$/i;
 
-/** 明确不入库的：没有解码器，或本身是矢量 / 图标（D-068）。 */
-const REJECTED_EXT = /\.(svg|avif|ico|heic|heif)(?:@[^/]*)?$/i;
+/**
+ * 能列出来但**入不了库**的图片格式（迭代 23 / D-078）。
+ *
+ * AVIF / HEIC 现在到处都是（B 站、知乎、小红书），直接丢弃等于让用户以为扩展漏了；
+ * 列出来、标「不可入库」、禁用勾选，比静默吞掉诚实。
+ */
+const UNIMPORTABLE_EXT = /\.(avif|heic|heif)(?:@[^/]*)?$/i;
+
+/** 连显示价值都没有的：矢量图与站点图标，丢弃并计入「不支持格式」。 */
+const DROPPED_EXT = /\.(svg|ico)(?:@[^/]*)?$/i;
 
 /** 常见音视频后缀：网络嗅探拿不到 content-type 时靠它兜底。 */
 const VIDEO_EXT = /\.(mp4|m4v|webm|mov|mkv|avi|flv|mpe?g|m3u8|mpd)$/i;
@@ -128,10 +158,11 @@ export function kindFromUrl(url: string): MediaKind | null {
   } catch {
     return null;
   }
-  if (REJECTED_EXT.test(pathname)) {
+  if (DROPPED_EXT.test(pathname)) {
     return null;
   }
-  if (IMAGE_EXT.test(pathname)) {
+  // AVIF / HEIC 是图片，只是服务端解不了——类型照给，`importable` 另外标。
+  if (IMAGE_EXT.test(pathname) || UNIMPORTABLE_EXT.test(pathname)) {
     return "image";
   }
   if (VIDEO_EXT.test(pathname)) {
@@ -153,7 +184,7 @@ export function kindFromMime(mime: string | null): MediaKind | null {
   if (!mime) {
     return null;
   }
-  const essence = mime.split(";")[0]?.trim().toLowerCase() ?? "";
+  const essence = essenceOf(mime);
   switch (essence) {
     case "application/vnd.apple.mpegurl":
     case "application/x-mpegurl":
@@ -163,7 +194,8 @@ export function kindFromMime(mime: string | null): MediaKind | null {
     default:
       break;
   }
-  if (essence === "image/svg+xml" || essence === "image/avif" || essence === "image/x-icon") {
+  // 矢量图与图标没有素材价值，直接丢；AVIF / HEIC 是图片，类型照给（能不能入库另说）。
+  if (DROPPED_ESSENCE.has(essence)) {
     return null;
   }
   if (essence.startsWith("image/")) {
@@ -178,10 +210,113 @@ export function kindFromMime(mime: string | null): MediaKind | null {
   return null;
 }
 
-/** HLS `.ts` / DASH `.m4s` 分片——不是素材，是同一个流被切开的块。 */
-export function isStreamSegment(url: string, mime: string | null): boolean {
-  if (mime?.startsWith("video/mp2t") || mime?.startsWith("audio/mp2t")) {
+function essenceOf(mime: string): string {
+  return mime.split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+/** 矢量图 / 图标：丢弃。 */
+const DROPPED_ESSENCE = new Set(["image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon"]);
+
+/** 服务端没有解码器的位图：列出来但标不可入库（D-078）。 */
+const UNIMPORTABLE_ESSENCE = new Set(["image/avif", "image/heic", "image/heif"]);
+
+/**
+ * 能不能入库：AVIF / HEIC 会被服务端 422 拒掉。
+ *
+ * 两路都要判：URL 后缀（`kindFromUrl` 认得出）与响应头 MIME（无后缀 CDN 只有它）。
+ */
+export function isUnimportableImage(url: string, mime: string | null): boolean {
+  if (mime !== null && UNIMPORTABLE_ESSENCE.has(essenceOf(mime))) {
     return true;
+  }
+  try {
+    return UNIMPORTABLE_EXT.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 类型判定：MIME 优先，其次看 `webRequest` 的请求类型，最后才退回 URL 后缀。
+ *
+ * 为什么需要中间这一步：CDN 上大量媒体是「无后缀 URL + `application/octet-stream`」
+ * （B 站的 m4s、`googlevideo.com/videoplayback`、`/hls/xxx/playlist`），前两步都判不出来，
+ * 而 `details.type` 明明是 `media`——浏览器自己知道那是音视频元素在取流（D-074）。
+ */
+export function kindFromRequest(
+  requestType: string,
+  mime: string | null,
+  url: string,
+): MediaKind | null {
+  const byMime = kindFromMime(mime);
+  if (byMime !== null) {
+    return byMime;
+  }
+  // `<audio>` 元素拿不到 MIME 时也报 media，宁可归成视频（用户能看见、能点采集）。
+  if (requestType === "media") {
+    return "video";
+  }
+  if (requestType === "image") {
+    return "image";
+  }
+  return kindFromUrl(url);
+}
+
+/** 应用清单常被写成 `/manifest.json`，不能因为含 "manifest" 就当视频。 */
+const STREAM_HINT = /m3u8|\.mpd(?:[?#]|$)|dash\+xml|\.ism\/manifest/i;
+
+/** `performance` 里 `initiatorType` 等于这些值时，说明是图片/媒体元素自己取的。 */
+const IMAGE_INITIATOR = new Set(["img", "image", "input", "icon", "css"]);
+const VIDEO_INITIATOR = new Set(["video"]);
+const AUDIO_INITIATOR = new Set(["audio"]);
+
+/**
+ * `performance` 条目判类型：后缀 → `initiatorType` → 清单特征。
+ *
+ * 后缀已经明确「解不了」（avif/svg）或「是分片」（ts/m4s）的，不让 `initiatorType` 翻案。
+ */
+export function kindFromResource(url: string, initiatorType?: string): MediaKind | null {
+  const byUrl = kindFromUrl(url);
+  if (byUrl !== null) {
+    return byUrl;
+  }
+  if (isDroppedMediaUrl(url)) {
+    return null;
+  }
+  const initiator = (initiatorType ?? "").trim().toLowerCase();
+  if (VIDEO_INITIATOR.has(initiator)) {
+    return "video";
+  }
+  if (AUDIO_INITIATOR.has(initiator)) {
+    return "audio";
+  }
+  if (IMAGE_INITIATOR.has(initiator)) {
+    return "image";
+  }
+  return STREAM_HINT.test(url) ? "video" : null;
+}
+
+/** 矢量图 / 图标：连列出都不值得。 */
+export function isDroppedMediaUrl(url: string): boolean {
+  try {
+    return DROPPED_EXT.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * HLS `.ts` / DASH `.m4s` 分片——不是素材，是同一个流被切开的块。
+ *
+ * `manifestSeen` 是「本页出现过 m3u8 / mpd 清单」。**没有清单就不当分片**：
+ * `.ts` 也可能是完整的 MPEG-TS 视频，无条件丢弃会整类漏掉（迭代 23 / D-078）。
+ */
+export function isStreamSegment(url: string, mime: string | null, manifestSeen = false): boolean {
+  if (mime?.startsWith("video/mp2t") || mime?.startsWith("audio/mp2t")) {
+    return manifestSeen;
+  }
+  if (!manifestSeen) {
+    return false;
   }
   try {
     return SEGMENT_EXT.test(new URL(url).pathname);
@@ -190,8 +325,33 @@ export function isStreamSegment(url: string, mime: string | null): boolean {
   }
 }
 
+/** 这个地址是不是流清单（m3u8 / mpd）：决定 `.ts` / `.m4s` 要不要当分片。 */
+export function isStreamManifest(url: string, mime: string | null): boolean {
+  if (mime !== null) {
+    const essence = essenceOf(mime);
+    if (
+      essence === "application/vnd.apple.mpegurl" ||
+      essence === "application/x-mpegurl" ||
+      essence === "application/mpegurl" ||
+      essence === "application/dash+xml"
+    ) {
+      return true;
+    }
+  }
+  return STREAM_HINT.test(url);
+}
+
+/** 形如分片的地址（`.ts` / `.m4s`），但**不判断**它到底是不是分片。 */
+export function looksLikeSegment(url: string): boolean {
+  try {
+    return SEGMENT_EXT.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 /** 侧栏列表的排序方式：默认保持页面顺序（DOM 在前，网络补充追加在后）。 */
-export type MediaSort = "default" | "size" | "dimensions";
+export type MediaSort = "default" | "size" | "dimensions" | "duration";
 
 /**
  * 排序。未知值一律垫底：`-1` / `0` 分比任何真实文件都小，
@@ -201,9 +361,171 @@ export function sortMedia(items: MediaItem[], sort: MediaSort): MediaItem[] {
   if (sort === "default") {
     return items;
   }
-  const score = (item: MediaItem): number =>
-    sort === "size" ? (item.size ?? -1) : (item.width ?? 0) * (item.height ?? 0);
+  const score = (item: MediaItem): number => {
+    switch (sort) {
+      case "size":
+        return item.size ?? -1;
+      case "dimensions":
+        return (item.width ?? 0) * (item.height ?? 0);
+      case "duration":
+        return item.duration ?? -1;
+      default:
+        return 0;
+    }
+  };
   return [...items].sort((a, b) => score(b) - score(a));
+}
+
+// ============ 筛选（迭代 23） ============
+
+/** 分辨率档位。按**短边**判定：竖屏 1080×1920 属于 1080p，720×1280 不属于。 */
+export type ResolutionFilter = "all" | "720" | "1080" | "2k" | "4k" | "custom";
+
+/** 大小档位（字节）。 */
+export type SizeFilter = "all" | "small" | "medium" | "large" | "xl" | "custom";
+
+export type OrientationFilter = "all" | "landscape" | "portrait" | "square";
+
+export interface MediaFilter {
+  kind: MediaKind | "all";
+  resolution: ResolutionFilter;
+  /** 自定义分辨率：短边下限（px）。 */
+  minEdge: number;
+  size: SizeFilter;
+  /** 自定义大小下限（字节）。 */
+  minSize: number;
+  /** 扩展名筛选，空串 = 全部。 */
+  ext: string;
+  orientation: OrientationFilter;
+  hideTiny: boolean;
+}
+
+export const DEFAULT_FILTER: MediaFilter = {
+  kind: "all",
+  resolution: "all",
+  minEdge: 1080,
+  size: "all",
+  minSize: 1024 * 1024,
+  ext: "",
+  orientation: "all",
+  hideTiny: false,
+};
+
+const RESOLUTION_EDGE: Record<"720" | "1080" | "2k" | "4k", number> = {
+  "720": 720,
+  "1080": 1080,
+  "2k": 1440,
+  "4k": 2160,
+};
+
+const SIZE_STEP: Record<"small" | "medium" | "large" | "xl", [number, number]> = {
+  // [下限, 上限)
+  small: [0, 100 * 1024],
+  medium: [100 * 1024, 1024 * 1024],
+  large: [1024 * 1024, 10 * 1024 * 1024],
+  xl: [10 * 1024 * 1024, Number.POSITIVE_INFINITY],
+};
+
+/** 短边：竖屏按宽算，横屏按高算。只有一边有值时就用那一边。 */
+export function shortEdge(item: MediaItem): number | null {
+  const edges = [item.width, item.height].filter((value): value is number => value !== null && value > 0);
+  return edges.length === 0 ? null : Math.min(...edges);
+}
+
+/** 取扩展名：先看 URL 后缀，无后缀的 CDN 退回 MIME 子类型。 */
+export function extOf(item: MediaItem): string {
+  try {
+    const pathname = new URL(item.url).pathname;
+    // B 站图床的 `cover.jpg@672w_378h` 也要认出 jpg。
+    const match = /\.([a-z0-9]{1,5})(?:@[^/]*)?$/i.exec(pathname);
+    if (match) {
+      return match[1].toLowerCase();
+    }
+  } catch {
+    // 解析不了就退回 MIME
+  }
+  if (item.mime) {
+    return essenceOf(item.mime).split("/")[1] ?? "";
+  }
+  return "";
+}
+
+/**
+ * 一条是否命中筛选。
+ *
+ * **未知值不丢**：视频常拿不到 `content-length`（Range 请求），尺寸也可能还没回填。
+ * 把这些条目静默过滤掉，用户会以为扩展又漏了——宁可留着，角标显示「—」。
+ */
+export function matchesFilter(item: MediaItem, filter: MediaFilter): boolean {
+  if (filter.kind !== "all" && item.kind !== filter.kind) {
+    return false;
+  }
+  if (filter.hideTiny && isTiny(item)) {
+    return false;
+  }
+  if (filter.ext !== "" && extOf(item) !== filter.ext) {
+    return false;
+  }
+
+  if (filter.orientation !== "all" && item.kind === "image") {
+    const width = item.width ?? 0;
+    const height = item.height ?? 0;
+    // 尺寸未知的方向筛选不参与判断：没数据不该被当成「不符合」。
+    if (width > 0 && height > 0) {
+      const ratio = width / height;
+      if (filter.orientation === "landscape" && ratio <= 1) {
+        return false;
+      }
+      if (filter.orientation === "portrait" && ratio >= 1) {
+        return false;
+      }
+      if (filter.orientation === "square" && Math.abs(ratio - 1) > 0.05) {
+        return false;
+      }
+    }
+  }
+
+  if (filter.resolution !== "all") {
+    const edge = shortEdge(item);
+    const min = filter.resolution === "custom" ? filter.minEdge : RESOLUTION_EDGE[filter.resolution];
+    if (edge !== null && edge < min) {
+      return false;
+    }
+  }
+
+  if (filter.size !== "all") {
+    const size = item.size;
+    if (size !== null) {
+      if (filter.size === "custom") {
+        if (size < filter.minSize) {
+          return false;
+        }
+      } else {
+        const [min, max] = SIZE_STEP[filter.size];
+        if (size < min || size >= max) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+export function filterMedia(items: MediaItem[], filter: MediaFilter): MediaItem[] {
+  return items.filter((item) => matchesFilter(item, filter));
+}
+
+/** 列表里出现过的扩展名（按出现次数倒序），给筛选下拉用。 */
+export function listExts(items: MediaItem[]): string[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const ext = extOf(item);
+    if (ext !== "") {
+      counts.set(ext, (counts.get(ext) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([ext]) => ext);
 }
 
 export function isTiny(item: MediaItem, edge = TINY_EDGE): boolean {

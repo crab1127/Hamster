@@ -7,7 +7,7 @@ import { defineConfig } from "vite";
 import manifest from "./manifest.config.ts";
 
 export default defineConfig({
-  // CRXJS 把 manifest 里声明的入口（popup / background / content）自动加成构建输入，
+  // CRXJS 把 manifest 里声明的入口（side panel / background / content）自动加成构建输入，
   // 再把产物路径按扩展目录结构改写回来，所以不需要手写 rollupOptions.input。
   plugins: [
     react(),

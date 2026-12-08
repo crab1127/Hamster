@@ -57,6 +57,8 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         svc.download_dir(),
         ffmpeg_dir.as_deref(),
         subtitle_dir.as_deref(),
+        // probe 选定的格式（D-079）：续传 / 重试都沿用，不能被降回 best。
+        row.format_id.as_deref(),
     );
 
     // debug 级别留一份完整参数：出问题时能直接照着复现，不用猜

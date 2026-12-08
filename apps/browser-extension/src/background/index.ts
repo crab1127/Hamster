@@ -1,6 +1,6 @@
-import { createCollect, importUrl, listCollect } from "./api";
+import { createCollect, importUrl, listCollect, probeUrl } from "./api";
 import { clearBadge, onContextClicked, registerContextMenus } from "./context-menu";
-import { getNetworkSnapshot } from "./network";
+import { getNetworkSnapshot, noteResourceHints } from "./network";
 import { listRecent, pushRecent } from "./recent";
 import { connectServer } from "@/shared/server";
 import { MESSAGE } from "@/shared/messages";
@@ -14,6 +14,8 @@ import type {
   ImportReply,
   ImportUrlResult,
   NetworkReply,
+  ProbeReply,
+  ProbeResult,
   RecentItem,
   RecentReply,
 } from "@/shared/messages";
@@ -26,12 +28,31 @@ import type {
  * 不能挪进监听器里，否则第一次唤醒前加载的页面会一条记录都没有。
  *
  * 所有入库 HTTP 都在这里发（唯一有服务端 host_permissions 的地方，D-071）：
- * 侧栏 / popup 只通过 `runtime.sendMessage` 把请求递过来。
+ * 侧栏只通过 `runtime.sendMessage` 把请求递过来。
  */
+/**
+ * 点扩展图标直接开侧栏（D-075）。
+ *
+ * 这个开关是「点击行为」的唯一来源：设了它、且 action 没有 `default_popup`，
+ * Chrome 才会把点击转成 `sidePanel.open`。没设之前点击是没反应的，所以要在
+ * worker 启动的第一时间设，而不是等用户先点一次。
+ * 设置本身按 profile 持久化，`onInstalled` / `onStartup` / 模块顶层都调一遍只是兜底。
+ */
+function openPanelOnActionClick(): void {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
+    // Chrome <116 没有该方法（manifest 的 minimum_chrome_version 已挡掉），失败不影响手动开侧栏。
+  });
+}
+
+openPanelOnActionClick();
+
 chrome.runtime.onInstalled.addListener((details) => {
   console.info("[MediaForge] 扩展已安装/更新", details.reason);
+  openPanelOnActionClick();
   registerContextMenus();
 });
+
+chrome.runtime.onStartup.addListener(openPanelOnActionClick);
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   onContextClicked(info, tab);
@@ -63,7 +84,7 @@ function offline<T>(error: unknown): ApiReply<T> {
   };
 }
 
-chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
   const type = message?.type;
 
   if (type === MESSAGE.health) {
@@ -96,6 +117,16 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
       )
       .then(sendResponse);
     return true;
+  }
+
+  if (type === MESSAGE.resourceHints) {
+    // 内容脚本持续上报的资源（D-074）。同步落表即可，不必回包——
+    // 这条通道更重要的价值是「有消息流动」本身：它会唤醒被回收的 worker。
+    const tabId = sender.tab?.id;
+    if (tabId !== undefined && message.hints) {
+      noteResourceHints(tabId, message.hints, message.subframe === true);
+    }
+    return;
   }
 
   if (type === MESSAGE.importUrl) {
@@ -142,8 +173,26 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
     return true;
   }
 
+  if (type === MESSAGE.probe) {
+    const request = message.probe;
+    if (!request?.url) {
+      sendResponse({
+        ok: false,
+        code: "INVALID_REQUEST",
+        message: "缺少要解析的链接",
+        status: null,
+      } satisfies ProbeReply);
+      return;
+    }
+    probeUrl(request)
+      .then((reply): ProbeReply => reply)
+      .catch((error: unknown): ApiReply<ProbeResult> => offline<ProbeResult>(error))
+      .then(sendResponse);
+    return true;
+  }
+
   if (type === MESSAGE.recent) {
-    // popup 一打开就调这个：顺手把右键收藏累计的徽标清掉，用户已经看到「最近入库」了。
+    // 侧栏一打开就调这个：顺手把右键收藏累计的徽标清掉（原本是 popup 的职责，D-075 之后归侧栏）。
     void clearBadge();
     listRecent()
       .then((reply): RecentReply => reply)

@@ -58,6 +58,8 @@ pub const COLLECTION_ASSETS_PATH: &str = "/api/collections/{id}/assets";
 // 注意与 `COLLECTIONS_PATH`（智能合集）区分：这里是「采集」，不是「合集」。
 pub const COLLECT_PATH: &str = "/api/collect";
 pub const COLLECT_SEARCH_PATH: &str = "/api/collect/search";
+/// 链接解析（迭代 23 / D-079）：把用户粘贴的地址交给 yt-dlp 探测可用格式。
+pub const COLLECT_PROBE_PATH: &str = "/api/collect/probe";
 pub const COLLECT_TASKS_PATH: &str = "/api/collect/tasks";
 pub const COLLECT_TASK_BY_ID_PATH: &str = "/api/collect/tasks/{id}";
 pub const COLLECT_TASK_PAUSE_PATH: &str = "/api/collect/tasks/{id}/pause";

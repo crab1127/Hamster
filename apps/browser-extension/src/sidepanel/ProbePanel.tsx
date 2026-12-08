@@ -1,0 +1,613 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { DragEvent as ReactDragEvent } from "react";
+import { Button } from "@hdm/ui/components/button";
+import {
+  ChevronDown,
+  ClipboardPaste,
+  Download,
+  FileQuestion,
+  Link2,
+  Loader2,
+  Music4,
+  RefreshCw,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
+import { requestProbe } from "@/shared/client";
+import { formatDuration, hostOf } from "@/shared/media";
+import type { ProbeFormat, ProbeReply, ProbeResult } from "@/shared/messages";
+
+/**
+ * 链接解析面板（迭代 23 / D-079）。
+ *
+ * 用途：侧栏除了「看这一页有什么」，还要能处理「我知道那个地址，帮我下」——
+ * 用户在别的标签页 / 聊天窗口看到一个视频页或直链，拖进来（或粘贴）就该能下。
+ *
+ * 全流程都在服务端做：扩展只把地址递过去，`yt-dlp -J` 拿回类型、标题、可选格式，
+ * 用户挑一个格式后 `POST /api/collect/tasks` 带 `format_id` 建任务。
+ * 这样「解析」和「下载」用的是同一份 yt-dlp，不会出现解析看到 4K、下载却只给 720p。
+ *
+ * **解析结果累积，不覆盖**（D-081）：用户常常连着解析好几个链接再逐个下载，
+ * 每次解析就把上一个结果清掉的话，刚看完的格式列表就没了。这里按地址去重、
+ * 最新的排最前，最多留 `MAX_ENTRIES` 条；重复解析同一地址只刷新那一条。
+ */
+
+/** 拖进来的东西是不是链接：`text/uri-list` 优先，其次 `text/plain`。 */
+function readDroppedUrl(data: DataTransfer): string | null {
+  const uriList = data.getData("text/uri-list");
+  // uri-list 可能是多行、带 `#` 注释，只认第一行有效的 http(s)。
+  const fromList = uriList
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line !== "" && !line.startsWith("#"));
+  const raw = fromList ?? data.getData("text/plain").trim();
+  if (raw === "") {
+    return null;
+  }
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 格式排序：有画面的按高度降序，纯音频沉底，同高度按体积降序。 */
+function sortFormats(formats: ProbeFormat[]): ProbeFormat[] {
+  return [...formats].sort((a, b) => {
+    const ha = a.height ?? 0;
+    const hb = b.height ?? 0;
+    if (ha !== hb) {
+      return hb - ha;
+    }
+    return (b.filesize ?? 0) - (a.filesize ?? 0);
+  });
+}
+
+function isAudioOnly(format: ProbeFormat): boolean {
+  const codec = format.vcodec ?? "";
+  return codec === "" || codec === "none";
+}
+
+/** 默认选最高画质；纯音频排在后面，用户要的话自己点。 */
+function bestSelector(result: ProbeResult): string {
+  return sortFormats(result.formats)[0]?.selector ?? "";
+}
+
+function describeError(reply: Extract<ProbeReply, { ok: false }>): string {
+  return reply.code === "OFFLINE"
+    ? "未连接 MediaForge 服务端：先启动桌面版（或 pnpm dev:server）"
+    : `${reply.message}（${reply.code}）`;
+}
+
+/** 一条解析记录。`url` 即主键：同一地址重复解析只刷新这一条，不堆重复项。 */
+interface ProbeEntry {
+  url: string;
+  /** 解析时的页面地址，下载图片时当 Referer（过防盗链）。 */
+  referer: string;
+  /** 同一地址连续解析两次时，用来丢掉先回来的那次。 */
+  seq: number;
+  state: "pending" | "ok" | "error";
+  result: ProbeResult | null;
+  error: string | null;
+  selector: string;
+  at: number;
+}
+
+interface ProbeStore {
+  entries: ProbeEntry[];
+  /** 展开中的地址；默认展开刚解析的那条。 */
+  expanded: string[];
+}
+
+/** 最多留 12 条：再多的历史用户也不会翻，反而把内存里的格式列表攒大。 */
+const MAX_ENTRIES = 12;
+
+/**
+ * 面板状态放在模块作用域，而不是组件 state。
+ *
+ * 侧栏顶部的「嗅探 / 解析」是两个互斥视图，切走时本组件会卸载；状态挂在组件里
+ * 就意味着「切去嗅探看一眼，再切回来解析结果全没了」——正好是用户抱怨的那种丢失。
+ * 一个模块级 store + `useSyncExternalStore` 就够了，不必把状态提升到 App。
+ */
+let store: ProbeStore = { entries: [], expanded: [] };
+const listeners = new Set<() => void>();
+
+function subscribeProbe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getProbeStore(): ProbeStore {
+  return store;
+}
+
+function updateProbeStore(next: (prev: ProbeStore) => ProbeStore): void {
+  store = next(store);
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+interface ProbePanelProps {
+  /** 当前标签页地址：作为「解析本页」的入口，也是解析时的 Referer 兜底。 */
+  pageUrl: string;
+  pageTitle: string;
+  /** 建 yt-dlp 采集任务（音视频 / 播放列表）。 */
+  onCollect: (url: string, kind: "video" | "audio", label: string, selector?: string) => void;
+  /** 图片直链走同步 import。 */
+  onImportImage: (url: string, label: string, referer?: string) => void;
+  /** 采集任务创建中（禁用下载按钮）。 */
+  busy: boolean;
+}
+
+export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy }: ProbePanelProps) {
+  const { entries, expanded } = useSyncExternalStore(subscribeProbe, getProbeStore, getProbeStore);
+  const [input, setInput] = useState("");
+  /** 操作级提示（拖进来的不是链接、剪贴板为空）；单条解析的失败记在条目上。 */
+  const [notice, setNotice] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const seqRef = useRef(0);
+  const dragDepth = useRef(0);
+
+  /** 输入框里这个地址是不是正在解析（只禁这一个按钮，别的地址照样能解析）。 */
+  const inputBusy = entries.some((entry) => entry.url === input.trim() && entry.state === "pending");
+  const pageBusy = pageUrl !== "" && entries.some((entry) => entry.url === pageUrl && entry.state === "pending");
+
+  const parse = useCallback(
+    async (raw: string) => {
+      const url = raw.trim();
+      if (url === "") {
+        return;
+      }
+      seqRef.current += 1;
+      const seq = seqRef.current;
+      setNotice(null);
+
+      // 先落一条 pending：同一地址重复解析时**替换**旧条目并置顶，不新增。
+      const entry: ProbeEntry = {
+        url,
+        referer: pageUrl,
+        seq,
+        state: "pending",
+        result: null,
+        error: null,
+        selector: "",
+        at: Date.now(),
+      };
+      updateProbeStore((prev) => {
+        const kept = [entry, ...prev.entries.filter((item) => item.url !== url)].slice(0, MAX_ENTRIES);
+        const alive = new Set(kept.map((item) => item.url));
+        const expandedNext = prev.expanded.filter((item) => alive.has(item));
+        return {
+          entries: kept,
+          expanded: expandedNext.includes(url) ? expandedNext : [...expandedNext, url],
+        };
+      });
+
+      const reply = await requestProbe({
+        url,
+        // 拖进来的链接多半是从当前页复制的，Referer 用当前页能过不少防盗链。
+        referer: pageUrl || undefined,
+      });
+
+      updateProbeStore((prev) => ({
+        ...prev,
+        entries: prev.entries.map((item) => {
+          // 同一地址又发起了一次解析：这次的结果已经过期，丢掉。
+          if (item.url !== url || item.seq !== seq) {
+            return item;
+          }
+          if (!reply.ok) {
+            return { ...item, state: "error", error: describeError(reply) };
+          }
+          return {
+            ...item,
+            state: "ok",
+            result: reply.data,
+            selector: bestSelector(reply.data),
+          };
+        }),
+      }));
+    },
+    [pageUrl],
+  );
+
+  const onDrop = useCallback(
+    (event: ReactDragEvent) => {
+      event.preventDefault();
+      dragDepth.current = 0;
+      setDragging(false);
+      const url = readDroppedUrl(event.dataTransfer);
+      if (url === null) {
+        setNotice("拖进来的不是 http(s) 链接");
+        return;
+      }
+      setInput(url);
+      void parse(url);
+    },
+    [parse],
+  );
+
+  /** 从剪贴板读一次（侧栏里 `navigator.clipboard.readText` 需要用户手势，这里就是手势）。 */
+  const pasteFromClipboard = useCallback(async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (text === "") {
+        setNotice("剪贴板是空的");
+        return;
+      }
+      setInput(text);
+      await parse(text);
+    } catch {
+      // 没授权 / 非安全上下文：不报错，让用户手动粘贴。
+      setNotice("读不到剪贴板，直接在输入框里粘贴（Ctrl+V）即可");
+    }
+  }, [parse]);
+
+  const toggleEntry = useCallback((url: string) => {
+    updateProbeStore((prev) => ({
+      ...prev,
+      expanded: prev.expanded.includes(url)
+        ? prev.expanded.filter((item) => item !== url)
+        : [...prev.expanded, url],
+    }));
+  }, []);
+
+  const chooseFormat = useCallback((url: string, selector: string) => {
+    updateProbeStore((prev) => ({
+      ...prev,
+      entries: prev.entries.map((item) => (item.url === url ? { ...item, selector } : item)),
+    }));
+  }, []);
+
+  const clearAll = useCallback(() => {
+    updateProbeStore(() => ({ entries: [], expanded: [] }));
+  }, []);
+
+  const download = (entry: ProbeEntry) => {
+    if (entry.result === null) {
+      return;
+    }
+    const target = entry.result.canonical_url || entry.url;
+    if (entry.result.route === "import") {
+      onImportImage(target, entry.result.title, entry.referer || undefined);
+      return;
+    }
+    const kind = entry.result.kind === "audio" ? "audio" : "video";
+    onCollect(target, kind, entry.result.title, entry.selector || undefined);
+  };
+
+  // 面板挂载期间一直监听拖拽：用户不会先瞄准某个小区域再拖，整块面板都该是落点。
+  useEffect(() => {
+    const onDragEnter = (event: DragEvent) => {
+      if (
+        !event.dataTransfer?.types.includes("text/uri-list") &&
+        !event.dataTransfer?.types.includes("text/plain")
+      ) {
+        return;
+      }
+      dragDepth.current += 1;
+      setDragging(true);
+    };
+    const onDragOver = (event: DragEvent) => {
+      // 不 preventDefault 的话浏览器会拒绝 drop（默认是「禁止放置」）。
+      event.preventDefault();
+    };
+    const onDragLeave = () => {
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (dragDepth.current === 0) {
+        setDragging(false);
+      }
+    };
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
+    return () => {
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+    };
+  }, []);
+
+  return (
+    <div
+      className="relative flex h-full flex-col"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={onDrop}
+    >
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center bg-primary/10 backdrop-blur-[1px]">
+          <div className="rounded-lg border-2 border-dashed border-primary px-4 py-6 text-center">
+            <Link2 className="mx-auto size-5 text-primary" />
+            <p className="mt-1 text-xs font-medium text-primary">松开即解析这个链接</p>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-1.5 border-b px-3 py-2">
+        <div className="flex items-center gap-1">
+          <input
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                void parse(input);
+              }
+            }}
+            placeholder="粘贴视频页 / 图片直链，或直接把链接拖进侧栏"
+            aria-label="要解析的链接"
+            spellCheck={false}
+            className="min-w-0 flex-1 rounded-md border bg-background px-2 py-1 text-[11px] outline-none focus:border-primary"
+          />
+          <Button
+            size="xs"
+            onClick={() => void parse(input)}
+            disabled={inputBusy || input.trim() === ""}
+            aria-label="解析链接"
+          >
+            {inputBusy ? <Loader2 className="animate-spin" /> : null}
+            解析
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          {/*
+            当前页不能靠拖拽：拖拽只能拖「页面里的东西」，拖不进页面自身。
+            所以这里必须有一个明确的按钮（用 secondary 让它比旁边的 ghost 显眼）。
+          */}
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => {
+              setInput(pageUrl);
+              void parse(pageUrl);
+            }}
+            disabled={pageUrl === "" || pageBusy}
+            title={pageUrl === "" ? "读不到当前标签页地址" : `解析 ${pageTitle || pageUrl}`}
+            aria-label="解析当前页面"
+          >
+            {pageBusy ? <Loader2 className="animate-spin" /> : <Link2 />}
+            解析本页
+          </Button>
+          <Button variant="ghost" size="xs" onClick={() => void pasteFromClipboard()}>
+            <ClipboardPaste />
+            从剪贴板
+          </Button>
+          {entries.length > 0 && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="ml-auto"
+              onClick={clearAll}
+              title="清空解析记录（不影响已建的任务）"
+            >
+              <Trash2 />
+              清空
+            </Button>
+          )}
+          {entries.length === 0 && (
+            <span className="ml-auto text-[10px] text-muted-foreground">服务端 yt-dlp</span>
+          )}
+        </div>
+
+        {pageUrl === "" && (
+          <p className="text-[10px] leading-snug text-muted-foreground">
+            读不到当前标签页地址：只能粘贴或拖入链接。
+          </p>
+        )}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {notice !== null && (
+          <div className="m-3 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2">
+            <TriangleAlert className="mt-px size-3.5 shrink-0 text-destructive" />
+            <p className="min-w-0 flex-1 text-[11px] leading-snug text-destructive">{notice}</p>
+          </div>
+        )}
+
+        {entries.length === 0 && (
+          <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+            <Link2 className="size-6 text-muted-foreground" />
+            <p className="text-xs font-medium">把链接拖进来，或点「解析本页」</p>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              B 站 / YouTube 这类页面交给服务端的 yt-dlp 处理，图片直链走同步导入。
+              解析结果会列出可选格式，挑一个再下载；结果会一直留着，接着解析下一个不会清掉它。
+            </p>
+          </div>
+        )}
+
+        {entries.length > 0 && (
+          <ul className="space-y-1.5 p-2">
+            {entries.map((entry) => {
+              const open = expanded.includes(entry.url);
+              const result = entry.result;
+              const formats = result === null ? [] : sortFormats(result.formats);
+              const noFormats = result !== null && result.route === "collect" && formats.length === 0;
+              const title = result?.title || hostOf(entry.url) || entry.url;
+              const failed = entry.state === "error";
+
+              return (
+                <li
+                  key={entry.url}
+                  data-probe-entry={entry.url}
+                  data-probe-state={entry.state}
+                  className="overflow-hidden rounded-md border"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleEntry(entry.url)}
+                    aria-expanded={open}
+                    className="flex w-full items-start gap-2 p-1.5 text-left transition-colors hover:bg-muted/40"
+                  >
+                    {result?.thumbnail_url != null ? (
+                      <img
+                        src={result.thumbnail_url}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-10 w-16 shrink-0 rounded border object-cover"
+                      />
+                    ) : (
+                      <span className="grid h-10 w-16 shrink-0 place-items-center rounded border bg-muted/50 text-muted-foreground">
+                        {entry.state === "pending" ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <FileQuestion className="size-3.5" />
+                        )}
+                      </span>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <p className="line-clamp-1 text-[11px] font-medium leading-tight" title={title}>
+                        {title}
+                      </p>
+                      <p
+                        className={`mt-0.5 line-clamp-1 text-[10px] leading-snug ${
+                          failed ? "text-destructive" : "text-muted-foreground"
+                        }`}
+                        title={failed ? (entry.error ?? "") : entry.url}
+                      >
+                        {entry.state === "pending"
+                          ? "解析中…（视频页要跑一次 yt-dlp，通常几秒）"
+                          : failed
+                            ? (entry.error ?? "解析失败")
+                            : [
+                                result?.provider ?? hostOf(entry.url),
+                                result?.uploader,
+                                result?.duration_ms != null
+                                  ? formatDuration(result.duration_ms / 1000)
+                                  : null,
+                                result?.route === "import"
+                                  ? "图片"
+                                  : formats.length > 0
+                                    ? `${formats.length} 个格式`
+                                    : "直链",
+                              ]
+                                .filter((part): part is string => Boolean(part))
+                                .join(" · ")}
+                      </p>
+                    </div>
+
+                    <ChevronDown
+                      className={`mt-1 size-3.5 shrink-0 text-muted-foreground transition-transform ${
+                        open ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {open && result !== null && (
+                    <div className="space-y-2 border-t p-2">
+                      <p className="truncate text-[10px] text-muted-foreground" title={entry.url}>
+                        {result.cached ? "命中缓存" : `解析耗时 ${(result.elapsed_ms / 1000).toFixed(1)}s`}
+                        {result.is_playlist ? ` · 播放列表（${result.entry_count} 个）` : ""}
+                        {` · ${hostOf(entry.url)}`}
+                      </p>
+
+                      {result.is_playlist && (
+                        <p className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] leading-snug text-amber-700">
+                          这是一个播放列表。本轮只下载解析出的第一个条目（`--no-playlist`），
+                          要整批下载请到素材库的采集页粘贴合集地址。
+                        </p>
+                      )}
+
+                      {formats.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="text-[10px] font-medium text-muted-foreground">
+                            可选格式（{formats.length}）
+                          </p>
+                          <ul className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5">
+                            {formats.map((format) => {
+                              const active = entry.selector === format.selector;
+                              return (
+                                <li key={`${entry.url}-${format.format_id}-${format.selector}`}>
+                                  <label
+                                    className={`flex cursor-pointer items-center gap-1.5 rounded border px-1.5 py-1 text-[11px] ${
+                                      active
+                                        ? "border-primary bg-primary/5"
+                                        : "border-transparent hover:bg-muted"
+                                    }`}
+                                  >
+                                    <input
+                                      type="radio"
+                                      name={`probe-format-${entry.url}`}
+                                      checked={active}
+                                      onChange={() => chooseFormat(entry.url, format.selector)}
+                                      className="size-3 accent-primary"
+                                    />
+                                    {isAudioOnly(format) && (
+                                      <Music4 className="size-3 shrink-0 opacity-60" />
+                                    )}
+                                    <span className="min-w-0 flex-1 truncate">{format.label}</span>
+                                    {format.protocol !== null && format.protocol.includes("m3u8") && (
+                                      <span className="shrink-0 rounded-sm bg-muted px-1 text-[10px] text-muted-foreground">
+                                        HLS
+                                      </span>
+                                    )}
+                                  </label>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+
+                      {noFormats && (
+                        <p className="rounded border bg-muted/40 px-2 py-1 text-[10px] leading-snug text-muted-foreground">
+                          这个地址没有列出可选格式（多为直链）。直接下载会走 yt-dlp 的默认选择器。
+                        </p>
+                      )}
+
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          className="flex-1"
+                          size="sm"
+                          onClick={() => download(entry)}
+                          disabled={busy}
+                          aria-label="下载这个链接"
+                        >
+                          <Download />
+                          {result.route === "import"
+                            ? "导入这张图片"
+                            : `下载${entry.selector !== "" ? "选中格式" : "（默认画质）"}`}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void parse(entry.url)}
+                          title="重新解析（服务端缓存 5 分钟，想拿最新格式就点这个）"
+                          aria-label="重新解析"
+                        >
+                          <RefreshCw />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {open && failed && (
+                    <div className="flex items-center gap-1.5 border-t p-2">
+                      <p className="min-w-0 flex-1 text-[10px] leading-snug text-destructive">
+                        {entry.error}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void parse(entry.url)}
+                        aria-label="重试解析"
+                      >
+                        <RefreshCw />
+                        重试
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

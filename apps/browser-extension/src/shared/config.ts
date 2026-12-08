@@ -1,11 +1,11 @@
 /**
- * 扩展的三个入口（popup / service worker / content script）共享的运行时地址。
+ * 扩展的三个入口（侧栏 / service worker / content script）共享的运行时地址。
  *
- * 服务端地址不是写死的：桌面版从 3000 起、被占用就 +1（服务端 `EMBEDDED_PORT_START`
+ * 服务端地址不是写死的：桌面版从 18321 起、被占用就 +1（服务端 `EMBEDDED_PORT_START`
  * / `EMBEDDED_PORT_ATTEMPTS`，迭代 20 / D-066），扩展只能按同一区间探测。
  *
  * 构建期可用 `VITE_API_BASE_URL` 覆盖：
- * - 填本机地址 → 它排第一，后面仍接 3000–3010（端口漂移时照样连得上）；
+ * - 填本机地址 → 它排第一，后面仍接 18321–18331（端口漂移时照样连得上）；
  * - 填远程地址 → 只认这一个，不做本机探测（远程部署没有端口扫描的理由）。
  *
  * 区间本身也能改（`VITE_API_PORT_START` / `VITE_API_PORT_ATTEMPTS`）：服务端若部署在
@@ -17,7 +17,7 @@ function readInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 && parsed <= 65_535 ? parsed : fallback;
 }
 
-const PORT_START = readInt(import.meta.env.VITE_API_PORT_START, 3000);
+const PORT_START = readInt(import.meta.env.VITE_API_PORT_START, 18321);
 
 /** 默认必须与服务端 `EMBEDDED_PORT_ATTEMPTS`（11）一致，任何一边改了都要同步。 */
 const PORT_ATTEMPTS = readInt(import.meta.env.VITE_API_PORT_ATTEMPTS, 11);
@@ -71,6 +71,9 @@ export const IMPORT_URL_PATH = "/api/import/url";
 /** 采集任务（迭代 18 / D-061），与契约 `COLLECT_TASKS_PATH` 一致。 */
 export const COLLECT_TASKS_PATH = "/api/collect/tasks";
 
+/** 链接解析（迭代 23 / D-079），与契约 `COLLECT_PROBE_PATH` 一致。 */
+export const COLLECT_PROBE_PATH = "/api/collect/probe";
+
 /**
  * 单次探活的超时。
  *
@@ -87,3 +90,10 @@ export const IMPORT_TIMEOUT_MS = 45_000;
 
 /** 采集任务的创建 / 列表是纯 DB 操作，很快。 */
 export const API_TIMEOUT_MS = 10_000;
+
+/**
+ * 解析链接的超时：服务端要跑一次 `yt-dlp -J`（访问上游站点 + 解析清单），
+ * 慢站 / 大会员视频经常十几秒。服务端自己的上限是 30s，这里留一点余量，
+ * 免得扩展先超时、而服务端其实马上就要成功了。
+ */
+export const PROBE_TIMEOUT_MS = 40_000;

@@ -1,8 +1,10 @@
 import {
   API_TIMEOUT_MS,
+  COLLECT_PROBE_PATH,
   COLLECT_TASKS_PATH,
   IMPORT_TIMEOUT_MS,
   IMPORT_URL_PATH,
+  PROBE_TIMEOUT_MS,
 } from "@/shared/config";
 import type {
   ApiReply,
@@ -10,6 +12,8 @@ import type {
   CollectTaskView,
   ImportUrlRequest,
   ImportUrlResult,
+  ProbeRequest,
+  ProbeResult,
 } from "@/shared/messages";
 import { connectServer } from "@/shared/server";
 import { getRequestHeaders } from "./network";
@@ -17,7 +21,7 @@ import { getRequestHeaders } from "./network";
 /**
  * 服务端 HTTP 客户端（只在 service worker 里用）。
  *
- * 为什么必须放后台：popup / 侧栏是扩展页面，没有 `127.0.0.1:3000~3010` 的
+ * 为什么必须放后台：侧栏是扩展页面，没有 `127.0.0.1:18321~18331` 的
  * host 权限，跨源 POST 会被 CORS 挡；service worker 有 host_permissions，
  * 而且 `connectServer()` 已经探出了**实际连上的**地址（端口会漂移，D-066）。
  *
@@ -127,4 +131,26 @@ export function createCollect(request: CollectCreateRequest): Promise<ApiReply<C
 /** `GET /api/collect/tasks`：按 id 找任务进度（服务端没有单条查询接口）。 */
 export function listCollect(): Promise<ApiReply<CollectTaskView[]>> {
   return call<CollectTaskView[]>(COLLECT_TASKS_PATH, { method: "GET" });
+}
+
+/**
+ * `POST /api/collect/probe`：解析一个链接（yt-dlp `-J`），返回类型 / 标题 / 可选格式。
+ *
+ * 与 import 一样，把原站请求头补上：B 站这类站点不带 Referer 会直接 403，
+ * 而拖进来的链接多半正是从那个页面复制的。请求头按被解析的地址查。
+ */
+export function probeUrl(request: ProbeRequest): Promise<ApiReply<ProbeResult>> {
+  const captured = getRequestHeaders(request.url);
+  const enriched: ProbeRequest = {
+    ...request,
+    referer: request.referer ?? captured?.referer ?? undefined,
+    cookie: request.cookie ?? captured?.cookie ?? undefined,
+    user_agent: request.user_agent ?? captured?.userAgent ?? undefined,
+  };
+  return call<ProbeResult>(COLLECT_PROBE_PATH, {
+    method: "POST",
+    body: enriched,
+    // 服务端上限 30s（跑一次 yt-dlp），这边给足余量。
+    timeoutMs: PROBE_TIMEOUT_MS,
+  });
 }

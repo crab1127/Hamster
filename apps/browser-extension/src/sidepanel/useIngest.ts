@@ -107,7 +107,7 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
     [scopeKey],
   );
 
-  /** 每条图片导入完成都往 popup 的「最近入库」补一条。 */
+  /** 每条图片导入完成都往「最近入库」补一条。 */
   const sendImport = useCallback(
     async (job: ImportJob): Promise<ApiReply<ImportUrlResult>> => {
       const reply = await requestImport(
@@ -139,15 +139,22 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
 
   /** 建一个采集任务并纳入轮询。 */
   const startCollect = useCallback(
-    async (url: string, kind: "video" | "audio" | "page", label: string) => {
+    async (
+      url: string,
+      kind: "video" | "audio" | "page",
+      label: string,
+      formatId?: string,
+    ) => {
       setCreating(true);
       try {
         const reply = await requestCollectCreate({
           url,
           title: kind === "page" ? pageTitle || undefined : label,
+          // 解析面板选中的格式（`137+ba` 这种）。服务端会再洗一遍才拼进 `-f`。
+          format_id: formatId,
         });
         if (!reply.ok) {
-          // 建任务失败也记一条，popup 里能看到原因。
+          // 建任务失败也记一条，侧栏重开时能看到原因。
           pushRecentItem({
             key: `${kind}|${url}`,
             kind: kind === "page" ? "page" : kind,
@@ -245,6 +252,31 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
     void startCollect(pageUrl, "page", pageTitle || fileNameOf(pageUrl));
   }, [pageUrl, pageTitle, startCollect]);
 
+  /**
+   * 解析面板里「下载」一个图片直链：走同步 import，不建 yt-dlp 任务。
+   *
+   * `referer` 用解析时的页面地址——很多图床没有 Referer 就 403，
+   * 而用户拖进来的链接正是从那个页面复制的。
+   */
+  const importDirect = useCallback(
+    async (url: string, label: string, referer?: string) => {
+      setCreating(true);
+      try {
+        return await sendImport({
+          id: `probe|${url}`,
+          url,
+          fileName: fileNameOf(url),
+          referer,
+          requestUrl: url,
+          label,
+        });
+      } finally {
+        setCreating(false);
+      }
+    },
+    [sendImport],
+  );
+
   // 只在「还有非终态任务」时开轮询；派生布尔做依赖，避免 tasks 一变就重建定时器。
   const hasActive = useMemo(() => tasks.some((task) => !isTerminal(task)), [tasks]);
 
@@ -285,5 +317,7 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
     clearSelection,
     importSelected,
     collectPage,
+    startCollect,
+    importDirect,
   };
 }

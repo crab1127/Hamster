@@ -1,27 +1,29 @@
 /**
  * 扩展内部的消息协议。
  *
- * 分工：
- * - popup / 侧栏 → service worker：查本地服务端状态（sw 有 host_permissions，能直连 127.0.0.1）、
+ * 分工（popup 已下线，侧栏是唯一扩展页面，D-075）：
+ * - 侧栏 → service worker：查本地服务端状态（sw 有 host_permissions，能直连 127.0.0.1）、
  *   取当前标签页的网络嗅探结果（webRequest 只在 sw 里有）、**所有入库请求**（批次 5）
- * - popup → content script：让当前页面统计一遍自己的图片/视频数量
  * - 侧栏 → content script：嗅探当前页的全部素材（DOM 嗅探，批次 3）
+ * - content script → service worker：**持续**上报 `performance` 里新出现的资源（D-074，
+ *   这条通道同时兼顾「唤醒 service worker」——webRequest 事件唤不醒它）
  * - 右键菜单（background）→ 侧栏：单张收藏后的进度广播
  *
  * 所有消息都带 `mediaforge:` 前缀，避免和页面上其它脚本的消息撞车。
- * 网络请求一律走 service worker：扩展页面（popup / 侧栏）没有服务端源的 host 权限，
+ * 网络请求一律走 service worker：扩展页面（侧栏）没有服务端源的 host 权限，
  * 而 sw 的 fetch 不受 CORS 限制（D-064）。
  */
-import type { MediaSniffResult, NetworkSnapshot } from "./media";
+import type { MediaResourceHint, MediaSniffResult, NetworkSnapshot } from "./media";
 
 export const MESSAGE = {
   health: "mediaforge:health",
-  pageMedia: "mediaforge:page-media",
   sniff: "mediaforge:sniff",
   network: "mediaforge:network",
+  resourceHints: "mediaforge:resource-hints",
   importUrl: "mediaforge:import-url",
   collectCreate: "mediaforge:collect-create",
   collectList: "mediaforge:collect-list",
+  probe: "mediaforge:probe",
   recent: "mediaforge:recent",
   recentPush: "mediaforge:recent-push",
 } as const;
@@ -30,13 +32,6 @@ export const MESSAGE = {
 export interface HealthPayload {
   status: string;
   version: string;
-}
-
-export interface PageMediaSummary {
-  imageCount: number;
-  videoCount: number;
-  pageUrl: string;
-  pageTitle: string;
 }
 
 /**
@@ -49,8 +44,6 @@ export interface PageMediaSummary {
 export type HealthReply =
   | { ok: true; baseUrl: string; health: HealthPayload }
   | { ok: false; error: string; tried: string[] };
-
-export type PageMediaReply = { ok: true; page: PageMediaSummary } | { ok: false; error: string };
 
 /** 嗅探结果：`result` 里带 items、跳过计数与是否被截断。 */
 export type SniffReply = { ok: true; result: MediaSniffResult } | { ok: false; error: string };
@@ -110,7 +103,64 @@ export interface CollectCreateRequest {
   title?: string;
   thumbnail_url?: string;
   quality?: string;
+  /**
+   * 解析结果里选中的格式选择器（可能形如 `137+ba`，见 `ProbeFormatDTO.selector`）。
+   * 服务端会先用白名单洗一遍再拼进 `yt-dlp -f`；不传则按 `quality` 走默认。
+   */
+  format_id?: string;
 }
+
+// ============ 链接解析（迭代 23 / D-079）============
+
+/** `POST /api/collect/probe` 请求体（契约 `ProbeRequest`）。 */
+export interface ProbeRequest {
+  url: string;
+  referer?: string;
+  cookie?: string;
+  user_agent?: string;
+}
+
+export type ProbeKind = "video" | "audio" | "image" | "playlist" | "unknown";
+
+/** 前端只按 `route` 选通道，不再自己判类型（判型逻辑只在服务端有一份）。 */
+export type ProbeRoute = "import" | "collect";
+
+/** 一个可选格式（契约 `ProbeFormatDTO`）。字段都可能缺：直链 / HLS 常常只有 ext 与 protocol。 */
+export interface ProbeFormat {
+  format_id: string;
+  /** 真正传给下载接口的值：纯视频轨已拼成 `137+ba`，原样透传。 */
+  selector: string;
+  ext: string | null;
+  height: number | null;
+  fps: number | null;
+  vcodec: string | null;
+  acodec: string | null;
+  filesize: number | null;
+  protocol: string | null;
+  /** 服务端拼好的展示标签（`1080p · mp4 · 42.1 MB`），前端不必再拼。 */
+  label: string;
+}
+
+export interface ProbeResult {
+  kind: ProbeKind;
+  route: ProbeRoute;
+  url: string;
+  canonical_url: string;
+  title: string;
+  uploader: string | null;
+  duration_ms: number | null;
+  thumbnail_url: string | null;
+  provider: string | null;
+  is_playlist: boolean;
+  entry_count: number;
+  formats: ProbeFormat[];
+  /** 命中 5 分钟缓存时为 true（此时 `elapsed_ms` 为 0）。 */
+  cached: boolean;
+  elapsed_ms: number;
+}
+
+export type ProbeReply = ApiReply<ProbeResult>;
+
 
 /** 采集任务在扩展侧需要的字段（`DownloadTaskDTO` 的子集，snake_case）。 */
 export interface CollectTaskView {
@@ -134,7 +184,7 @@ export interface CollectTaskView {
 export type CollectCreateReply = ApiReply<CollectTaskView>;
 export type CollectListReply = ApiReply<CollectTaskView[]>;
 
-/** popup 的「最近入库」：右键单张收藏与侧栏批量入库共用一份记录。 */
+/** 「最近入库」：右键单张收藏与侧栏批量入库共用一份记录。 */
 export interface RecentItem {
   key: string;
   kind: "image" | "video" | "audio" | "page";
@@ -153,6 +203,10 @@ export interface ExtensionMessage {
   force?: boolean;
   /** 仅 `network`：要取哪个标签页的记录。 */
   tabId?: number;
+  /** 仅 `resourceHints`：内容脚本这一批新观察到的资源（D-074）。 */
+  hints?: MediaResourceHint[];
+  /** 仅 `resourceHints`：这批来自子框架（iframe 里的播放器／广告位）。 */
+  subframe?: boolean;
   /** 仅 `importUrl`。 */
   import?: ImportUrlRequest;
   /**
@@ -162,6 +216,8 @@ export interface ExtensionMessage {
   requestUrl?: string;
   /** 仅 `collectCreate`。 */
   collect?: CollectCreateRequest;
-  /** 仅 `recentPush`：侧栏批量入库后往 popup 的「最近入库」补一条。 */
+  /** 仅 `probe`：要解析的链接（用户拖进来 / 粘贴进来的地址）。 */
+  probe?: ProbeRequest;
+  /** 仅 `recentPush`：侧栏批量入库后往「最近入库」补一条。 */
   recentItem?: RecentItem;
 }

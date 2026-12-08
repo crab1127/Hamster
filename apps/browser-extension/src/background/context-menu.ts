@@ -148,7 +148,7 @@ export function onContextClicked(
   void performContextAction(info, tab);
 }
 
-/** popup 打开时清掉累计的徽标计数。 */
+/** 侧栏打开时清掉累计的徽标计数（后台的 `recent` 分支调它，D-075）。 */
 export async function clearBadge(): Promise<void> {
   try {
     await chrome.action.setBadgeText({ text: "" });

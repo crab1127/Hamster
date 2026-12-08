@@ -4,10 +4,10 @@ import type { HealthPayload, HealthReply } from "./messages";
 /**
  * 服务端连接发现。
  *
- * 桌面版按 3000–3010 依次占端口（D-066），扩展不知道这次用的是哪一个，
+ * 桌面版按 18321–18331 依次占端口（D-066），扩展不知道这次用的是哪一个，
  * 所以只能探：先试上次成功的地址（一次请求），不行再把整个区间并行扫一遍。
  *
- * 只在 service worker 里用（它有 host_permissions；popup 属于扩展页面，
+ * 只在 service worker 里用（它有 host_permissions；侧栏属于扩展页面，
  * 直连本机同样受权限与 CORS 约束，统一从后台走一条路）。
  */
 
@@ -55,7 +55,7 @@ async function probe(baseUrl: string): Promise<HealthPayload> {
   }
 
   const health = (await response.json()) as HealthPayload;
-  // 只要不是我们的服务端（别的进程占了 3000 也可能回 200），就不认。
+  // 只要不是我们的服务端（别的进程占了首选端口也可能回 200），就不认。
   if (typeof health?.version !== "string") {
     throw new Error(`${baseUrl} 不是 MediaForge 服务端`);
   }

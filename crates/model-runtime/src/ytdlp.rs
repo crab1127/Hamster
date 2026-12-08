@@ -153,6 +153,60 @@ pub fn needs_bilibili_headers(url: &str) -> bool {
     lower.contains("bilibili.com") || lower.contains("b23.tv")
 }
 
+/// 校验 probe 回来的格式选择器（迭代 23 / D-079）。
+///
+/// 这个值会被原样拼进 `yt-dlp -f`，所以只放行字母数字与 `. _ + -`：
+/// 空格、引号、`--exec` 这类都进不来。服务端可能给出 `137+ba` 这种「视频轨 + 音轨」
+/// 的组合选择器，`+` 必须允许。
+pub fn validate_format_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("格式标识不能为空".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("格式标识不能以 - 开头".to_string());
+    }
+    if trimmed.len() > 64 {
+        return Err("格式标识过长".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    {
+        return Err("格式标识含非法字符".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 链接解析参数（迭代 23 / D-079）。
+///
+/// `-J`（`--dump-single-json`）只解析不下载；`--no-playlist` 保证一个链接只回一个条目——
+/// 合集链接会解析第一个视频，而不是把几百条都拉一遍（那样一次要几十秒）。
+///
+/// `extra_headers` 是扩展透传来的原站请求头（Cookie / Referer / UA），**必须已经洗过**
+/// CR/LF 与长度：这里只负责拼参数，不做安全校验（那是 server 层 `safe_header` 的事）。
+pub fn probe_args(url: &str, extra_headers: &[(String, String)]) -> Vec<String> {
+    let mut args = vec![
+        "--dump-single-json".to_string(),
+        "--no-playlist".to_string(),
+        "--skip-download".to_string(),
+        "--no-warnings".to_string(),
+        "--no-update".to_string(),
+        "--add-header".to_string(),
+        format!("User-Agent:{BROWSER_USER_AGENT}"),
+    ];
+    if needs_bilibili_headers(url) {
+        args.push("--add-header".to_string());
+        args.push(format!("Referer:{BILIBILI_REFERER}"));
+    }
+    for (name, value) in extra_headers {
+        args.push("--add-header".to_string());
+        args.push(format!("{name}:{value}"));
+    }
+    args.push(url.to_string());
+    args
+}
+
 /// 搜索条数归一：0 取默认，超过上限截断。
 pub fn clamp_limit(raw: Option<u32>) -> u32 {
     match raw {
@@ -199,7 +253,15 @@ pub fn download_args(
     output_dir: &std::path::Path,
     ffmpeg_dir: Option<&std::path::Path>,
     subtitle_dir: Option<&std::path::Path>,
+    // probe 给的选择器（可能形如 `137+ba`）；给了就覆盖 `quality` 的 4 档。
+    format_id: Option<&str>,
 ) -> Vec<String> {
+    // 选择器后面仍挂 `/bv*+ba/b` 兜底：probe 时能下的格式，到下载时可能已经过期
+    // （B 站链接有签名有效期），宁可降档下成功，也不要直接失败。
+    let selector = match format_id {
+        Some(id) => format!("{id}/bv*+ba/b"),
+        None => quality.format_selector().to_string(),
+    };
     let mut args = vec![
         // 只下这一条，别把整个播放列表拖下来
         "--no-playlist".to_string(),
@@ -215,7 +277,7 @@ pub fn download_args(
         // 断点续传：暂停后重跑就从 .part 接着下
         "--continue".to_string(),
         "-f".to_string(),
-        quality.format_selector().to_string(),
+        selector,
         "--add-header".to_string(),
         format!("User-Agent:{BROWSER_USER_AGENT}"),
     ];
@@ -392,9 +454,245 @@ pub fn parse_search_json(line: &str) -> Option<SearchHit> {
     })
 }
 
+// ---------------- 链接解析（迭代 23 / D-079） ----------------
+
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ProgressLine {
-    /// `downloading` / `finished` / `error`
+pub struct ProbeFormat {
+    pub format_id: String,
+    pub ext: Option<String>,
+    pub height: Option<i64>,
+    pub fps: Option<f64>,
+    /// `none` 表示纯音频轨。
+    pub vcodec: Option<String>,
+    pub acodec: Option<String>,
+    pub filesize: Option<i64>,
+    pub protocol: Option<String>,
+}
+
+fn codec_present(raw: Option<&str>) -> bool {
+    raw.map(|value| !value.is_empty() && value != "none").unwrap_or(false)
+}
+
+impl ProbeFormat {
+    /// 只有画面没有声音的轨（DASH 的常见形态）：下载时必须再拼一条音轨。
+    pub fn is_video_only(&self) -> bool {
+        codec_present(self.vcodec.as_deref()) && !codec_present(self.acodec.as_deref())
+    }
+
+    pub fn is_audio_only(&self) -> bool {
+        !codec_present(self.vcodec.as_deref()) && codec_present(self.acodec.as_deref())
+    }
+
+    /// 真正交给 `-f` 的选择器：纯视频轨补 `+ba`，否则直接用 format_id。
+    ///
+    /// 拼选择器的职责放在这一层，前端只做透传——否则「要不要拼音轨」这个判断
+    /// 会在服务端与扩展各写一遍，早晚漂移。
+    pub fn selector(&self) -> String {
+        if self.is_video_only() {
+            format!("{}+ba", self.format_id)
+        } else {
+            self.format_id.clone()
+        }
+    }
+
+    /// 列表里给人看的标签：`1080p60 · mp4 · 42.1 MB`。
+    pub fn label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        match (self.height, self.fps) {
+            (Some(height), Some(fps)) if fps >= 50.0 => {
+                parts.push(format!("{height}p{:.0}", fps));
+            }
+            (Some(height), _) => parts.push(format!("{height}p")),
+            (None, _) if self.is_audio_only() => parts.push("仅音频".to_string()),
+            _ => {}
+        }
+        if let Some(ext) = self.ext.as_deref() {
+            parts.push(ext.to_string());
+        }
+        if let Some(size) = self.filesize {
+            parts.push(format_bytes(size));
+        }
+        if self.is_video_only() {
+            parts.push("+音轨".to_string());
+        }
+        parts.join(" · ")
+    }
+}
+
+fn format_bytes(size: i64) -> String {
+    let value = size.max(0) as f64;
+    if value >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} GB", value / (1024.0 * 1024.0 * 1024.0))
+    } else if value >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", value / (1024.0 * 1024.0))
+    } else if value >= 1024.0 {
+        format!("{:.0} KB", value / 1024.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProbeInfo {
+    pub id: String,
+    pub title: String,
+    pub uploader: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub thumbnail_url: Option<String>,
+    pub webpage_url: Option<String>,
+    /// yt-dlp 的 extractor key，例如 `BiliBili` / `Youtube`；直链是 `Generic`。
+    pub extractor: Option<String>,
+    pub is_playlist: bool,
+    pub entry_count: u32,
+    pub formats: Vec<ProbeFormat>,
+    /// 顶层扩展名：图片 / 单个媒体文件只有它，没有 `formats`。
+    pub ext: Option<String>,
+}
+
+/// 解析 `--dump-single-json` 的输出。
+///
+/// 输出是一整个 JSON 对象（不是 `--dump-json` 的每行一个），所以直接 `from_str`。
+/// stderr 混进来时首字符不是 `{`，直接返回 None 交给上层报错。
+pub fn parse_probe_json(text: &str) -> Option<ProbeInfo> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let root: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+
+    let is_playlist = root.get("_type").and_then(|v| v.as_str()) == Some("playlist");
+    let entry_count = root
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .map(|list| list.len() as u32)
+        .unwrap_or(0);
+
+    // 播放列表取第一个条目当主条目：本轮固定 `--no-playlist`，正常走不到这里；
+    // 留着是为了用户粘合集链接时至少能解析出一个可下的目标。
+    let value = if is_playlist {
+        root.get("entries")
+            .and_then(|v| v.as_array())
+            .and_then(|list| list.first())
+            .cloned()
+            .unwrap_or(root)
+    } else {
+        root
+    };
+
+    let title = value
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let id = value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    // 标题与 id 全空说明这不是一个可解析的媒体地址（可能是 HTML 错误页）。
+    if title.is_empty() && id.is_empty() {
+        return None;
+    }
+
+    let uploader = value
+        .get("uploader")
+        .and_then(|v| v.as_str())
+        .or_else(|| value.get("channel").and_then(|v| v.as_str()))
+        .map(str::to_string);
+
+    let duration_ms = value
+        .get("duration")
+        .and_then(|v| v.as_f64())
+        .map(|secs| (secs * 1000.0).round() as i64);
+
+    let thumbnail_url = value
+        .get("thumbnail")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            value
+                .get("thumbnails")
+                .and_then(|v| v.as_array())
+                .and_then(|list| list.last())
+                .and_then(|entry| entry.get("url"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+
+    let webpage_url = value
+        .get("webpage_url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let extractor = value
+        .get("extractor_key")
+        .and_then(|v| v.as_str())
+        .or_else(|| value.get("extractor").and_then(|v| v.as_str()))
+        .map(str::to_string);
+
+    let formats = value
+        .get("formats")
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(parse_probe_format)
+                // 故事板 / 封面这类「格式」既没画面也没声音，列出来只会让用户困惑。
+                .filter(|format| {
+                    codec_present(format.vcodec.as_deref())
+                        || codec_present(format.acodec.as_deref())
+                        || format.protocol.as_deref() == Some("m3u8_native")
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Some(ProbeInfo {
+        id,
+        title,
+        uploader,
+        duration_ms,
+        thumbnail_url,
+        webpage_url,
+        extractor,
+        is_playlist,
+        entry_count,
+        formats,
+        ext: value
+            .get("ext")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    })
+}
+
+fn parse_probe_format(value: &serde_json::Value) -> Option<ProbeFormat> {
+    let format_id = value.get("format_id").and_then(|v| v.as_str())?.trim();
+    if format_id.is_empty() {
+        return None;
+    }
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    Some(ProbeFormat {
+        format_id: format_id.to_string(),
+        ext: text("ext"),
+        height: value.get("height").and_then(|v| v.as_i64()),
+        fps: value.get("fps").and_then(|v| v.as_f64()),
+        vcodec: text("vcodec"),
+        acodec: text("acodec"),
+        // 直播 / HLS 常常只有 filesize_approx，先取精确值再退估算值。
+        filesize: value
+            .get("filesize")
+            .and_then(|v| v.as_i64())
+            .or_else(|| value.get("filesize_approx").and_then(|v| v.as_i64())),
+        protocol: text("protocol"),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProgressLine {    /// `downloading` / `finished` / `error`
     pub status: String,
     pub file: Option<String>,
     pub downloaded: Option<u64>,
@@ -519,6 +817,7 @@ mod tests {
             dir,
             Some(std::path::Path::new("C:/ffmpeg/bin")),
             Some(std::path::Path::new("C:/tmp/subs")),
+            None,
         );
         assert!(video.windows(2).any(|w| w[0] == "-f" && w[1].contains("height<=720")));
         assert!(video
@@ -536,7 +835,7 @@ mod tests {
             .any(|w| w[0] == "-P" && w[1] == "home:C:/tmp/dl"));
         assert!(video.windows(2).any(|w| w[0] == "-o" && w[1] == "%(id)s.%(ext)s"));
 
-        let audio = download_args("https://example.com/x", Quality::Audio, dir, None, None);
+        let audio = download_args("https://example.com/x", Quality::Audio, dir, None, None, None);
         assert!(audio.iter().any(|a| a == "--extract-audio"));
         assert!(audio.windows(2).any(|w| w[0] == "--audio-format" && w[1] == "mp3"));
         assert!(!audio.iter().any(|a| a == "--merge-output-format"));
@@ -557,6 +856,7 @@ mod tests {
             dir,
             Some(std::path::Path::new("C:/ffmpeg/bin")),
             Some(subs),
+            None,
         );
         assert!(args.iter().any(|a| a == "--write-subs"));
         assert!(args.iter().any(|a| a == "--write-auto-subs"));
@@ -584,6 +884,7 @@ mod tests {
             std::path::Path::new("C:/tmp/dl"),
             None,
             Some(std::path::Path::new("C:/tmp/subs")),
+            None,
         );
         assert!(!args.iter().any(|a| a == "--convert-subs"));
         assert!(args
@@ -704,5 +1005,81 @@ mod tests {
         assert!(needs_bilibili_headers("https://www.bilibili.com/video/BV1"));
         assert!(needs_bilibili_headers("https://b23.tv/abc"));
         assert!(!needs_bilibili_headers("https://www.youtube.com/watch?v=1"));
+    }
+
+    #[test]
+    fn format_id_rejects_injection() {
+        assert_eq!(validate_format_id(" 137 ").unwrap(), "137");
+        assert_eq!(validate_format_id("137+ba").unwrap(), "137+ba");
+        assert!(validate_format_id("-f").is_err());
+        assert!(validate_format_id("137; rm -rf /").is_err());
+        assert!(validate_format_id("").is_err());
+    }
+
+    #[test]
+    fn probe_args_dump_json_without_download() {
+        let args = probe_args("https://www.bilibili.com/video/BV1", &[]);
+        assert!(args.iter().any(|a| a == "--dump-single-json"));
+        assert!(args.iter().any(|a| a == "--skip-download"));
+        // 解析不该打印进度行（那是下载才有的）
+        assert!(!args.iter().any(|a| a == "--progress"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--add-header" && w[1].starts_with("Referer:https://www.bilibili.com")));
+        assert_eq!(args.last().unwrap(), "https://www.bilibili.com/video/BV1");
+
+        let with_cookie = probe_args(
+            "https://example.com/v",
+            &[("Cookie".to_string(), "a=1".to_string())],
+        );
+        assert!(with_cookie
+            .windows(2)
+            .any(|w| w[0] == "--add-header" && w[1] == "Cookie:a=1"));
+        // 非 B 站不带 Referer，只带 UA 与我们给的 Cookie
+        assert_eq!(
+            with_cookie.iter().filter(|a| *a == "--add-header").count(),
+            2
+        );
+    }
+
+    #[test]
+    fn parses_probe_json_with_formats() {
+        let json = r#"{"_type":"video","id":"BV1","title":"t","duration":12.5,
+            "uploader":"up","thumbnail":"https://x/c.jpg",
+            "webpage_url":"https://www.bilibili.com/video/BV1","extractor_key":"BiliBili",
+            "formats":[
+              {"format_id":"137","ext":"mp4","height":1080,"vcodec":"avc1.640028","acodec":"none","filesize":1000,"protocol":"https"},
+              {"format_id":"sb0","ext":"mhtml","vcodec":"none","acodec":"none","protocol":"mhtml"}
+            ]}"#;
+        let info = parse_probe_json(json).expect("should parse");
+        assert_eq!(info.title, "t");
+        assert_eq!(info.duration_ms, Some(12_500));
+        assert_eq!(info.extractor.as_deref(), Some("BiliBili"));
+        assert_eq!(info.formats.len(), 1, "故事板要被过滤掉");
+        assert_eq!(info.formats[0].format_id, "137");
+        assert!(info.formats[0].is_video_only());
+        assert_eq!(info.formats[0].selector(), "137+ba");
+        assert!(info.formats[0].label().contains("1080p"));
+    }
+
+    #[test]
+    fn probe_json_rejects_non_json_and_empty_payload() {
+        assert!(parse_probe_json("ERROR: nope").is_none());
+        assert!(parse_probe_json(r#"{"formats":[]}"#).is_none());
+    }
+
+    #[test]
+    fn download_args_use_probe_selector_with_fallback() {
+        let args = download_args(
+            "https://example.com/a.mp4",
+            Quality::Best,
+            std::path::Path::new("C:/tmp/dl"),
+            None,
+            None,
+            Some("137+ba"),
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-f" && w[1] == "137+ba/bv*+ba/b"));
     }
 }

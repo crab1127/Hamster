@@ -10,21 +10,41 @@ import type {
   ImportUrlRequest,
   ImportUrlResult,
   NetworkReply,
+  ProbeReply,
+  ProbeRequest,
+  ProbeResult,
   RecentItem,
   RecentReply,
   SniffReply,
 } from "./messages";
 
 /**
- * 扩展页面（popup / 侧栏）与后台、内容脚本之间的调用封装。
+ * 扩展页面（侧栏）与后台、内容脚本之间的调用封装。
  *
  * 这些页面都不能跨源直连 127.0.0.1（没有 host_permissions），探活与所有入库请求
  * 统一走 service worker（D-064 / D-071）。
  */
 
+/**
+ * `sendMessage` 的回包可能根本不是 DTO。
+ *
+ * Chrome 的两种「没人接」行为不一样：**完全找不到接收方**会 reject（`Receiving end does not exist`），
+ * 而**监听器在、但没人调 `sendResponse`** 时 Promise 会 **resolve(undefined)**。
+ * 扩展在 `chrome://extensions` 重载之后，页面里留着上一个扩展实例的内容脚本就属于后者：
+ * 消息投过去没人回，`await` 拿到 `undefined`，随后 `reply.ok` 抛 TypeError —— 整个
+ * `.then` 回调崩掉、`setSnapshot` 一次都没跑，侧栏就永远是骨架屏（实测踩到）。
+ */
+function isReply(value: unknown): value is { ok: boolean } {
+  return typeof value === "object" && value !== null && typeof (value as { ok?: unknown }).ok === "boolean";
+}
+
 export async function requestHealth(force = false): Promise<HealthReply> {
   try {
-    return (await chrome.runtime.sendMessage({ type: MESSAGE.health, force })) as HealthReply;
+    const reply = await chrome.runtime.sendMessage({ type: MESSAGE.health, force });
+    if (!isReply(reply)) {
+      return { ok: false, error: "后台没有回包（service worker 可能正在启动）", tried: [] };
+    }
+    return reply as HealthReply;
   } catch (error) {
     return { ok: false, error: errorText(error), tried: [] };
   }
@@ -68,28 +88,77 @@ function describeSendError(error: unknown): string {
 }
 
 /**
+ * 给消息请求配一个截止时间。
+ *
+ * `chrome.tabs.sendMessage` / `chrome.runtime.sendMessage` 在「接收方存在但就是不回包」时
+ * **既不 resolve 也不 reject**，端口会一直挂着——典型场景是扩展刚在 `chrome://extensions`
+ * 里重载过，页面里还是上一个扩展实例的内容脚本：监听器已经废掉，但端口没关。
+ * 侧栏原来全靠 promise 决定状态，于是永远停在骨架屏（实测就是这个现象）。
+ * 这里统一兜一层超时，把「永远等」变成能展示、能重试的错误。
+ *
+ * 先给原 promise 挂一个空 catch：竞速输掉之后它可能才 reject，否则会变成未处理的拒绝。
+ */
+function withTimeout<T>(task: Promise<T>, ms: number, fallback: () => T): Promise<T> {
+  void task.catch(() => {});
+  return Promise.race([
+    task,
+    new Promise<T>((resolve) => {
+      setTimeout(() => resolve(fallback()), ms);
+    }),
+  ]);
+}
+
+/** 页面脚本正常应答是毫秒级；2.5s 还没回就说明那一路已经死了，没必要再等。 */
+const SNIFF_TIMEOUT_MS = 2_500;
+const NETWORK_TIMEOUT_MS = 2_500;
+
+/**
  * 让内容脚本嗅探当前页。
  *
  * 标签页刚加载完时内容脚本可能还没注入（`document_idle`），这里对「找不到接收方」
  * 只重试一次：重试太多会在真正不支持的页面上白等 1 秒。
  */
 export async function requestSniff(tabId: number): Promise<SniffReply> {
-  let lastError: unknown = null;
+  const task = (async (): Promise<SniffReply> => {
+    let lastError: unknown = null;
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      return (await chrome.tabs.sendMessage(tabId, { type: MESSAGE.sniff })) as SniffReply;
-    } catch (error) {
-      lastError = error;
-      if (attempt === 0 && NO_RECEIVER.test(errorText(error))) {
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        continue;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const reply = await chrome.tabs.sendMessage(tabId, { type: MESSAGE.sniff });
+        if (isReply(reply)) {
+          return reply as SniffReply;
+        }
+        // 监听器在但没人回包：等于这一页的脚本已经死了，刷新页面才能恢复。
+        lastError = new Error("页面脚本没有回包");
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          continue;
+        }
+        break;
+      } catch (error) {
+        lastError = error;
+        if (attempt === 0 && NO_RECEIVER.test(errorText(error))) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          continue;
+        }
+        break;
       }
-      break;
     }
-  }
 
-  return { ok: false, error: describeSendError(lastError) };
+    const message = errorText(lastError);
+    if (message === "页面脚本没有回包") {
+      return {
+        ok: false,
+        error: "页面脚本没有回包：扩展更新后这一页的旧脚本会失效，点「刷新页面」即可恢复",
+      };
+    }
+    return { ok: false, error: describeSendError(lastError) };
+  })();
+
+  return withTimeout(task, SNIFF_TIMEOUT_MS, () => ({
+    ok: false,
+    error: "页面脚本没有响应：扩展更新后这一页的旧脚本会失效，刷新页面即可恢复",
+  }));
 }
 
 /**
@@ -99,14 +168,25 @@ export async function requestSniff(tabId: number): Promise<SniffReply> {
  * 拿不到就返回空快照而不是报错：网络这一路是「补充」，挂掉不该让整个列表变错误态。
  */
 export async function requestNetwork(tabId: number): Promise<NetworkReply> {
-  try {
-    return (await chrome.runtime.sendMessage({
-      type: MESSAGE.network,
-      tabId,
-    })) as NetworkReply;
-  } catch (error) {
-    return { ok: false, error: errorText(error) };
-  }
+  const task = (async (): Promise<NetworkReply> => {
+    try {
+      const reply = await chrome.runtime.sendMessage({
+        type: MESSAGE.network,
+        tabId,
+      });
+      if (!isReply(reply)) {
+        return { ok: false, error: "后台没有回包（service worker 可能正在启动）" };
+      }
+      return reply as NetworkReply;
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
+    }
+  })();
+
+  return withTimeout(task, NETWORK_TIMEOUT_MS, () => ({
+    ok: false,
+    error: "后台没有响应（service worker 可能正在启动），稍后点刷新重试",
+  }));
 }
 
 /**
@@ -117,7 +197,12 @@ export async function requestNetwork(tabId: number): Promise<NetworkReply> {
  */
 async function callBackend<T>(message: Record<string, unknown>): Promise<ApiReply<T>> {
   try {
-    return (await chrome.runtime.sendMessage(message)) as ApiReply<T>;
+    const reply = await chrome.runtime.sendMessage(message);
+    // 同上：没有回包时 `sendMessage` 给的是 `undefined`，不能直接当 `ApiReply` 用。
+    if (!isReply(reply)) {
+      return { ok: false, code: "NETWORK", message: "后台没有回包", status: null };
+    }
+    return reply as ApiReply<T>;
   } catch (error) {
     return {
       ok: false,
@@ -147,7 +232,19 @@ export function requestCollectList(): Promise<CollectListReply> {
   return callBackend<CollectTaskView[]>({ type: MESSAGE.collectList });
 }
 
-/** popup 的「最近入库」记录（后台维护在 chrome.storage.local）。 */
+/**
+ * 解析一个链接（拖进侧栏 / 粘贴 / 当前页地址）。
+ *
+ * 走 service worker：解析要跑 yt-dlp，只有后台能连服务端，而且原站请求头
+ * （Referer / Cookie）本来就只在 worker 内存里。**不加 `withTimeout`**：
+ * 服务端跑一次 `-J` 十几秒很正常，扩展侧的超时在 `background/api.ts` 里按 40s 设，
+ * 这里再套一个 2.5s 会把正常的解析全掐死。
+ */
+export function requestProbe(request: ProbeRequest): Promise<ProbeReply> {
+  return callBackend<ProbeResult>({ type: MESSAGE.probe, probe: request });
+}
+
+/** 「最近入库」记录（后台维护在 chrome.storage.local，侧栏打开时拉一次以清角标）。 */
 export function requestRecent(): Promise<RecentReply> {
   return callBackend<RecentItem[]>({ type: MESSAGE.recent });
 }

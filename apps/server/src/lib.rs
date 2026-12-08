@@ -89,7 +89,7 @@ impl AppState {
 
 /// 按 [`ServerConfig::port_candidates`] 依次绑定，返回已绑定的 listener。
 ///
-/// 桌面版从 3000 起试（迭代 20 / D-066）：端口可预测，浏览器扩展才能找到服务端。
+/// 桌面版从 18321 起试（迭代 20 / D-066）：端口可预测，浏览器扩展才能找到服务端。
 /// 只有「端口被占用」才继续试下一个；其它错误（权限、地址不可用）直接失败，
 /// 否则会把配置错误伪装成端口冲突。
 async fn bind_listener(config: &ServerConfig) -> io::Result<TcpListener> {

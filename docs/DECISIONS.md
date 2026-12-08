@@ -707,6 +707,7 @@ where
   8. **排序三档：页面顺序（默认）/ 按大小 / 按尺寸**，未知值一律垫底。默认顺序必须先是 DOM 的文档顺序再追加补充条目——用户打开侧栏就是为了对照页面从上到下找图，按请求时间排会把人绕晕。
 - **后果**：**首屏请求仍可能只有 `performance` 覆盖**（没有 MIME、无扩展名的 CDN 图会漏到侧栏打开之后才出现），这是 MV3 的硬限制，不是 bug；侧栏自己的缩略图请求会被记到自己那个 tab 下（按 tabId 取用不会串页，只是多占几条 session 存储）；单 tab 上限 400 条，超出标 `truncated` 并在底部说明；`performance` 的碎片化体积会让「按大小」在没有网络记录时不准，所以徽标要区分来源。
 - **被否**：常驻 keepalive / 定时器（违反 MV3 生命周期设计，耗电且会被强制回收）；`chrome.debugger` 抓网络（要「调试」权限，页面顶部会常驻提示条）；把 `.ts` 分片列成素材（一页几百条）；用 `performance.transferSize` 覆盖 `content-length`（实测 2MB 视频报 300B）；DOM 与网络按文件名模糊匹配去重（同名的不同文件会被误合并，键必须用 URL）；把网络记录也写进 `chrome.storage.local`（浏览器重启后变成过期数据，还得自己写清理）。
+- **后续**：第 2、3、7 条已被 **D-074** 修订（`frameId === 0` 只保留给图片类型、判型加入 `details.type` 与 `initiatorType`、首屏由内容脚本持续上报而不是一次性读）。
 
 ---
 
@@ -754,6 +755,142 @@ where
   5. **只覆盖图片 `POST /api/import/url`**。音视频走 yt-dlp，它需要的是 cookies.txt / `--cookies-from-browser`，不是裸 header，属于另一件事。
 - **后果**：防盗链资源成功率显著提高；扩展侧内存里短暂持有 cookie，但任何持久化层都看不到，服务端也不落盘、不记日志。真实 B 站首页端到端：侧栏 36 条，入库请求带 `cookie`（24 字符）、`referer=https://www.bilibili.com/`、`user_agent`（133 字符），入库 `url` 仍是可解码的 WebP。服务端单测 12/12、clippy 0 warning。
 - **被否**：把 cookie 写进 `storage.session` 随快照一起持久化（worker 重启后仍留着登录态）；把 cookie 挂到 `MediaItem` 上让侧栏直接发（React state 与 popup 都会碰到敏感值）；无条件跟随重定向继续带 cookie（典型凭据外泄路径）；把裸 cookie header 塞给 yt-dlp（它不认，且登录态应走独立 cookies 文件）；照搬 `chrome.webRequest.OnBeforeSendHeadersOptions.EXTRA_HEADERS` 的写法——Chrome 不把这些 enum 暴露成运行时对象，`.filter(Boolean)` 会把 `extraHeaders` 悄悄丢掉，必须用字符串字面量。
+
+---
+
+## D-074 完整资源列表：放宽三处过滤 + 内容脚本持续上报 + 侧栏轮询
+
+- **日期**：2026-12-07
+- **背景**：用户实测反馈「嗅探到的资源和网页实际请求的不一致，视频 / 音频 / m3u8 一条都没有」。对着 devtools 逐条比对后定位到四处，都不是「识别规则写错」，而是入口条件与取数时机：
+  1. 侧栏只在 `tabs.onUpdated` 的 `complete` 时拉一次快照，而 m3u8 / 分片 / 懒加载图都是**之后**才发出的，后台明明记着了 UI 永不显示（`NetworkSnapshot.updatedAt` 这个字段就是为轮询留的，此前全代码无人读）。
+  2. `frameId === 0` + 内容脚本 `all_frames: false` 把 iframe 播放器整类挡掉；而真实视频站的播放器大量在 iframe 里。
+  3. 判型只看 `content-type` 与 URL 后缀，`details.type` 完全没用——CDN 上最常见的「无后缀 URL + `application/octet-stream`」（B 站 m4s、`googlevideo.com/videoplayback`）整类判不出；`performance` 那路更死，只认后缀，也没用 `initiatorType`。
+  4. `storage.session` 里的记录没有页面身份，冷启动时被无条件「按 id 补缺」；且 `persist()` 在 hydration 完成前就序列化整个 Map，会把上一份记录覆盖掉——表现为「列表里的图和这页对不上」。
+- **决策**：
+  1. **类型判定统一收在 `shared/media.ts` 一处**：`kindFromRequest(type, mime, url)` = MIME → `webRequest` 请求类型 → URL 后缀；`kindFromResource(url, initiatorType)` = 后缀 → `initiatorType`（`video`/`audio`/`img`）→ 清单特征。AVIF / SVG 这类「解不了」的 MIME 与后缀在任何一层都优先拒绝，`initiatorType` 不能翻案。
+  2. **`frameId === 0` 只保留给 `image` 类型**：广告位绝大多数是「iframe + 图片」，按这个口径挡掉；`media` / `xmlhttprequest` / `object` 全帧放行，否则嵌入播放器永远嗅不到。内容脚本同理：DOM 只扫顶层（`all_frames: false`），`collector` 全帧跑但子框架只上报音视频与清单。
+  3. **新增内容脚本 `content/collector.ts`（`document_start`、`all_frames`、独立通道）持续上报**：增量读 `performance` 条目（游标 + `seen` 去重），每 700ms 扫一次，批量 `sendMessage` 给后台。两个理由：一是它覆盖「worker 启动那一小段丢事件」与缓存命中；二是**消息本身会唤醒 worker**，等于顺手把 `webRequest` 也点亮。buffer 先 `setResourceTimingBufferSize(5000)`，`resourcetimingbufferfull` 时取走再清空（默认上限只有 250 条，一个带分片的页面很容易爆）。
+  4. **侧栏每 2s 轮询网络快照，`updatedAt` 变了才换 state**：不重扫 DOM（那才是贵的），只拉后台的内存 Map。
+  5. **记录带 `pageUrl` 身份**：`tabs.onUpdated` 无条件落盘一次（worker 睡着时导航，`records.delete` 返回 false，但 session 里仍留着旧页），`load()` 与 `getNetworkSnapshot()` 各校验一次，对不上整条丢弃；`persist()` 先 `await ready()` 再写，落盘前补 `pageUrl`。
+  6. **304 与 206 都按真实信息处理**：304 是缓存命中（devtools 里看得见，列表里不能凭空消失）；206 的体积读 `content-range` 的 total，不再拿分段 `content-length` 充数（此前 2MB 视频显示 300KB）。
+  7. **来源徽标按可信度升级**：同 URL 先由 `performance` 收下、后被 `webRequest` 看到时，`source` 从「性能」升为「网络」，`SOURCE_RANK` 与 `merge.ts` 共用一份。
+  8. **单 tab 上限 400 → 600**，与 DOM 嗅探对齐。
+- **后果**：真实 Chrome 158（headless + `Extensions.loadUnpacked`）实测三组用例：完整嗅探 **10/10 PASS**（m3u8 / 无后缀直链 / mp4 / 图片 / iframe 视频 / iframe m3u8 全部入列，iframe 图片不入列，`.m4s` 只计数）；worker 空闲回收后打开页面 **7/7 PASS**（首屏 5 条仍完整，记录落盘带 `pageUrl`）；侧栏实时刷新 **2/2 PASS**（面板打开后再发 m3u8，2s 内自动出现「视频 1 · 额外发现 1」）。
+  **与 D-069 相反的实测结论**：Chrome 158 的 `webRequest` 事件**能够**唤醒已终止的 worker（`/api/play` 那条在 worker 确认死亡后被记为 `network`），所以「首屏一条都记录不到」更像是 worker 启动那一小段的事件丢失，而不是永久性盲区。collector 仍然保留：它覆盖启动窗口、缓存命中与 iframe，且不依赖 worker 生命周期。
+- **被否**：`chrome.debugger` + CDP `Network` 做默认路径（顶部常驻「正在调试此浏览器」横幅、一 tab 只能挂一个调试器、与用户自开 DevTools 冲突、商店审核风险）；MAIN world 注入 hook `fetch`/`XHR`（crxjs 的 loader 依赖 `chrome.runtime.getURL`，MAIN world 里拿不到；且拿不到浏览器引擎自己发的 Range 请求，收益与复杂度不成正比）；把 `.ts` / `.m4s` 也列成条目（一页几百条）；对无后缀 URL 一律按视频收（会把 `manifest.json`、统计打点全变成「视频」）；把 `performance.transferSize` 当视频体积（Range 片段）。
+
+---
+
+## D-075 下线 popup：点扩展图标直接开侧栏
+
+- **日期**：2026-12-07
+- **背景**：popup 与侧栏内容高度重叠（服务端连接状态、当前页统计、最近入库、打开侧栏 / 素材库），用户明确要求「popup 浮层不做，点图标直接打开侧栏」。保留 `default_popup` 时点击只能弹浮层，等于多一次点击才能进主界面。
+- **决策**：
+  1. **action 去掉 `default_popup`**，点击行为交给 `chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })`。清单里不能同时写 `default_popup` 和这个开关——写了 popup 之后点击永远弹浮层。
+  2. **开关在三处设置**：worker 模块顶层（冷启动即生效，用户第一次点图标就有效）、`onInstalled`（首装 / 更新）、`onStartup`（浏览器重启）。它按 profile 持久化，重复设置只是兜底。
+  3. **删掉 `src/popup/` 与只服务它的协议**：`MESSAGE.pageMedia` / `PageMediaReply` / `PageMediaSummary` 和内容脚本里的 `summarizePage()`。删前确认全仓库没有第二个消费者（侧栏原本自带图片 / 视频列表，比 popup 的计数更细）。
+  4. **「最近入库」的数据保留**（`background/recent.ts` + `storage.local`）：右键单张收藏的反馈仍要落地。清角标的时机从「popup 打开」改为「侧栏挂载时拉一次 `recent`」——后台 `recent` 分支本来就负责 `clearBadge()`，换调用方即可。
+  5. 侧栏仍是唯一 UI：打开素材库的按钮侧栏已有，不再需要 popup 入口。
+- **后果**：真实 Chrome 158（headless + `Extensions.loadUnpacked`）验证 **6/6 PASS**：`openPanelOnActionClick === true`、`action.getPopup()` 为空串、侧栏 `default_path` 正确、产物里不存在 popup 页面、侧栏页可加载。D-074 的三组回归不受影响（完整嗅探 10/10、冷启动 7/7、侧栏实时刷新 2/2）。
+- **被否**：保留 popup 当「连接状态 + 快捷入口」（与侧栏重复，且违背用户明确要求）；用 `chrome.action.onClicked` 里手动 `sidePanel.open({ windowId })`（要先 `windows.getCurrent()`，多一次 await 就可能在旧版 Chrome 上丢手势；`setPanelBehavior` 是浏览器原生接管，也覆盖键盘 / 右键「打开侧栏」的入口）；顺手删掉「最近入库」记录（右键收藏后没有任何反馈，角标会永远留着）。
+
+---
+
+## D-076 侧栏不再「永远转圈」：`sendMessage` 回包校验 + 2.5s 超时 + 刷新页面出口
+
+- **日期**：2026-12-07
+- **背景**：D-075 之后用户点图标开侧栏，B 站首页一直停在骨架屏（`LoadingRows`），刷新按钮点了也没变化。排查发现不是嗅探慢，而是请求根本没回来：
+  1. `chrome.tabs.sendMessage` 在**完全找不到接收方**时会 reject（`Receiving end does not exist`），但在**监听器还在、却没人调 `sendResponse`** 时会 **`resolve(undefined)`**——实测 8ms 返回，既不 reject 也不挂起。触发场景很常见：扩展在 `chrome://extensions` 里重载 / 更新后，页面里留着的是上一个扩展实例的内容脚本；或者页面在扩展安装之前就已经打开。
+  2. `requestSniff` 把结果直接 `as SniffReply`，App 的 `.then` 里读 `domReply.ok` → `TypeError: Cannot read properties of undefined`。回调在 `setSnapshot` 之前就抛了，`.then` 链又没挂 `.catch`，于是 state 一次都没更新，`snapshot.key` 永远对不上当前页面 → `stale` 恒为真 → 骨架屏永久显示。
+- **决策**：
+  1. **所有 `sendMessage` 回包都要过 DTO 校验**（`shared/client.ts` 的 `isReply()`）：`health` / `network` / `sniff` / `callBackend` 四处都改。拿不到 `{ok: boolean}` 形状就折成 `{ ok: false, error: … }`，错误文案指向「刷新页面」而不是抛异常。
+  2. **再加一层 2.5s 超时**（`withTimeout`）：真实世界里还存在「端口真的挂着不关」的情况（页面正在卸载、worker 启动中），光靠 undefined 校验救不了。原 promise 先挂空 catch，避免竞速输掉之后变成未处理的拒绝。
+  3. **App 的 `Promise.all` 补 `.catch`**：不论哪条路以什么方式失败，都必须落一次 `setSnapshot`。状态机不能依赖「then 一定成功」这个假设。
+  4. **错误态给「刷新页面」按钮**（`chrome.tabs.reload(tabId)`）：内容脚本失效时点「重试」没用（消息还是发给那个死掉的实例），必须让页面重新注入；重载触发 `tabs.onUpdated` 的 `complete`，侧栏会自动重嗅探，不需要用户再点。
+  5. **快速路径优先**：`undefined` 回包只重试一次（400ms，覆盖"页面正在注入"），不等满 2.5s——实测从 2.5s 降到 406ms。
+- **后果**：`ui.mjs` **6/6 PASS**——先在扩展安装前打开页面（模拟无内容脚本），侧栏 3s 内出现「无法读取这一页的素材 / 当前页面没有可用的内容脚本」+「刷新页面」+「重试」，点刷新后自动恢复出条目（`photo.jpg · 图片 · 80×80`）。`client.test.mjs` **11/11 PASS**（undefined 回包、正常 DTO 透传、真正挂起 2.5s 兜底、health/network 空回包、无接收方仍走原提示）。D-074 回归不受影响：完整嗅探 10/10、冷启动 7/7、实时刷新 2/2。
+- **被否**：超时后自动 `tabs.reload`（用户可能正在播放 / 填表，替他刷新页面是不可接受的副作用）；只加超时不做 `undefined` 校验（快速路径仍会崩，且每次都要白等 2.5s）；在 `sendMessage` 外面套通用重试（对失效脚本重试无意义，只会重复踩同一个坑）；把 `snapshot.status` 直接由 promise 的 settle 决定（仍然假设「一定会 settle」，这次就是被这个假设坑的）。
+
+## D-077 骨架屏必须有寿命：标签页解析加 1.5s 截止 + 6s 看门狗 + 「重新载入侧栏」
+
+- **日期**：2026-12-07
+- **背景**：D-076 上线后用户反馈「刷新了还是转圈」。用 Edge 155（用户实际用的浏览器，扩展从 `apps/browser-extension/dist` 解包加载）+ 本地站点与 B 站首页实测，**嗅探链路本身是通的**（B 站首页 26 条、三路合并正常、`额外发现 1 条`），所以问题不在判型/过滤/轮询。留在「转圈」这一状态唯一成立的解释是：**状态机根本没跑起来**，而 UI 缺一条能从这种状态里爬出来的路。两个真实成因：
+  1. **侧栏页面的扩展上下文变成孤儿**：扩展在 `edge://extensions` / `chrome://extensions` 里被重载后，已经打开着的面板不会自动关闭，但 `chrome.windows.getCurrent()` / `chrome.tabs.query()` 的 Promise **既不 resolve 也不 reject**。`sync()` 卡在 `await` 上 → `tab` 永远是 `null`、`tabReady` 永远是 `false` → `stale` 恒为真 → 骨架屏永不结束，而且没有任何错误可显示。此时用户点「刷新页面」完全无效（问题不在网页），点「重试」也一样。
+  2. **`dist` 被 dev server 改写成了 CRXJS dev 产物**：`pnpm dev:ext` 一启动就会把 `dist/manifest.json` 和 `src/sidepanel/index.html` 换成 dev 版——面板页只是个「CRXJS DEV MODE / Connecting to the Vite dev server…」加载页（每 ≤5s 重试一次，页面上还有 pulsing 圆点），必须能连上 `http://localhost:5174` 才会换成真界面。而本项目自己的约定是**统一用 `127.0.0.1`**（`localhost` 可能解析成 `::1`，Vite 只绑在 127.0.0.1）。dev server 没起、或 Edge 走 IPv6 连不上，面板就会永远停在那个加载态。
+- **决策**：
+  1. **`resolveTargetTab()` 带截止时间**（1.5s）并返回 `{ tab, reason: "ok" | "none" | "timeout" }`：`timeout` 单独区分，因为它是「上下文废了」而不是「这窗口没标签页」。超时后 UI 直接说明原因并给「重新载入侧栏」（`location.reload()`）——孤儿上下文只能整页重载。
+  2. **骨架屏看门狗**（`WATCHDOG_MS = 6s`）：正常路径最慢也只到 `client.ts` 的 2.5s 超时，所以 6s 还在 loading 一定不是「慢」而是「卡」。到点转成失败态，文案带 `tabId` 与两条出口（刷新页面 / 重新载入侧栏）。
+  3. **失败态记录 `console.warn`**（`[MediaForge] 页面嗅探失败` + 原因），以后拿控制台就能定位是脚本失效还是页面不支持。
+  4. **交付/验收用生产构建**：`vite build` 出来的 `dist` 不依赖 5174，面板与内容脚本都是本地文件。dev 模式只用于开发时看 HMR，改完要回到 `vite build` 再 reload 扩展。
+- **后果**：`target-tab.test.mjs` **7/7 PASS**（正常解析 0ms；`windows.getCurrent` 永不回包 → 304ms 返回 `timeout`；两个 API 都挂 → `timeout`；两个 API 都抛 → `none`；没有激活页 → `none`；`isSniffable` 只认 http(s)）。`watchdog.mjs` **5/5 PASS**（用 `Page.addScriptToEvaluateOnNewDocument` 把 `chrome.tabs.query` / `chrome.windows.getCurrent` 换成永不回包 → 面板 **1637ms** 出现「读不到当前标签页…点「重新载入侧栏」」，不再是骨架屏）。回归：Chrome 158 与 Edge 155 各跑一遍「本地站点 + 侧栏页」→ 列表 3 条、`额外发现 1 条`、直接嗅探 2 条，均正常；B 站首页 26 条正常。
+- **被否**：把 `chrome.windows.getCurrent()` 换成同步的 `chrome.tabs.query({currentWindow:true})`（同样是异步 Promise，孤儿上下文里一样不回包）；超时后自动 `location.reload()` 循环重试（面板会无限自刷，用户看不到任何解释）；把 `dist` 提交成 dev 产物（浏览器一开就不能独立工作，等于给每个使用者装了个「必须有 5174」的隐式依赖）；只在 README 里写「记得用 127.0.0.1」（文案管不住 `pnpm dev:ext` 自动改写 dist）。
+
+---
+
+## D-078 嗅探补漏：页面身份下放到条目、补 `onResponseStarted`、Shadow DOM、AVIF 可列
+
+- **日期**：2026-12-07
+- **背景**：用户反馈「很多资源嗅探不到」。对照参考实现（anycdm 插件 `background/common/webRequest.ts`）逐条排查，定位到四个互相独立的漏点：
+  1. **`pageUrl` 对不上就整表删除**（`background/network.ts` 的 `getNetworkSnapshot`）。SPA（B 站 / 小红书 / YouTube）用 `pushState` 换路由时，`tabs.onUpdated` 触发 `loading` → `records.delete(tabId)` → 但页面并没有重新加载，素材还在，网络记录却清空了。参考实现是按条目过滤（`item.winId !== activeTabId`）。
+  2. **只听 `onHeadersReceived`**。MV3 下 Service Worker 拦截后返回的响应（PWA、图片 CDN 命中缓存）经常不触发该事件；参考实现用 `onResponseStarted`，并且不判 statusCode。
+  3. **DOM 嗅探穿不透 Shadow DOM**：`document.querySelectorAll("img, video, audio")` 拿不到 shadowRoot 里的媒体元素，现代播放器 / Web Components 站点整片漏掉。
+  4. **AVIF 被直接丢弃**：命中 `REJECTED_IMAGE` 就计入「不支持格式」，而 B 站 / 知乎 / 小红书的图片大量就是 AVIF。用户看不见就等于漏了。
+- **决策**：
+  1. **页面身份下放到条目**：`MediaItem` 增加 `pageUrl`，`getNetworkSnapshot` 只丢弃 `pageUrl` 对不上的条目，不再删整个标签页的记录。导航时仍清空（换页语义不变），但 SPA 路由变化不会误杀。
+  2. **补 `onResponseStarted`**：与 `onHeadersReceived` 并行监听，按 `requestId` 去重（先到先记），并去掉 `statusCode` 白名单（只保留「有 content-type 才算」）。`206` 的 `content-range` 解析逻辑不变。
+  3. **Shadow DOM 递归**：DOM 嗅探在 `document` 之外递归 open shadow root，深度上限 3 层、总元素数上限不变（600）。
+  4. **AVIF / SVG / ICO 照常列出**：`MediaItem` 增加 `importable`；不可入库的条目在列表里显示并标记「不可入库」，勾选后入库按钮禁用并说明原因。宁可让用户看到一条不能点的，也不要静默吞掉。
+  5. **`.ts` 不再无条件当分片**：只有本页出现过 `.m3u8` / `.mpd` 清单时才把 `.ts` / `.m4s` 计入分片，否则按视频收（`.ts` 也可能是完整 TS 容器）。
+- **后果**：SPA 站滚动后切路由再切回，新路由素材正常进列表；Shadow DOM 站的图片能列出；AVIF 条目可见且标注。回归项：D-074 的三路合并、D-068 的 srcset 优先级、250 图压测分页均不受影响。
+- **被否**：把 `MAX_PER_TAB` 提到 2000 硬扛（只是把问题推后，SPA 清空照样发生）；用 `chrome.debugger` 抓所有响应（顶部常驻调试横幅，普通用户不可接受）；把 AVIF 入库（服务端没有解码器，`detect_image` 会 422）；`.ts` 一律当分片（误杀 TS 容器直链）。
+
+---
+
+## D-079 链接解析走服务端 yt-dlp probe，不走浏览器直下
+
+- **日期**：2026-12-07
+- **背景**：参考插件（anycdm）的「解析」用本地 JS 提取器（40+ 站点规则）+ `chrome.downloads.download` 直连 CDN。两个问题：提取器随站点改版即失效；浏览器直下不带 Referer / Cookie（防盗链站 403）、DASH 音视频无法合并、下载完进不了素材库。用户明确要求「默认使用服务端的 yt-dlp」。
+- **决策**：
+  1. **新增 `POST /api/collect/probe`**：`yt-dlp -J --no-playlist --skip-download`，超时 30s，按 URL 缓存 5 分钟。返回 `kind / title / uploader / duration_ms / thumbnail_url / provider / is_playlist / formats[] / route`。
+  2. **`route` 由服务端判定**：图片（后缀或 HEAD 的 `content-type: image/*`）→ `import`，前端走 `POST /api/import/url`；其余 → `collect`，走 `POST /api/collect/tasks`。前端不重复实现判型。
+  3. **`format_id` 精确选格式**：契约 `CreateDownloadRequest` 新增 `format_id`，`download_args` 支持 `-f <id>`；校验不许以 `-` 开头（同 URL 的参数注入防护）。没有 `format_id` 时沿用 4 档 `quality`。
+  4. **SSRF 复用**：probe 是用户手输任意地址，风险高于 import。直接把 `assets/import.rs` 的 `ensure_public_url` 提成 `pub(crate)` 供 `collect::probe` 调用（私网 / 回环 / 链路本地拒绝逻辑只有一份，没有为它单独开 `utils/net.rs`）。
+  5. **拖拽入口**：侧栏 `dragover` / `drop` 必须无条件 `preventDefault`，否则浏览器会把面板导航到该 URL（面板直接废掉，只能关掉重开）。同时提供输入框粘贴，拖拽只是加分项。
+  6. **不抄 `chrome.downloads`**：所有下载仍由服务端执行，扩展只负责建任务与显示进度。
+- **后果**：粘贴 B 站链接 → 解析出标题 / 时长 / 格式 → 选 720P 建任务 → 入库带 `source_url` 与 `platform_source`。图片直链解析后走 import 同步入库。
+- **被否**：在扩展里内置站点提取器（维护成本极高）；用 `chrome.downloads` 直下（防盗链、DASH 合并、入库三件事都做不了）；让前端自己判 `route`（判型逻辑会与服务端漂移）。
+
+---
+
+## D-080 侧栏改卡片网格 + 平铺筛选条，尺寸靠卡片回填
+
+- **日期**：2026-12-07
+- **背景**：侧栏原来是「一行一条」的列表 + 类型页签 + 排序下拉。要加分辨率 / 大小 / 方向筛选时暴露出两个前提问题：**列表里看不出图长什么样**（用户不知道该筛什么），以及**大量条目根本没有尺寸**（懒加载图的 `naturalWidth` 在嗅探瞬间是 0，`performance` / 网络两路也拿不到），分辨率筛选等于随机丢条目。
+- **决策**：
+  1. **列表改卡片网格**：`repeat(auto-fill, minmax(140px, 1fr))`，缩略图 `aspect-4/3` 占主体，格式 / 尺寸 / 体积压在图上的角标里。侧栏最窄 320px 时是 2 列，拉宽到 480px 自然变 3 列，不用断点。
+  2. **尺寸在渲染时回填**：`<img onLoad>` 写 `naturalWidth/naturalHeight`，无封面的视频用 `<video preload="metadata">` 的 `onLoadedMetadata` 拿**视频本身**的分辨率（不能拿封面尺寸代替——B 站封面 672×378、视频 1080p）。回填值按 `sniffKey` 隔离存在 App 里，叠加在合并结果上，`MediaItem` 本身不写回（嗅探结果是纯数据，不因渲染而变）。
+  3. **筛选条平铺、不放进抽屉**：侧栏只有 320–480px，抽屉一开就看不见列表了。类型做成分段按钮带条数，其余（分辨率 / 大小 / 格式 / 方向 / 排序）各一个原生 `<select>`；选中非默认值时描边高亮，另有「清除」。
+  4. **未知值不参与筛选**：尺寸或体积为 `null` 的条目**不会被筛掉**（`matchesFilter` 只在有值时比较）。宁可留一条角标是「—」的，也不要让用户以为扩展又漏了。同理「隐藏小图」对尺寸未知的图片不生效。
+  5. **不可入库的条目不可勾选**：`importable === false`（AVIF / HEIC）的卡片降透明度、顶部挂「不可入库」，按钮 `disabled`——列出但不让点，比静默吞掉诚实（承 D-078）。
+  6. **两个功能平铺在顶部**：「嗅探」与「解析」是并列入口，用一排两个按钮切换，不做 Tabs 组件（侧栏顶部每一像素都要省给列表）。
+- **后果**：B 站首页这类页面嗅探出 100+ 张图时，用户能按「≥1080p + 横图 + > 1MB」三步筛到真正想要的；懒加载图在滚动到之后补上尺寸，筛选结果随之更新。回归项：D-074 的三路合并顺序、D-075 的侧栏入口、250 图压测的分页（`PAGE_SIZE` 60 不变，只是每页从 60 行变 60 格）均不受影响。
+- **被否**：把筛选做成抽屉 / 弹层（侧栏太窄，开着就看不见结果）；在嗅探阶段就等所有 `<img>` 加载完再返回（会把嗅探从毫秒级拖到秒级，且懒加载图根本不会加载）；把回填的尺寸写进 `chrome.storage` 的嗅探快照（渲染态污染数据层，换页后要清理，得不偿失）；用 `IntersectionObserver` 只在可见卡片上回填（实现更复杂，而 `preload=metadata` 本身已经是按需拉取）。
+
+---
+
+## D-081 解析结果累积成历史列表，「解析本页」做成显式按钮
+
+- **日期**：2026-12-07
+- **背景**：D-079 的解析面板只有「一个当前结果」：每次 `parse()` 先 `setResult(null)`，新解析一发起，上一条的标题、格式列表、已选画质全没了。实际用法却是**连着解析好几个链接再逐个下载**——用户拖第二个链接进来时，第一个的格式列表正好还在看。另一件事：用户反馈「当前页面也要解析」，但当前页**拖不进来**（拖拽只能拖页面里的元素，拖不进页面自身），而 D-079 只做了粘贴 / 拖拽入口，「解析本页」是第二行一个 ghost 小按钮，基本看不见。
+- **决策**：
+  1. **解析记录按地址累积**：`ProbeEntry[]`，`url` 当主键，最新的排最前，上限 12 条；同一地址再次解析只**刷新并置顶**那一条，不新增重复项。每条独立保存 `state / result / error / selector / referer`——选中的画质跟着条目走，不会因为解析了别的链接被重置。
+  2. **并发解析各自独立**：去掉「只认最后一次」的全局 `seq`，改为每条带自己的 `seq`，回包时按 `url + seq` 匹配；连续拖三个链接会并行解析，先回来的先显示，不会互相覆盖。
+  3. **状态放模块作用域**：顶部「嗅探 / 解析」是互斥视图，切走时 `ProbePanel` 会卸载。状态若挂在组件里，「切去嗅探看一眼再切回来」就等于清空。改用模块级 store + `useSyncExternalStore`，卸载重挂仍然在；比把状态提升到 `App` 干净，也不需要在 effect 里同步。
+  4. **「解析本页」用 secondary 按钮放第一排**：与「从剪贴板」并列，读不到标签页地址时 `disabled` 并说明原因；解析中显示 spinner。当前页是视频页时这是唯一可行入口（页面 `blob:` 流拖不出来）。
+  5. **条目可折叠**：默认展开刚解析的那条，其余折叠成一行（缩略图 + 标题 + 格式数 / 失败原因），点标题展开；折叠不等于删除，配合顶部「清空」一次性收拾。
+  6. **失败也留着**：解析失败的条目保留并显示服务端原因（如 `INVALID_URL 拒绝内网地址`），带「重试」。错误信息本身是有用的（用户能看出是链接不对还是服务端没起），静默消失反而让人重复踩坑。
+- **后果**：连着解析 B 站、YouTube、图片直链各一条后，三条结果同时在场，可以逐个挑画质下载；重复解析同一地址不会把列表撑成重复项。回归项：D-079 的服务端 probe 与 `format_id` 下载链路未改；解析请求仍不套 2.5s 超时（视频页解析十几秒）。
+- **被否**：把历史塞进 `chrome.storage`（解析结果含几十个格式，跨会话恢复价值低，还要处理过期与容量）；做成「解析队列 / 批量下载」（用户要的是逐个确认画质，不是无人值守）；给「解析本页」加自动解析（打开侧栏就跑一次 yt-dlp，大多数页面是普通网页，白烧一次进程）。
 
 ---
 

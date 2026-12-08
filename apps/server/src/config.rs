@@ -9,10 +9,11 @@ use axum::http::HeaderValue;
 /// 桌面版优先使用的端口（迭代 20 / D-066）。
 ///
 /// 浏览器扩展没有别的办法发现本机服务端，只能按固定区间探测，
-/// 所以桌面版的端口必须可预测：从 3000 起，被占用就依次 +1。
-pub const EMBEDDED_PORT_START: u16 = 3000;
+/// 所以桌面版的端口必须可预测：从 18321 起，被占用就依次 +1。
+/// 刻意避开 3000/8000/8080 等常见开发端口，减少和本机其它服务撞车。
+pub const EMBEDDED_PORT_START: u16 = 18321;
 
-/// 桌面版的端口尝试个数，即 3000–3010。
+/// 桌面版的端口尝试个数，即 18321–18331。
 ///
 /// **扩展侧 `apps/browser-extension/src/shared/config.ts` 必须用同一区间**，
 /// 两边任何一边改动都要同步，否则扩展会显示“未启动”。
@@ -22,7 +23,7 @@ pub const EMBEDDED_PORT_ATTEMPTS: u16 = 11;
 ///
 /// - 内嵌到 Tauri 时用 [`ServerConfig::embedded`]：只监听本机，端口从
 ///   [`EMBEDDED_PORT_START`] 起、占用则递增（扩展靠这段区间找服务端）。
-/// - 单独部署时用 [`ServerConfig::from_env`]：默认 127.0.0.1:3000，可用环境变量覆盖，
+/// - 单独部署时用 [`ServerConfig::from_env`]：默认 127.0.0.1:18321，可用环境变量覆盖，
 ///   **只试这一个端口**（部署环境的端口是运维约定，静默漂移比启动失败更难排查）。
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -76,7 +77,7 @@ impl Default for ServerConfig {
         let data_dir = default_data_dir();
         Self {
             host: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            port: 3000,
+            port: EMBEDDED_PORT_START,
             port_attempts: 1,
             cors_allow_origins: vec!["*".to_string()],
             db_path: data_dir.join("mediaforge.db"),
@@ -111,7 +112,7 @@ impl ServerConfig {
     /// Tauri 壳内启动：本机回环地址 + 可预测的端口区间。
     ///
     /// 不用 `port: 0`（系统随机分配）：端口随机等于浏览器扩展永远连不上。
-    /// 3000 被占用时依次试 3001…3010，扩展在同一个区间内探测（D-066）。
+    /// 18321 被占用时依次试 18322…18331，扩展在同一个区间内探测（D-066）。
     pub fn embedded() -> Self {
         Self {
             port: EMBEDDED_PORT_START,
@@ -335,12 +336,13 @@ mod tests {
 
     #[test]
     fn embedded_uses_predictable_port_range() {
-        // 扩展按 3000–3010 探测；这里锁死区间，改了要同步扩展的 config.ts。
+        // 扩展按 18321–18331 探测；这里锁死区间，改了要同步扩展的 config.ts。
         let config = ServerConfig::embedded();
-        assert_eq!(config.port, 3000);
+        assert_eq!(config.port, EMBEDDED_PORT_START);
         assert_eq!(
             config.port_candidates(),
-            (3000..=3010).collect::<Vec<u16>>()
+            (EMBEDDED_PORT_START..=EMBEDDED_PORT_START + EMBEDDED_PORT_ATTEMPTS - 1)
+                .collect::<Vec<u16>>()
         );
     }
 
@@ -348,7 +350,7 @@ mod tests {
     fn standalone_config_only_tries_the_configured_port() {
         // 部署环境的端口是运维约定，不允许静默漂移。
         let config = ServerConfig::default();
-        assert_eq!(config.port_candidates(), vec![3000]);
+        assert_eq!(config.port_candidates(), vec![EMBEDDED_PORT_START]);
 
         let config = ServerConfig {
             port: 0,

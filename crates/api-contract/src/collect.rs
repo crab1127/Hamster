@@ -207,4 +207,105 @@ pub struct CreateDownloadRequest {
     /// 缺省 `best`。
     #[serde(default)]
     pub quality: Option<String>,
+    /// 精确格式（迭代 23 / D-079）：probe 返回的 `format_id`，给了就覆盖 `quality`。
+    /// 只接受 `[A-Za-z0-9._+-]`，不能以 `-` 开头——它会被拼进 `yt-dlp -f`。
+    #[serde(default)]
+    pub format_id: Option<String>,
+}
+
+// ============ 链接解析（迭代 23 / D-079） ============
+
+/// 解析结果的粗分类。`playlist` 只做提示，本轮固定 `--no-playlist`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeKind {
+    Video,
+    Audio,
+    Image,
+    Playlist,
+    Unknown,
+}
+
+impl ProbeKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Image => "image",
+            Self::Playlist => "playlist",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 前端据此选下载通道：`import` 走同步图片导入，`collect` 走 yt-dlp 任务。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeRoute {
+    Import,
+    Collect,
+}
+
+impl ProbeRoute {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Import => "import",
+            Self::Collect => "collect",
+        }
+    }
+}
+
+/// 一个可选格式。字段都可能缺：直链 / HLS 常常只有 `ext` 与 `protocol`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeFormatDTO {
+    pub format_id: String,
+    /// 真正传给下载接口的值：纯视频轨会被拼成 `137+ba`，前端原样透传即可。
+    pub selector: String,
+    pub ext: Option<String>,
+    pub height: Option<i64>,
+    pub fps: Option<f64>,
+    /// `none` 表示纯音频轨。
+    pub vcodec: Option<String>,
+    pub acodec: Option<String>,
+    pub filesize: Option<i64>,
+    pub protocol: Option<String>,
+    /// 展示用标签，服务端拼好（`1080p · mp4 · 42.1 MB`），前端不必再拼一次。
+    pub label: String,
+}
+
+/// `POST /api/collect/probe` 请求体。
+///
+/// `referer` / `cookie` / `user_agent` 由扩展从原请求头透传（与 `ImportUrlRequest` 同语义）：
+/// 只用于本次解析，不落盘、不记日志。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProbeRequest {
+    pub url: String,
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(default)]
+    pub cookie: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeResultDTO {
+    pub kind: ProbeKind,
+    pub route: ProbeRoute,
+    /// 原始输入地址（去 fragment）。
+    pub url: String,
+    /// yt-dlp 给的规范化地址；直链通常与 `url` 相同。
+    pub canonical_url: String,
+    pub title: String,
+    pub uploader: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub thumbnail_url: Option<String>,
+    /// `bilibili` / `youtube`；认不出为 None。
+    pub provider: Option<String>,
+    pub is_playlist: bool,
+    pub entry_count: u32,
+    pub formats: Vec<ProbeFormatDTO>,
+    /// 命中 5 分钟缓存时为 true（此时 `elapsed_ms` 是 0）。
+    pub cached: bool,
+    pub elapsed_ms: u64,
 }

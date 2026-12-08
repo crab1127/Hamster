@@ -178,6 +178,16 @@ fn parse_referer(raw: Option<&str>) -> Option<Url> {
     matches!(url.scheme(), "http" | "https").then_some(url)
 }
 
+/// 解析并校验一个「用户手输」的地址：只允许公网 http(s)。
+///
+/// 给链接解析（`collect::probe`，迭代 23 / D-079）复用。probe 会让 yt-dlp 去访问
+/// 用户给的任意地址，风险和 import 同级，所以走同一套私网拒绝逻辑，不另写一份。
+pub(crate) async fn ensure_public_url(raw: &str) -> Result<Url, ApiError> {
+    let url = parse_target(raw)?;
+    ensure_public_host(&url, NetPolicy::PUBLIC).await?;
+    Ok(url)
+}
+
 /// 拒绝内网地址。字面 IP 直接判断，域名先解析成 IP 再判断（任一解析结果是内网就拒）。
 ///
 /// 已知局限：DNS 解析与实际连接之间仍有 TOCTOU 窗口，靠 `net::lookup_host` 的结果

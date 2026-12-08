@@ -1,5 +1,12 @@
-import { canonicalUrl, fileNameOf, kindFromUrl, mediaId } from "./media";
-import type { MediaItem, MediaResourceHint, MediaSource, NetworkSnapshot } from "./media";
+import {
+  canonicalUrl,
+  fileNameOf,
+  isUnimportableImage,
+  kindFromResource,
+  mediaId,
+  SOURCE_RANK,
+} from "./media";
+import type { MediaItem, MediaResourceHint, NetworkSnapshot } from "./media";
 
 /**
  * 三路数据源合并（D-064 / D-069）。
@@ -14,8 +21,7 @@ import type { MediaItem, MediaResourceHint, MediaSource, NetworkSnapshot } from 
  * 补在最末，保证「页面从上到下」的阅读顺序不被网络请求的时间顺序打乱。
  */
 
-/** 合并后还留着哪一路的来源标记，取最可信的那个。 */
-const SOURCE_RANK: Record<MediaSource, number> = { dom: 3, network: 2, performance: 1 };
+/** 合并后还留着哪一路的来源标记，取最可信的那个（`shared/media.ts` 与后台共用）。 */
 
 export interface MergedMedia {
   items: MediaItem[];
@@ -57,6 +63,9 @@ function mergeItem(dst: MediaItem, src: MediaItem): MediaItem {
     size: dst.size ?? src.size,
     mime: dst.mime ?? src.mime,
     source: better ? dst.source : src.source,
+    // 只要有一路说「解不了」就是解不了（AVIF 可能只在 DOM 的 srcset 或只在响应头里露头）。
+    importable: dst.importable && src.importable,
+    pageUrl: dst.pageUrl ?? src.pageUrl ?? null,
   };
 }
 
@@ -102,9 +111,9 @@ export function mergeMedia(
     upsert(item, true);
   }
 
-  // 3. performance：只认得出扩展名的那些，类型靠后缀猜。
+  // 3. performance：无后缀的媒体靠 `initiatorType` 认，认不出才丢。
   for (const hint of resources) {
-    const kind = kindFromUrl(hint.url);
+    const kind = kindFromResource(hint.url, hint.initiatorType);
     if (kind === null) {
       continue;
     }
@@ -122,6 +131,9 @@ export function mergeMedia(
         size: hint.size,
         mime: null,
         source: "performance",
+        // 这一路没有响应头，只能靠后缀判；判不出就当作可入库（后面入库失败会有明确报错）。
+        importable: !isUnimportableImage(hint.url, null),
+        pageUrl: null,
       },
       true,
     );
