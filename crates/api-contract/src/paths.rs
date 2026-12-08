@@ -69,6 +69,15 @@ pub const COLLECT_TASK_CANCEL_PATH: &str = "/api/collect/tasks/{id}/cancel";
 // ============ 远程 URL 导入（迭代 20） ============
 pub const IMPORT_URL_PATH: &str = "/api/import/url";
 
+// ============ 网页素材：链接 / 摘录（迭代 23） ============
+// 链接与摘录也是素材，挂在 `/api/assets` 下，不另开「收集箱」这一层。
+pub const ASSET_LINKS_PATH: &str = "/api/assets/links";
+pub const ASSET_TEXTS_PATH: &str = "/api/assets/texts";
+/// 网页剪藏：正文 markdown + 图片落地（迭代 24）。
+pub const ASSET_CLIPS_PATH: &str = "/api/assets/clips";
+/// 网页截图：请求体是 PNG 原始字节，元信息走 query（迭代 25）。
+pub const ASSET_SCREENSHOTS_PATH: &str = "/api/assets/screenshots";
+
 // ============ 搜索 ============
 pub const SEARCH_PATH: &str = "/api/search";
 pub const SEARCH_IDS_PATH: &str = "/api/search/ids";

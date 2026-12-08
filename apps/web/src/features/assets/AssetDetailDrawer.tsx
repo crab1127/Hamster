@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ExternalLink,
   FolderOpen,
+  Globe2,
   ImageOff,
   Star,
   Trash2,
@@ -31,6 +32,7 @@ import {
 import { assetsApi, tagsApi } from "@/api/assets";
 import type { AssetDTO, TagDTO } from "@/api/types";
 import { AssetPlayer, type SeekRequest } from "@/features/assets/AssetPlayer";
+import { ClipMarkdown } from "@/features/assets/ClipMarkdown";
 import { useAsset } from "@/features/assets/hooks";
 import { TagPicker } from "@/features/tags/TagPicker";
 import { isDesktop, revealPath } from "@/lib/desktop";
@@ -302,6 +304,10 @@ export function AssetDetailDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [assetId, hasNext, hasPrev, index, onNavigate, orderedIds]);
 
+  // 链接 / 摘录也是素材，只是没有文件：预览区与元数据都按种类换一套。
+  const kind = current?.kind ?? "file";
+  // 剪藏 = 有正文的链接素材：预览区直接渲染 markdown，而不是只显示网址。
+  const isClip = kind === "link" && Boolean(current?.content);
   const isImage = current?.mime_type?.startsWith("image/") ?? false;
   const extension = (current?.extension ?? "").toLowerCase();
   const playable =
@@ -362,8 +368,35 @@ export function AssetDetailDrawer({
           </SheetHeader>
 
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="flex h-56 items-center justify-center border-b border-border bg-muted">
-              {current && baseUrl && playable ? (
+            <div
+              className={`flex items-center justify-center border-b border-border bg-muted ${
+                isClip ? "h-80" : "h-56"
+              }`}
+            >
+              {current && isClip ? (
+                <div className="h-full w-full overflow-y-auto p-4 text-left">
+                  <ClipMarkdown markdown={current.content ?? ""} baseUrl={baseUrl ?? null} />
+                </div>
+              ) : current && kind === "link" ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center">
+                  <Globe2 className="size-8 text-muted-foreground" aria-hidden />
+                  <p className="line-clamp-3 break-all text-[11px] text-muted-foreground">
+                    {current.file_path}
+                  </p>
+                  <Button
+                    size="sm"
+                    onClick={() => window.open(current.file_path, "_blank", "noreferrer")}
+                  >
+                    打开原页
+                  </Button>
+                </div>
+              ) : current && kind === "text" ? (
+                <div className="h-full w-full overflow-y-auto p-4">
+                  <p className="whitespace-pre-wrap break-all text-xs leading-5">
+                    {current.description}
+                  </p>
+                </div>
+              ) : current && baseUrl && playable ? (
                 <AssetPlayer asset={current} baseUrl={baseUrl} seek={seek ?? null} />
               ) : current && baseUrl && current.has_thumbnail && !broken ? (
                 <img
@@ -389,19 +422,59 @@ export function AssetDetailDrawer({
                 <h3 className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
                   元数据
                 </h3>
-                <MetaRow label="路径">{current?.file_path ?? "—"}</MetaRow>
-                <MetaRow label="格式">
-                  {(current?.extension ?? "未知").toUpperCase()}
-                  {current?.mime_type ? ` · ${current.mime_type}` : ""}
-                </MetaRow>
-                <MetaRow label="大小">{formatBytes(current?.file_size)}</MetaRow>
-                <MetaRow label="尺寸">
-                  {current?.width && current?.height ? `${current.width} × ${current.height}` : "—"}
-                </MetaRow>
-                <MetaRow label="时长">
-                  {current?.duration_ms ? formatDuration(current.duration_ms) : "—"}
-                </MetaRow>
-                <MetaRow label="帧率">{current?.fps ? `${current.fps.toFixed(2)} fps` : "—"}</MetaRow>
+                {kind === "file" ? (
+                  <>
+                    <MetaRow label="路径">{current?.file_path ?? "—"}</MetaRow>
+                    <MetaRow label="格式">
+                      {(current?.extension ?? "未知").toUpperCase()}
+                      {current?.mime_type ? ` · ${current.mime_type}` : ""}
+                    </MetaRow>
+                    {current?.capture_kind && (
+                      <MetaRow label="来源">
+                        {current.capture_kind === "page" ? "整页截图" : "区域截图"}
+                      </MetaRow>
+                    )}
+                    <MetaRow label="大小">{formatBytes(current?.file_size)}</MetaRow>
+                    <MetaRow label="尺寸">
+                      {current?.width && current?.height
+                        ? `${current.width} × ${current.height}`
+                        : "—"}
+                    </MetaRow>
+                    <MetaRow label="时长">
+                      {current?.duration_ms ? formatDuration(current.duration_ms) : "—"}
+                    </MetaRow>
+                    <MetaRow label="帧率">
+                      {current?.fps ? `${current.fps.toFixed(2)} fps` : "—"}
+                    </MetaRow>
+                  </>
+                ) : (
+                  <>
+                    <MetaRow label="类型">{kind === "link" ? "网页链接" : "摘录"}</MetaRow>
+                    <MetaRow label="网址">
+                      {current?.source_url ? (
+                        <a
+                          href={current.source_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="break-all underline"
+                        >
+                          {current.source_url}
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </MetaRow>
+                    {current?.content ? (
+                      <MetaRow label="正文">
+                        {current.content.replace(/\s/g, "").length} 字
+                      </MetaRow>
+                    ) : kind === "text" ? (
+                      <MetaRow label="字数">
+                        {(current?.description ?? "").replace(/\s/g, "").length} 字
+                      </MetaRow>
+                    ) : null}
+                  </>
+                )}
                 {current?.sample_rate ? (
                   <MetaRow label="采样率">
                     {(current.sample_rate / 1000).toFixed(1)} kHz
@@ -607,6 +680,7 @@ export function AssetDetailDrawer({
                     className="h-7 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
                   />
                 </div>
+                {kind === "file" ? (
                 <div className="flex items-center gap-2 text-xs">
                   <span className="w-16 shrink-0 text-muted-foreground">来源链接</span>
                   <input
@@ -647,10 +721,11 @@ export function AssetDetailDrawer({
                     </a>
                   )}
                 </div>
+                ) : null}
               </section>
 
               <section className="flex flex-wrap gap-2 border-t border-border pt-3">
-                {isDesktop() && current && (
+                {isDesktop() && current && kind === "file" && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -660,7 +735,7 @@ export function AssetDetailDrawer({
                     定位文件
                   </Button>
                 )}
-                {current && onFindSimilar && (
+                {current && kind === "file" && onFindSimilar && (
                   <Button
                     variant="outline"
                     size="sm"

@@ -158,6 +158,11 @@ pub async fn asset_content(
         .await?
         .ok_or(ApiError::AssetNotFound)?;
 
+    // 链接 / 摘录没有原始文件可播：直接回 415，别让前端以为文件丢了。
+    if row.asset_kind != "file" {
+        return Err(ApiError::UnsupportedType);
+    }
+
     let path = PathBuf::from(&row.file_path);
     let metadata = match tokio::fs::metadata(&path).await {
         Ok(metadata) => metadata,

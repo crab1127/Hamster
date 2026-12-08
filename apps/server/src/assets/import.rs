@@ -440,7 +440,7 @@ fn detect_image(bytes: &[u8]) -> Result<&'static str, ApiError> {
 // ============ 落盘 ============
 
 /// `{data_dir}/imports/{yyyymm}`。按月分目录，单个目录不会无限膨胀。
-fn month_dir() -> String {
+pub(crate) fn month_dir() -> String {
     // `now_rfc3339()` 形如 `2026-12-06T10:00:00Z`，取前 7 位再删掉横线。
     let now = utils::now_rfc3339();
     now.get(..7).unwrap_or("1970-01").replace('-', "")
@@ -573,11 +573,11 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 // ============ 入库与判重 ============
 
-struct Resolved {
-    asset_id: String,
-    deduped: bool,
+pub(crate) struct Resolved {
+    pub(crate) asset_id: String,
+    pub(crate) deduped: bool,
     /// 库里认的那条记录的路径，用于决定是否删掉本次下载的副本。
-    tracked_path: Option<String>,
+    pub(crate) tracked_path: Option<String>,
 }
 
 /// 素材行：`(id, file_name, mime_type, file_size, width, height)`。
@@ -615,7 +615,7 @@ async fn find_by_source_url(
 ///
 /// `Duplicate` 时新路径没有记录（原文件还在，按 D-018 不抢路径），
 /// 要回头按 `fast_hash` 找那条已有素材。
-async fn resolve_asset(
+pub(crate) async fn resolve_asset(
     db: &Db,
     path: &Path,
     fast_hash: &str,
@@ -669,7 +669,7 @@ async fn resolve_asset(
 }
 
 /// 回填来源。`COALESCE` 保证用户手改过的平台名与来源不被覆盖（与 D-062 一致）。
-async fn backfill_source(
+pub(crate) async fn backfill_source(
     db: &Db,
     asset_id: &str,
     source_url: &str,
@@ -751,7 +751,7 @@ async fn load_row(db: &Db, asset_id: &str) -> Result<Option<AssetRow>, ApiError>
 
 /// 平台名取 referer 的主机名（去掉 `www.`），例如 `www.bilibili.com` → `bilibili.com`。
 /// 超长的直接丢掉：`platform_source` 只有 64 字符预算，截断出来的域名没有意义。
-fn platform_of(referer: &Url) -> Option<String> {
+pub(crate) fn platform_of(referer: &Url) -> Option<String> {
     let host = referer.host_str()?;
     let host = host.trim_start_matches("www.").to_string();
     (host.chars().count() <= asset_db::MAX_PLATFORM_SOURCE_CHARS).then_some(host)

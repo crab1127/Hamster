@@ -2,7 +2,7 @@
 //!
 //! 跨端传输的请求/响应一律定义在 `hdm_api_contract`，这里只放服务端自用的参数。
 
-use hdm_api_contract::{AssetDTO, TagDTO};
+use hdm_api_contract::{AssetDTO, AssetKind, CaptureKind, TagDTO};
 
 use crate::db::Db;
 
@@ -39,6 +39,7 @@ pub fn asset_dto(
 ) -> AssetDTO {
     AssetDTO {
         id: row.id.clone(),
+        kind: AssetKind::from_db(&row.asset_kind),
         file_path: row.file_path.clone(),
         file_name: row.file_name.clone(),
         extension: row.extension.clone(),
@@ -56,6 +57,11 @@ pub fn asset_dto(
         source_url: row.source_url.clone(),
         rating: row.rating,
         description: row.description.clone(),
+        // 正文只在详情接口补（列表带全文会把响应撑爆），见 `attach_content`。
+        content: None,
+        // 但「有没有正文」列表就要知道：卡片据此区分「剪藏」与「纯链接」。
+        has_content: row.has_content != 0,
+        capture_kind: CaptureKind::from_db(row.capture_kind.as_deref()),
         usage_status: row.usage_status,
         tags,
         projects,

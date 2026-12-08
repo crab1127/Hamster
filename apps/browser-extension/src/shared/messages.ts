@@ -7,7 +7,7 @@
  * - 侧栏 → content script：嗅探当前页的全部素材（DOM 嗅探，批次 3）
  * - content script → service worker：**持续**上报 `performance` 里新出现的资源（D-074，
  *   这条通道同时兼顾「唤醒 service worker」——webRequest 事件唤不醒它）
- * - 右键菜单（background）→ 侧栏：单张收藏后的进度广播
+ * - 右键菜单（background）→ 侧栏：单张收藏后的进度广播；剪藏 / 截图走 content script
  *
  * 所有消息都带 `mediaforge:` 前缀，避免和页面上其它脚本的消息撞车。
  * 网络请求一律走 service worker：扩展页面（侧栏）没有服务端源的 host 权限，
@@ -17,6 +17,7 @@ import type { MediaResourceHint, MediaSniffResult, NetworkSnapshot } from "./med
 
 export const MESSAGE = {
   health: "mediaforge:health",
+  pageMedia: "mediaforge:page-media",
   sniff: "mediaforge:sniff",
   network: "mediaforge:network",
   resourceHints: "mediaforge:resource-hints",
@@ -24,6 +25,15 @@ export const MESSAGE = {
   collectCreate: "mediaforge:collect-create",
   collectList: "mediaforge:collect-list",
   probe: "mediaforge:probe",
+  clipExtract: "mediaforge:clip-extract",
+  /** 截图：准备页面（隐藏 fixed 元素）并回传尺寸。 */
+  capturePrepare: "mediaforge:capture-prepare",
+  /** 截图：滚到指定位置并回传实际 scrollY。 */
+  captureScroll: "mediaforge:capture-scroll",
+  /** 截图：还原页面（取消隐藏、回到原滚动位置）。 */
+  captureRestore: "mediaforge:capture-restore",
+  /** 区域截图：在页面上铺遮罩让用户拖框。 */
+  captureRegion: "mediaforge:capture-region",
   recent: "mediaforge:recent",
   recentPush: "mediaforge:recent-push",
 } as const;
@@ -32,6 +42,13 @@ export const MESSAGE = {
 export interface HealthPayload {
   status: string;
   version: string;
+}
+
+export interface PageMediaSummary {
+  imageCount: number;
+  videoCount: number;
+  pageUrl: string;
+  pageTitle: string;
 }
 
 /**
@@ -44,6 +61,8 @@ export interface HealthPayload {
 export type HealthReply =
   | { ok: true; baseUrl: string; health: HealthPayload }
   | { ok: false; error: string; tried: string[] };
+
+export type PageMediaReply = { ok: true; page: PageMediaSummary } | { ok: false; error: string };
 
 /** 嗅探结果：`result` 里带 items、跳过计数与是否被截断。 */
 export type SniffReply = { ok: true; result: MediaSniffResult } | { ok: false; error: string };
@@ -161,7 +180,6 @@ export interface ProbeResult {
 
 export type ProbeReply = ApiReply<ProbeResult>;
 
-
 /** 采集任务在扩展侧需要的字段（`DownloadTaskDTO` 的子集，snake_case）。 */
 export interface CollectTaskView {
   id: string;
@@ -183,6 +201,118 @@ export interface CollectTaskView {
 
 export type CollectCreateReply = ApiReply<CollectTaskView>;
 export type CollectListReply = ApiReply<CollectTaskView[]>;
+
+// ============ 网页素材：链接 / 摘录（迭代 23 / D-074）============
+
+/** `POST /api/assets/links` 请求体：收藏一个网址（「稍后阅读」就是它）。 */
+export interface CreateLinkRequest {
+  url: string;
+  title?: string;
+}
+
+/** `POST /api/assets/texts` 请求体：保存选中文字，正文进素材的描述字段。 */
+export interface CreateTextRequest {
+  url?: string;
+  title?: string;
+  content: string;
+}
+
+/** 新建结果；`deduped=true` 表示这个网址之前已经收藏过。 */
+export interface CreateWebAssetResult {
+  asset: { id: string; file_name: string };
+  deduped: boolean;
+}
+
+// ============ 网页剪藏（迭代 24）============
+
+/** 正文里的一张图：`url` 已按页面地址解析成绝对地址。 */
+export interface ClipImageRef {
+  url: string;
+  alt?: string;
+}
+
+/** content script 提取出来的正文。 */
+export interface ClipExtractResult {
+  title: string;
+  markdown: string;
+  images: ClipImageRef[];
+}
+
+/** 提取失败（首页 / 纯列表页 / 纯图片墙都提不出正文），调用方退回「只存链接」。 */
+export type ClipExtractReply =
+  | { ok: true; result: ClipExtractResult }
+  | { ok: false; error: string };
+
+/** `POST /api/assets/clips` 请求体，与契约 `CreateClipRequest` 一一对应。 */
+export interface CreateClipRequest {
+  url: string;
+  title?: string;
+  markdown: string;
+  images: ClipImageRef[];
+  /** 原站请求头：图片防盗链要用，与 import 同一套（只存在 sw 内存里）。 */
+  cookie?: string;
+  user_agent?: string;
+}
+
+/** `POST /api/assets/clips` 响应，与契约 `ClipCreateResponse` 一一对应。 */
+export interface CreateClipResult extends CreateWebAssetResult {
+  images_saved: number;
+  images_failed: number;
+}
+
+// ============ 网页截图（迭代 25 / D-076）============
+
+/** 页面尺寸快照，逐屏拼接靠它算需要截几屏。长度单位都是 CSS 像素。 */
+export interface CaptureMetrics {
+  /** 当前滚动位置。 */
+  scrollY: number;
+  viewportHeight: number;
+  viewportWidth: number;
+  /** 整页高度（含视口外）。超过上限时由 service worker 截断。 */
+  pageHeight: number;
+  /** 设备像素比：拼图画布要按它放大，否则高分屏会糊。 */
+  dpr: number;
+  /** 页面能不能滚动。锁死 `overflow` 的站点只能截可见区域。 */
+  scrollable: boolean;
+}
+
+export type CaptureMetricsReply = { ok: true; metrics: CaptureMetrics } | { ok: false; error: string };
+
+/** 滚动后的实际位置：最后一行屏可能因为到底了而没有滚满一屏。 */
+export interface CaptureScrollResult {
+  scrollY: number;
+}
+
+export type CaptureScrollReply =
+  | { ok: true; result: CaptureScrollResult }
+  | { ok: false; error: string };
+
+/** 区域截图的选区（视口坐标系，CSS 像素）。 */
+export interface CaptureRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  dpr: number;
+}
+
+export type CaptureRegionReply =
+  | { ok: true; region: CaptureRegion }
+  | { ok: false; error: string };
+
+/** `POST /api/assets/screenshots` 的查询参数（请求体是 PNG 原始字节）。 */
+export interface ScreenshotQuery {
+  /** 截的哪个页面，服务端只用来回填来源，不访问它。 */
+  page_url?: string;
+  title?: string;
+  kind: "page" | "region";
+}
+
+/** 截图入库结果（契约 `ScreenshotCreateResponse` 的子集）。 */
+export interface ScreenshotResult {
+  asset: { id: string; file_name: string; capture_kind?: "page" | "region" };
+  deduped: boolean;
+}
 
 /** 「最近入库」：右键单张收藏与侧栏批量入库共用一份记录。 */
 export interface RecentItem {
@@ -218,6 +348,8 @@ export interface ExtensionMessage {
   collect?: CollectCreateRequest;
   /** 仅 `probe`：要解析的链接（用户拖进来 / 粘贴进来的地址）。 */
   probe?: ProbeRequest;
+  /** 仅 `captureScroll`：目标滚动位置（CSS 像素）。 */
+  top?: number;
   /** 仅 `recentPush`：侧栏批量入库后往「最近入库」补一条。 */
   recentItem?: RecentItem;
 }

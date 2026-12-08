@@ -59,8 +59,23 @@ export interface AttachTagsRequest {
 }
 
 // ============ 素材 ============
+/**
+ * 素材种类：本地文件 / 网页链接 / 选中文本。
+ * 链接与摘录也是一条素材，列表、搜索、标签、回收站都复用同一套。
+ */
+export type AssetKind = "file" | "link" | "text";
+
+/**
+ * 截图来源。**不是** `AssetKind`：截图仍是 `file` 素材，这一列只标「怎么来的」，
+ * 卡片据此打「整页 / 区域截图」角标（等价于服务端 `CaptureKind`）。
+ */
+export type CaptureKind = "page" | "region";
+
 export interface AssetDTO {
   id: string;
+  /** 缺省按 file 处理（老数据没有这个字段）。 */
+  kind?: AssetKind;
+  /** file 时是磁盘路径，link 时是网址，text 时是空串。 */
   file_path: string;
   file_name: string;
   extension?: string;
@@ -84,6 +99,15 @@ export interface AssetDTO {
   rating?: number;
   /** 用户备注 / 描述。 */
   description?: string;
+  /**
+   * 剪藏正文（markdown）。只有详情接口返回；列表与搜索不带，
+   * 避免一页 50 条各带几万字。图片是 `mf-asset://<id>` 占位，渲染前替换成真实地址。
+   */
+  content?: string;
+  /** 有没有剪藏正文。列表也返回，卡片靠它区分「剪藏」与「纯链接」。 */
+  has_content?: boolean;
+  /** 截图来源；普通素材没有这个字段。 */
+  capture_kind?: CaptureKind;
   usage_status: number;
   tags: TagDTO[];
   projects: string[];
@@ -547,4 +571,51 @@ export interface TranscribeStatusDTO {
   error?: string;
   started_at?: string;
   finished_at?: string;
+}
+
+// ============ 网页素材：链接 / 摘录（迭代 23） ============
+/** `POST /api/assets/links` 请求体。 */
+export interface CreateLinkRequest {
+  url: string;
+  title?: string;
+}
+
+/** `POST /api/assets/texts` 请求体；正文进素材的 `description`。 */
+export interface CreateTextRequest {
+  url?: string;
+  title?: string;
+  content: string;
+}
+
+/** 新建网页素材的结果；`deduped` 表示这个网址之前已经收藏过。 */
+export interface CreateWebAssetResponse {
+  asset: AssetDTO;
+  deduped: boolean;
+}
+
+// ============ 网页剪藏（迭代 24） ============
+
+/** 正文里的一张图；`url` 是绝对地址。 */
+export interface ClipImageRef {
+  url: string;
+  alt?: string;
+}
+
+/** `POST /api/assets/clips` 请求体。 */
+export interface CreateClipRequest {
+  url: string;
+  title?: string;
+  markdown: string;
+  images?: ClipImageRef[];
+  /** 原站请求头：图片防盗链要用。 */
+  cookie?: string;
+  user_agent?: string;
+}
+
+/** 剪藏结果：除素材外还告诉调用方图片落地了几张。 */
+export interface ClipCreateResponse {
+  asset: AssetDTO;
+  deduped: boolean;
+  images_saved: number;
+  images_failed: number;
 }

@@ -1,17 +1,24 @@
 import { fileNameOf, kindFromUrl } from "@/shared/media";
-import type { RecentItem } from "@/shared/messages";
-import { createCollect, importUrl } from "./api";
+import { MESSAGE } from "@/shared/messages";
+import type { ClipExtractReply, RecentItem } from "@/shared/messages";
+import { createClip, createCollect, createLink, createText, importUrl } from "./api";
 import { pushRecent, recentKey } from "./recent";
+import { captureFullPage, captureRegionShot, type ShotKind } from "./screenshot";
 
 /**
  * 右键「收藏到 MediaForge」（迭代 20 批次 5 / D-071）。
  *
  * 入口分工（与侧栏一致，只是省掉打开面板这一步）：
  * - 图片 → `POST /api/import/url`（单张，同步）
- * - 视频 / 音频 / 页面 → `POST /api/collect/tasks`（整页交给 yt-dlp）
+ * - 视频 / 音频 → `POST /api/collect/tasks`（交给 yt-dlp）
+ * - 网页 → **剪藏**（`/api/assets/clips`）：正文 markdown + 图片本地化，迭代 24
+ * - 网页 → **截图**（`/api/assets/screenshots`）：整页拼接 / 区域框选，迭代 25
  *
  * 视频元素的 `srcUrl` 常常是 `blob:`（播放器自己拼的流），所以视频右键一律用
  * **页面地址**建采集任务，而不是那个没用的 blob 地址（迭代 20 §2）。
+ *
+ * 迭代 23 起链接与摘录也是素材，存完直接出现在素材库里，没有「收集箱」页。
+ * 迭代 24 把「收藏本页」升级成剪藏：抓不到正文（首页 / 列表页 / 图片墙）时静默退回只存链接。
  */
 
 /** 菜单 id 全部带前缀，避免和别的扩展撞。 */
@@ -20,6 +27,11 @@ const MENU = {
   link: "mediaforge:save-link",
   media: "mediaforge:collect-media",
   page: "mediaforge:collect-page",
+  savePage: "mediaforge:save-page-link",
+  saveLink: "mediaforge:save-link-as-asset",
+  saveText: "mediaforge:save-selection-text",
+  shotPage: "mediaforge:shot-full-page",
+  shotRegion: "mediaforge:shot-region",
 } as const;
 
 /** chrome 类型把 contexts 定为「至少一个」的元组，这里起个别名免得每行都写一遍。 */
@@ -88,6 +100,160 @@ async function collectPage(url: string, kind: RecentItem["kind"], title?: string
 }
 
 /**
+ * 收藏网址（迭代 23）：只写一条 link 素材，不下载任何东西。
+ *
+ * 一次右键的反馈必须落到「最近入库」里——右键是「无界面」操作，没有回音用户会重复点。
+ * 标题用页面标题，比 URL 末段可读；没有标题时服务端拿域名兜底。
+ */
+async function saveLink(url: string, title: string): Promise<void> {
+  const reply = await createLink({ url, title: title.trim() || undefined });
+  const entry: RecentItem = {
+    ...item("page", url, "done", ""),
+    label: title.trim() || fileNameOf(url),
+  };
+
+  if (!reply.ok) {
+    await pushRecent({ ...entry, status: "error", detail: `${reply.code}: ${reply.message}` });
+    await bumpBadge(true);
+    return;
+  }
+  await pushRecent({ ...entry, detail: reply.data.deduped ? "已在素材库" : "已收藏链接" });
+  await bumpBadge(false);
+}
+
+/** 保存选中文本：正文进素材的 `description`，同样直接出现在素材库里。 */
+async function saveText(url: string, title: string, content: string): Promise<void> {
+  const reply = await createText({ url, title: title.trim() || undefined, content });
+  const entry: RecentItem = {
+    ...item("page", url, "done", ""),
+    label: content.slice(0, 40),
+  };
+
+  if (!reply.ok) {
+    await pushRecent({ ...entry, status: "error", detail: `${reply.code}: ${reply.message}` });
+    await bumpBadge(true);
+    return;
+  }
+  await pushRecent({ ...entry, detail: reply.data.deduped ? "这段已在素材库" : "已保存摘录" });
+  await bumpBadge(false);
+}
+
+/** 让页面的 content script 提取正文；页面没有内容脚本（比如 chrome://）时返回 null。 */
+function requestClip(tabId: number): Promise<ClipExtractReply | null> {
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, { type: MESSAGE.clipExtract }, (reply: unknown) => {
+      // 内容脚本没注入 / 页面在加载中都会走这里，交给调用方退回「只存链接」。
+      if (chrome.runtime.lastError || !reply) {
+        resolve(null);
+        return;
+      }
+      resolve(reply as ClipExtractReply);
+    });
+  });
+}
+
+/**
+ * 网页剪藏（迭代 24）：正文提取在页面里做，服务端只负责落库与图片本地化。
+ *
+ * 两种失败都**静默退回「只存链接」**：提不出正文（首页 / 列表页 / 图片墙）、
+ * 服务端拒收（离线 / 正文过大）。用户要的是「这一页留下来」，
+ * 不该因为正文没抓到就什么都不存。
+ */
+async function clipPage(tab: chrome.tabs.Tab | undefined, url: string, title: string): Promise<void> {
+  const fallback = () => saveLink(url, title);
+
+  const extracted = tab?.id === undefined ? null : await requestClip(tab.id);
+  if (!extracted?.ok) {
+    await fallback();
+    return;
+  }
+
+  const reply = await createClip(
+    {
+      url,
+      title: extracted.result.title || title.trim() || undefined,
+      markdown: extracted.result.markdown,
+      images: extracted.result.images,
+    },
+    // 请求头挂在页面地址上（B 站等站点的图片防盗链要靠原站 Referer）。
+    url,
+  );
+
+  if (!reply.ok) {
+    await fallback();
+    return;
+  }
+
+  const images = reply.data.images_saved;
+  await pushRecent({
+    ...item("page", url, reply.data.deduped ? "deduped" : "done", ""),
+    label: extracted.result.title || title.trim() || fileNameOf(url),
+    detail:
+      images > 0
+        ? `已剪藏正文 · ${images} 张图本地化`
+        : reply.data.deduped
+          ? "已更新剪藏正文"
+          : "已剪藏正文",
+  });
+  await bumpBadge(false);
+}
+
+/**
+ * 网页截图（迭代 25 / D-076）：整页拼接 / 区域框选，都落成普通的 `file` 素材。
+ *
+ * 失败时的回音尤其重要：整页截图要滚动十几屏、还会临时隐藏固定元素，
+ * 用户必须知道「成了」还是「为什么没成」，否则只会以为扩展坏了。
+ * 用户自己按 Esc 取消不算失败，静默返回即可。
+ */
+async function saveShot(
+  tab: chrome.tabs.Tab | undefined,
+  kind: ShotKind,
+  url: string,
+  title: string,
+): Promise<void> {
+  const label = kind === "page" ? "整页截图" : "区域截图";
+  const key = `${recentKey(url, "image")}:shot:${kind}`;
+  const entry = (status: RecentItem["status"], detail: string): RecentItem => ({
+    key,
+    kind: "image",
+    label: title.trim() ? `${label} · ${title.trim()}` : label,
+    url,
+    status,
+    detail,
+    at: Date.now(),
+  });
+
+  if (!tab?.id) {
+    await pushRecent(entry("error", "找不到当前标签页"));
+    await bumpBadge(true);
+    return;
+  }
+
+  const outcome =
+    kind === "page"
+      ? await captureFullPage(tab, url || tab.url, title || tab.title)
+      : await captureRegionShot(tab, url || tab.url, title || tab.title);
+
+  if (!outcome.ok) {
+    if (outcome.error.includes("已取消") || outcome.error.includes("选区太小")) {
+      return;
+    }
+    await pushRecent(entry("error", outcome.error));
+    await bumpBadge(true);
+    return;
+  }
+
+  const parts = [outcome.frames > 1 ? `${outcome.frames} 屏拼接` : "已存入素材库"];
+  if (outcome.truncated) {
+    parts.push("页面过长，只截了前 30000px");
+  }
+  await pushRecent(
+    entry(outcome.deduped ? "deduped" : "done", outcome.deduped ? "库里已有同一张截图" : parts.join(" · ")),
+  );
+  await bumpBadge(false);
+}
+
+/**
  * 右键点击的实际动作。抽成导出函数，方便验收脚本通过消息直接驱动同一条链路。
  */
 export async function performContextAction(
@@ -114,6 +280,29 @@ export async function performContextAction(
       }
       return;
     }
+    case MENU.savePage:
+      // 剪藏：正文 + 图片；抓不到正文就退回只存链接。
+      await clipPage(tab, referer || url, tab?.title ?? "");
+      return;
+    case MENU.saveLink:
+      // 链接指向别的文章：存目标地址，标题暂时拿不到，留空让服务端用域名兜底。
+      await saveLink(info.linkUrl ?? url, "");
+      return;
+    case MENU.shotPage:
+      await saveShot(tab, "page", referer || url, tab?.title ?? "");
+      return;
+    case MENU.shotRegion:
+      await saveShot(tab, "region", referer || url, tab?.title ?? "");
+      return;
+    case MENU.saveText: {
+      const text = info.selectionText?.trim() ?? "";
+      if (!text) {
+        return;
+      }
+      // 同一页可以存多段；完全相同的同一段文字服务端会判重。
+      await saveText(referer || url, tab?.title ?? "", text);
+      return;
+    }
     case MENU.media:
     case MENU.page:
     default:
@@ -127,9 +316,16 @@ export function registerContextMenus(): void {
   chrome.contextMenus.removeAll(() => {
     const entries: { id: string; title: string; contexts: MenuContexts }[] = [
       { id: MENU.image, title: "收藏图片到 MediaForge", contexts: ["image"] },
-      { id: MENU.link, title: "收藏链接到 MediaForge", contexts: ["link"] },
-      { id: MENU.media, title: "采集本页音视频到 MediaForge", contexts: ["video", "audio"] },
-      { id: MENU.page, title: "采集本页到 MediaForge", contexts: ["page"] },
+      // 网页上下文：剪藏是主入口（成功率高、能搜到正文），音视频下载只对特定站点有效，排后面。
+      { id: MENU.savePage, title: "剪藏本页内容到素材库", contexts: ["page"] },
+      // 截图放在剪藏之后：整页截图要滚十几屏、约十秒，日常更常用的是存正文。
+      { id: MENU.shotPage, title: "整页截图存入素材库", contexts: ["page"] },
+      { id: MENU.shotRegion, title: "框选区域截图存入素材库", contexts: ["page"] },
+      { id: MENU.page, title: "下载本页音视频到 MediaForge", contexts: ["page"] },
+      { id: MENU.saveLink, title: "收藏此链接到素材库", contexts: ["link"] },
+      { id: MENU.link, title: "下载此链接的音视频到 MediaForge", contexts: ["link"] },
+      { id: MENU.media, title: "下载本页音视频到 MediaForge", contexts: ["video", "audio"] },
+      { id: MENU.saveText, title: "保存选中文本到素材库", contexts: ["selection"] },
     ];
     for (const entry of entries) {
       chrome.contextMenus.create({ id: entry.id, title: entry.title, contexts: entry.contexts });

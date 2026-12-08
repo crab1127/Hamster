@@ -39,7 +39,7 @@ pub async fn list_duplicates(
         "SELECT COUNT(*), COALESCE(SUM(extra), 0) FROM (
              SELECT (COUNT(*) - 1) * COALESCE(SUM(file_size) / COUNT(*), 0) AS extra
              FROM assets
-             WHERE deleted_at IS NULL AND full_hash IS NOT NULL
+             WHERE deleted_at IS NULL AND attachment_of IS NULL AND full_hash IS NOT NULL
              GROUP BY full_hash
              HAVING COUNT(*) > 1
          )",
@@ -58,9 +58,9 @@ pub async fn list_duplicates(
 
     // 副本多的组排前面：用户先想清掉占空间最多的那批。
     let page_groups: Vec<(String, Option<i64>)> = sqlx::query_as(
-        "SELECT full_hash, MAX(file_size)
+        "         SELECT full_hash, MAX(file_size)
          FROM assets
-         WHERE deleted_at IS NULL AND full_hash IS NOT NULL
+         WHERE deleted_at IS NULL AND attachment_of IS NULL AND full_hash IS NOT NULL
          GROUP BY full_hash
          HAVING COUNT(*) > 1
          ORDER BY COUNT(*) DESC, full_hash ASC
@@ -116,7 +116,7 @@ async fn load_group_rows(db: &Db, hashes: &[String]) -> Result<Vec<AssetRow>, Ap
                         PARTITION BY a.full_hash ORDER BY a.created_at ASC, a.id ASC
                     ) AS rn
              FROM assets a
-             WHERE a.deleted_at IS NULL AND a.full_hash IN "
+             WHERE a.deleted_at IS NULL AND a.attachment_of IS NULL AND a.full_hash IN "
     ));
     push_in_list(&mut query, hashes);
     query.push(") WHERE rn <= ");

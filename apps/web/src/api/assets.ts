@@ -52,6 +52,11 @@ import type {
   SubtitleTrackDTO,
   TranscribeStartResponse,
   TranscribeStatusDTO,
+  CreateLinkRequest,
+  CreateTextRequest,
+  CreateWebAssetResponse,
+  CreateClipRequest,
+  ClipCreateResponse,
 } from "./types";
 
 const PREFIX = "/api";
@@ -62,6 +67,9 @@ const PATHS = {
   assets: `${PREFIX}/assets`,
   batch: `${PREFIX}/assets/batch`,
   duplicates: `${PREFIX}/assets/duplicates`,
+  assetLinks: `${PREFIX}/assets/links`,
+  assetTexts: `${PREFIX}/assets/texts`,
+  assetClips: `${PREFIX}/assets/clips`,
   asset: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}`,
   assetRestore: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/restore`,
   trash: `${PREFIX}/trash`,
@@ -397,6 +405,22 @@ export const collectApi = {
 
   remove: (id: string) =>
     apiFetch<void>(PATHS.collectTask(id), { method: "DELETE" }),
+};
+
+/**
+ * 网页素材（迭代 23）：链接与摘录都是普通素材，建完直接出现在素材列表里。
+ * 链接按网址幂等，重复收藏返回原记录（`deduped=true`）。
+ */
+export const webAssetsApi = {
+  createLink: (request: CreateLinkRequest) =>
+    apiFetch<CreateWebAssetResponse>(PATHS.assetLinks, { method: "POST", body: request }),
+
+  createText: (request: CreateTextRequest) =>
+    apiFetch<CreateWebAssetResponse>(PATHS.assetTexts, { method: "POST", body: request }),
+
+  /** 网页剪藏：正文 markdown + 图片落地（迭代 24）。 */
+  createClip: (request: CreateClipRequest) =>
+    apiFetch<ClipCreateResponse>(PATHS.assetClips, { method: "POST", body: request }),
 };
 
 export const systemApi = {
