@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && pnpm build:inject",
+    "build:inject": "vite build --config vite.inject.config.ts && node ./scripts/copy-inject.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
   },

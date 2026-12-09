@@ -1,7 +1,7 @@
 //! 领域接口封装：路径与 `crates/api-contract/src/paths.rs` 一一对应。
 //! 组件只调用这里的函数，不自己拼 URL（缩略图除外，见 `thumbnailUrl`）。
 
-import { apiFetch, type QueryValue } from "./client";
+import { apiFetch, apiFetchRaw, type QueryValue } from "./client";
 import type {
   AssetDTO,
   AssetListQuery,
@@ -40,6 +40,8 @@ import type {
   CollectStatusDTO,
   CreateDownloadRequest,
   DownloadTaskDTO,
+  ProbeRequest,
+  ProbeResultDTO,
   InstallToolRequest,
   ToolPreferencesDTO,
   ToolReleaseDTO,
@@ -57,6 +59,8 @@ import type {
   CreateWebAssetResponse,
   CreateClipRequest,
   ClipCreateResponse,
+  ScreenshotCreateResponse,
+  ScreenshotQuery,
   TaskSource,
   TaskSummaryDTO,
 } from "./types";
@@ -78,6 +82,7 @@ const PATHS = {
   assetLinks: `${PREFIX}/assets/links`,
   assetTexts: `${PREFIX}/assets/texts`,
   assetClips: `${PREFIX}/assets/clips`,
+  assetScreenshots: `${PREFIX}/assets/screenshots`,
   asset: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}`,
   assetRestore: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/restore`,
   trash: `${PREFIX}/trash`,
@@ -126,6 +131,7 @@ const PATHS = {
   toolCancel: (id: string) => `${PREFIX}/tools/${encodeURIComponent(id)}/cancel`,
   collect: `${PREFIX}/collect`,
   collectSearch: `${PREFIX}/collect/search`,
+  collectProbe: `${PREFIX}/collect/probe`,
   collectTasks: `${PREFIX}/collect/tasks`,
   collectTask: (id: string) => `${PREFIX}/collect/tasks/${encodeURIComponent(id)}`,
   collectTaskPause: (id: string) =>
@@ -385,6 +391,27 @@ export const toolsApi = {
     }),
 };
 
+/** `POST /api/import/url`：远程图片入库（浏览器扩展 / 内置嗅探共用）。 */
+export interface ImportUrlRequest {
+  url: string;
+  referer?: string;
+  file_name?: string;
+}
+
+export interface ImportUrlResponse {
+  asset_id: string;
+  deduped: boolean;
+  file_name: string;
+}
+
+export const importApi = {
+  fromUrl: (request: ImportUrlRequest) =>
+    apiFetch<ImportUrlResponse>(`${PREFIX}/import/url`, {
+      method: "POST",
+      body: request,
+    }),
+};
+
 export const collectApi = {
   status: () => apiFetch<CollectStatusDTO>(PATHS.collect),
 
@@ -395,6 +422,10 @@ export const collectApi = {
         provider,
       )}&limit=${limit}`,
     ),
+
+  /** 链接解析（yt-dlp -J），可能较慢。 */
+  probe: (request: ProbeRequest) =>
+    apiFetch<ProbeResultDTO>(PATHS.collectProbe, { method: "POST", body: request }),
 
   tasks: () => apiFetch<DownloadTaskDTO[]>(PATHS.collectTasks),
 
@@ -428,6 +459,19 @@ export const webAssetsApi = {
   /** 网页剪藏：正文 markdown + 图片落地（迭代 24）。 */
   createClip: (request: CreateClipRequest) =>
     apiFetch<ClipCreateResponse>(PATHS.assetClips, { method: "POST", body: request }),
+
+  /** 网页截图 PNG 入库（迭代 25）。元信息走 query，字节走 body。 */
+  createScreenshot: (blob: Blob, query: ScreenshotQuery) =>
+    apiFetchRaw<ScreenshotCreateResponse>(PATHS.assetScreenshots, {
+      method: "POST",
+      body: blob,
+      contentType: "image/png",
+      query: {
+        page_url: query.page_url,
+        title: query.title,
+        kind: query.kind,
+      },
+    }),
 };
 
 export const systemApi = {

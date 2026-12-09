@@ -112,3 +112,36 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
   }
   return JSON.parse(text) as T;
 }
+
+/** 原始 body 上传（截图 PNG 等）；`contentType` 默认 `application/octet-stream`。 */
+export async function apiFetchRaw<T>(
+  path: string,
+  options: {
+    method?: "POST" | "PUT";
+    body: Blob | ArrayBuffer | Uint8Array;
+    contentType?: string;
+    query?: Record<string, QueryValue>;
+    signal?: AbortSignal;
+  },
+): Promise<T> {
+  const baseUrl = await getApiBaseUrl();
+  const response = await fetch(`${baseUrl}${path}${buildQueryString(options.query)}`, {
+    method: options.method ?? "POST",
+    headers: {
+      "Content-Type": options.contentType ?? "application/octet-stream",
+    },
+    body: options.body as BodyInit,
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    throw await toApiError(response);
+  }
+  if (response.status === 204 || response.status === 205) {
+    return undefined as T;
+  }
+  const text = await response.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
+}

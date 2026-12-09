@@ -490,6 +490,45 @@ export interface CreateDownloadRequest {
   duration_ms?: number;
   thumbnail_url?: string;
   quality?: string;
+  /** probe 返回的格式选择器（如 `137+ba`） */
+  format_id?: string;
+}
+
+export interface ProbeFormatDTO {
+  format_id: string;
+  selector: string;
+  ext?: string | null;
+  height?: number | null;
+  fps?: number | null;
+  vcodec?: string | null;
+  acodec?: string | null;
+  filesize?: number | null;
+  protocol?: string | null;
+  label: string;
+}
+
+export interface ProbeResultDTO {
+  kind: string;
+  route: "import" | "collect" | string;
+  url: string;
+  canonical_url: string;
+  title: string;
+  uploader?: string | null;
+  duration_ms?: number | null;
+  thumbnail_url?: string | null;
+  provider?: string | null;
+  is_playlist?: boolean;
+  entry_count?: number;
+  formats: ProbeFormatDTO[];
+  cached?: boolean;
+  elapsed_ms?: number;
+}
+
+export interface ProbeRequest {
+  url: string;
+  referer?: string;
+  cookie?: string;
+  user_agent?: string;
 }
 
 // ============ 字幕（迭代 21 / D-066） ============
@@ -618,6 +657,19 @@ export interface ClipCreateResponse {
   deduped: boolean;
   images_saved: number;
   images_failed: number;
+}
+
+/** `POST /api/assets/screenshots` 查询参数。 */
+export interface ScreenshotQuery {
+  page_url?: string;
+  title?: string;
+  kind: CaptureKind;
+}
+
+/** 截图入库结果。 */
+export interface ScreenshotCreateResponse {
+  asset: AssetDTO;
+  deduped: boolean;
 }
 
 // ============ 任务中心（迭代 28 / D-084） ============

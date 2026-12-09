@@ -1052,6 +1052,7 @@ dependencies = [
 name = "desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde_json",
  "server",
  "tauri",
@@ -1062,6 +1063,8 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]

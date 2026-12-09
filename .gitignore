@@ -17,6 +17,7 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+dist-inject
 *.local
 
 # env files (can opt-in for committing if needed)

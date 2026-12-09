@@ -494,7 +494,12 @@ fn build_init_script(label: &str) -> String {
   setInterval(scanAudioState, 1000);
 })();
 "#;
-    script.replace("__HDM_LABEL_PLACEHOLDER__", label)
+    let core = script.replace("__HDM_LABEL_PLACEHOLDER__", label);
+    // 页内嗅探浮层（apps/web browser-inject → dist-inject → generated/）
+    let overlay = include_str!("../../generated/sniff-overlay.js");
+    format!(
+        "{core}\n{overlay}\ntry{{window.__HDM_MOUNT_SNIFF_OVERLAY__&&window.__HDM_MOUNT_SNIFF_OVERLAY__({label:?})}}catch(e){{console.warn('[HDM] sniff mount',e)}}"
+    )
 }
 
 #[tauri::command]

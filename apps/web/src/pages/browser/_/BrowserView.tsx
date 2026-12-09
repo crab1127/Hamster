@@ -16,6 +16,8 @@ import {
   normalizeWebUrl,
   resolveNonUrlToSearch,
 } from "./history/address";
+import { useSniffIngest } from "./useSniffIngest";
+import { useCaptureBridge } from "./useCaptureBridge";
 
 type ChromeMeta = {
   address: string;
@@ -48,6 +50,9 @@ export function BrowserView({ moduleActive = true }: { moduleActive?: boolean })
 
   const [chromeByTab, setChromeByTab] = useState<Record<string, ChromeMeta>>({});
   const [homeAddress, setHomeAddress] = useState("");
+
+  useSniffIngest();
+  useCaptureBridge();
 
   useEffect(() => {
     ensureBrowserActiveTab();

@@ -3,6 +3,7 @@
 //! - 选路径 / 资源管理器定位 / 系统通知（素材库）
 //! - 嵌入式浏览器 WebView（`webview_cmd`）
 
+pub mod capture_cmd;
 pub mod webview_cmd;
 
 use std::path::PathBuf;
