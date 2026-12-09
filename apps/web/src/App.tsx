@@ -3,8 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@hdm/ui/components/toast";
 import { TooltipProvider } from "@hdm/ui/components/tooltip";
 import { AppRouter } from "@/router/appRouter.tsx";
-import { ThemeProvider } from "@/features/theme/ThemeProvider";
-import { DesktopFrame } from "@/features/desktop/DesktopFrame";
+import { ThemeProvider } from "@/theme/ThemeProvider";
 import { isTauri } from "@/lib/env";
 
 const pages = import.meta.glob("./pages/**/*.tsx", { eager: false });
@@ -14,7 +13,7 @@ const queryClient = new QueryClient();
 const Router = isTauri() ? HashRouter : BrowserRouter;
 
 const defaultPage = {
-  index: "/index",
+  index: "/assets",
   login: "/login",
   403: "/403",
   404: "/404",
@@ -26,11 +25,9 @@ function App() {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <Toaster>
-            <DesktopFrame>
-              <Router>
-                <AppRouter pages={pages} defaultPage={defaultPage} />
-              </Router>
-            </DesktopFrame>
+            <Router>
+              <AppRouter pages={pages} defaultPage={defaultPage} />
+            </Router>
           </Toaster>
         </TooltipProvider>
       </QueryClientProvider>

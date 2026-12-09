@@ -1,0 +1,813 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  FolderOpen,
+  Globe2,
+  ImageOff,
+  Loader2,
+  MousePointerClick,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@hdm/ui/components/alert-dialog";
+import { Button } from "@hdm/ui/components/button";
+import { assetsApi, tagsApi } from "@/api/assets";
+import type { AssetDTO, TagDTO } from "@/api/types";
+import { AssetPlayer, type SeekRequest } from "@/pages/assets/_/AssetPlayer";
+import { ClipMarkdown } from "@/pages/assets/_/ClipMarkdown";
+import { useAsset } from "@/pages/assets/_/hooks";
+import { TagPicker } from "@/pages/assets/_/tags/TagPicker";
+import { isDesktop, revealPath } from "@/lib/desktop";
+import { describeError } from "@/lib/errors";
+import { formatBytes, formatDate, formatDuration } from "@/lib/format";
+
+const STATUS_OPTIONS = [
+  { value: 0, label: "未使用" },
+  { value: 1, label: "已使用" },
+  { value: 2, label: "已导出" },
+];
+
+interface AssetDetailDrawerProps {
+  /** null 表示关闭。 */
+  assetId: string | null;
+  /** 当前列表顺序，用来做 ←/→ 切换。 */
+  orderedIds: string[];
+  onNavigate: (id: string) => void;
+  onClose: () => void;
+  baseUrl?: string;
+  tags: TagDTO[];
+  /** 以当前素材找相似（G2）。 */
+  onFindSimilar?: (assetId: string) => void;
+  /** 字幕检索命中后要跳转的时间点（迭代 21）。 */
+  seek?: SeekRequest | null;
+}
+
+function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex gap-3 py-1 text-[11px] leading-5">
+      <span className="w-[68px] shrink-0 text-muted-foreground/80">{label}</span>
+      <span className="min-w-0 flex-1 break-all">{children}</span>
+    </div>
+  );
+}
+
+const STAR_VALUES = [1, 2, 3, 4, 5];
+
+/** 1–5 星评分。点同一颗星 = 清除（与服务端「0 表示清除」一致）。 */
+function RatingStars({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: number;
+  disabled?: boolean;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <div className="flex items-center gap-0.5" role="group" aria-label="评分">
+      {STAR_VALUES.map((star) => {
+        const active = star <= value;
+        return (
+          <button
+            key={star}
+            type="button"
+            data-testid={`asset-rating-${star}`}
+            aria-label={`${star} 星`}
+            aria-pressed={active}
+            title={active ? "点同一颗星可清除评分" : `打 ${star} 星`}
+            disabled={disabled}
+            onClick={() => onChange(star === value ? 0 : star)}
+            className="p-0.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+          >
+            <Star
+              className={active ? "size-4 fill-amber-400 text-amber-500" : "size-4"}
+              aria-hidden
+            />
+          </button>
+        );
+      })}
+      {value > 0 ? (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onChange(0)}
+          className="ml-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+        >
+          清除
+        </button>
+      ) : (
+        <span className="ml-1 text-[11px] text-muted-foreground">未评分</span>
+      )}
+    </div>
+  );
+}
+
+/** 来源链接只认 http(s)：与服务端 `normalize_source_url` 同规则，先拦一道再发请求。 */
+function isHttpUrl(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return lower.startsWith("http://") || lower.startsWith("https://");
+}
+
+/** 声道数 → 人话。 */
+function channelLabel(channels: number): string {
+  if (channels === 1) {
+    return "单声道";
+  }
+  if (channels === 2) {
+    return "立体声";
+  }
+  return `${channels} 声道`;
+}
+
+/** 详情抽屉：大图 + 元数据 + 标签 + 状态/来源 + 定位文件。 */
+export function AssetDetailDrawer({
+  assetId,
+  orderedIds,
+  onNavigate,
+  onClose,
+  baseUrl,
+  tags,
+  onFindSimilar,
+  seek,
+}: AssetDetailDrawerProps) {
+  const queryClient = useQueryClient();
+  const asset = useAsset(assetId);
+  const [broken, setBroken] = useState(false);
+  const [sourceDraft, setSourceDraft] = useState("");
+  const [sourceUrlDraft, setSourceUrlDraft] = useState("");
+  const [descriptionDraft, setDescriptionDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  /** 转写的缺依赖提示（no_tool / no_model）或服务端补充说明。 */
+  const [transcribeHint, setTranscribeHint] = useState<string | null>(null);
+
+  const subtitleTracks = useQuery({
+    queryKey: ["subtitles", assetId],
+    queryFn: () => assetsApi.subtitles(assetId as string),
+    enabled: Boolean(assetId),
+  });
+
+  const transcribeStatus = useQuery({
+    queryKey: ["subtitles", "transcribe", assetId],
+    queryFn: ({ signal }) => assetsApi.transcribeStatus(assetId as string, signal),
+    enabled: Boolean(assetId),
+    refetchInterval: (query) => {
+      const state = query.state.data?.state;
+      return state === "pending" || state === "running" ? 2000 : false;
+    },
+    retry: false,
+  });
+
+  const current: AssetDTO | undefined = asset.data;
+  const availableTags = tags.filter(
+    (tag) => !(current?.tags ?? []).some((owned) => owned.id === tag.id),
+  );
+
+  // 换素材时重置派生状态：渲染期同步比 effect 少一轮渲染，也不会闪旧图。
+  const [loadedId, setLoadedId] = useState(assetId);
+  if (loadedId !== assetId) {
+    setLoadedId(assetId);
+    setBroken(false);
+    setError(null);
+    setConfirmDelete(false);
+    setTranscribeHint(null);
+    setSourceDraft(current?.platform_source ?? "");
+    setSourceUrlDraft(current?.source_url ?? "");
+    setDescriptionDraft(current?.description ?? "");
+  }
+
+  // 详情异步回来后同步草稿（换素材时 current 可能还是旧的）。
+  useEffect(() => {
+    if (current && current.id === assetId) {
+      setSourceDraft(current.platform_source ?? "");
+      setSourceUrlDraft(current.source_url ?? "");
+      setDescriptionDraft(current.description ?? "");
+    }
+  }, [assetId, current]);
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["assets"] });
+  };
+
+  const attachMutation = useMutation({
+    mutationFn: (tagIds: string[]) => tagsApi.attach(assetId as string, tagIds),
+    onSuccess: refresh,
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const detachMutation = useMutation({
+    mutationFn: (tagId: string) => tagsApi.detach(assetId as string, tagId),
+    onSuccess: refresh,
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: (patch: {
+      usage_status?: number;
+      platform_source?: string;
+      description?: string;
+      source_url?: string;
+      rating?: number;
+    }) => assetsApi.update(assetId as string, patch),
+    onSuccess: refresh,
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const fetchSubtitleMutation = useMutation({
+    mutationFn: () => assetsApi.fetchSubtitles(assetId as string),
+    onSuccess: (result) => {
+      if (result.status === "none") {
+        setError("原站这个视频没有字幕；可以点「本地转写」用本地模型生成。");
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ["subtitles", assetId] });
+    },
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  /** 本地 whisper 转写：只入队，状态靠下面的轮询跟进（迭代 22 / D-069）。 */
+  const transcribeMutation = useMutation({
+    mutationFn: () => assetsApi.transcribeSubtitles(assetId as string),
+    onSuccess: (result) => {
+      setError(null);
+      setTranscribeHint(result.message ?? null);
+      void transcribeStatus.refetch();
+    },
+    onError: (cause) => setError(describeError(cause)),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => assetsApi.remove(assetId as string),
+    onSuccess: () => {
+      setConfirmDelete(false);
+      refresh();
+      onClose();
+    },
+    onError: (cause) => {
+      setConfirmDelete(false);
+      setError(describeError(cause));
+    },
+  });
+
+  // 转写完成后字幕轨才出现；按 state / finished_at 变化触发，别让 2s 轮询反复刷列表。
+  useEffect(() => {
+    if (transcribeStatus.data?.state === "done") {
+      void queryClient.invalidateQueries({ queryKey: ["subtitles", assetId] });
+    }
+  }, [
+    transcribeStatus.data?.state,
+    transcribeStatus.data?.finished_at,
+    assetId,
+    queryClient,
+  ]);
+
+  const index = assetId ? orderedIds.indexOf(assetId) : -1;
+  const hasPrev = index > 0;
+  const hasNext = index >= 0 && index < orderedIds.length - 1;
+
+  // ←/→ 切换上一张/下一张；焦点在输入框里时不抢方向键。
+  useEffect(() => {
+    if (!assetId) {
+      return;
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+        return;
+      }
+      if (event.key === "ArrowLeft" && hasPrev) {
+        onNavigate(orderedIds[index - 1]);
+      }
+      if (event.key === "ArrowRight" && hasNext) {
+        onNavigate(orderedIds[index + 1]);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [assetId, hasNext, hasPrev, index, onNavigate, orderedIds]);
+
+  // 链接 / 摘录也是素材，只是没有文件：预览区与元数据都按种类换一套。
+  const kind = current?.kind ?? "file";
+  // 剪藏 = 有正文的链接素材：预览区直接渲染 markdown，而不是只显示网址。
+  const isClip = kind === "link" && Boolean(current?.content);
+  const isImage = current?.mime_type?.startsWith("image/") ?? false;
+  const extension = (current?.extension ?? "").toLowerCase();
+  const playable =
+    Boolean(current?.mime_type?.startsWith("video/") || current?.mime_type?.startsWith("audio/")) ||
+    ["mp4", "webm", "mkv", "mov", "avi", "m4v", "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"].includes(
+      extension,
+    );
+  const track = subtitleTracks.data?.[0];
+  const transcribeState = transcribeStatus.data?.state ?? "none";
+  const isTranscribing = transcribeState === "pending" || transcribeState === "running";
+  const transcribeLabel =
+    transcribeState === "pending"
+      ? "排队中…"
+      : transcribeState === "running"
+        ? "正在本地转写（几分钟，取决于时长）…"
+        : transcribeState === "done"
+          ? "已完成（字幕已生成）"
+          : transcribeState === "failed"
+            ? `失败：${transcribeStatus.data?.error ?? "未知原因"}`
+            : "未转写";
+
+  const kindLabel = kind === "file" ? "文件" : kind === "link" ? (isClip ? "剪藏" : "链接") : "摘录";
+
+  return (
+    <>
+      <aside className="flex w-[360px] shrink-0 flex-col border-l border-border bg-card">
+        {!assetId ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
+            <div className="grid size-12 place-items-center rounded-full bg-muted text-muted-foreground/50">
+              <MousePointerClick className="size-5" aria-hidden />
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs font-medium">未选择素材</p>
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                点网格里的任意一张查看大图、元数据与标签；选中后可用 ← → 连续切换。
+              </p>
+            </div>
+          </div>
+        ) : !current ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
+            <Loader2 className="size-5 animate-spin" aria-hidden />
+            <p className="text-[11px]">加载详情…</p>
+          </div>
+        ) : (
+          <>
+            <header className="flex h-[60px] shrink-0 items-center gap-1 border-b border-border px-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-semibold leading-tight">{current.file_name}</p>
+                <p className="mt-0.5 truncate text-[10px] leading-tight text-muted-foreground">
+                  {index >= 0 ? `${index + 1} / ${orderedIds.length}` : "素材详情"} · {kindLabel}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="上一张"
+                  disabled={!hasPrev}
+                  onClick={() => hasPrev && onNavigate(orderedIds[index - 1])}
+                >
+                  <ChevronLeft className="size-4" aria-hidden />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="下一张"
+                  disabled={!hasNext}
+                  onClick={() => hasNext && onNavigate(orderedIds[index + 1])}
+                >
+                  <ChevronRight className="size-4" aria-hidden />
+                </Button>
+                <Button variant="ghost" size="icon-sm" aria-label="关闭详情" onClick={onClose}>
+                  <X className="size-4" aria-hidden />
+                </Button>
+              </div>
+            </header>
+
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="px-3.5 pt-3.5">
+                <div
+                  className={`relative flex items-center justify-center overflow-hidden rounded-xl border border-border/70 bg-muted/50 ${
+                    isClip ? "h-72" : "h-52"
+                  }`}
+                >
+              {current && isClip ? (
+                <div className="h-full w-full overflow-y-auto p-4 text-left">
+                  <ClipMarkdown markdown={current.content ?? ""} baseUrl={baseUrl ?? null} />
+                </div>
+              ) : current && kind === "link" ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center">
+                  <Globe2 className="size-8 text-muted-foreground" aria-hidden />
+                  <p className="line-clamp-3 break-all text-[11px] text-muted-foreground">
+                    {current.file_path}
+                  </p>
+                  <Button
+                    size="sm"
+                    onClick={() => window.open(current.file_path, "_blank", "noreferrer")}
+                  >
+                    打开原页
+                  </Button>
+                </div>
+              ) : current && kind === "text" ? (
+                <div className="h-full w-full overflow-y-auto p-4">
+                  <p className="whitespace-pre-wrap break-all text-xs leading-5">
+                    {current.description}
+                  </p>
+                </div>
+              ) : current && baseUrl && playable ? (
+                <AssetPlayer asset={current} baseUrl={baseUrl} seek={seek ?? null} />
+              ) : current && baseUrl && current.has_thumbnail && !broken ? (
+                <img
+                  src={assetsApi.thumbnailUrl(baseUrl, current.id, "large")}
+                  alt={current.file_name}
+                  className="h-full w-full object-contain"
+                  onError={() => setBroken(true)}
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-1 text-muted-foreground">
+                  <ImageOff className="size-6" aria-hidden />
+                  <span className="text-[11px]">
+                    {current?.has_thumbnail ? "预览加载失败" : isImage ? "暂无预览" : "没有可预览的画面"}
+                  </span>
+                </div>
+              )}
+                </div>
+              </div>
+
+              <div className="space-y-5 px-4 py-4">
+              {error && <p className="text-[11px] text-destructive">{error}</p>}
+
+              <section>
+                <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
+                  元数据
+                </h3>
+                {kind === "file" ? (
+                  <>
+                    <MetaRow label="路径">{current?.file_path ?? "—"}</MetaRow>
+                    <MetaRow label="格式">
+                      {(current?.extension ?? "未知").toUpperCase()}
+                      {current?.mime_type ? ` · ${current.mime_type}` : ""}
+                    </MetaRow>
+                    {current?.capture_kind && (
+                      <MetaRow label="来源">
+                        {current.capture_kind === "page" ? "整页截图" : "区域截图"}
+                      </MetaRow>
+                    )}
+                    <MetaRow label="大小">{formatBytes(current?.file_size)}</MetaRow>
+                    <MetaRow label="尺寸">
+                      {current?.width && current?.height
+                        ? `${current.width} × ${current.height}`
+                        : "—"}
+                    </MetaRow>
+                    <MetaRow label="时长">
+                      {current?.duration_ms ? formatDuration(current.duration_ms) : "—"}
+                    </MetaRow>
+                    <MetaRow label="帧率">
+                      {current?.fps ? `${current.fps.toFixed(2)} fps` : "—"}
+                    </MetaRow>
+                  </>
+                ) : (
+                  <>
+                    <MetaRow label="类型">{kind === "link" ? "网页链接" : "摘录"}</MetaRow>
+                    <MetaRow label="网址">
+                      {current?.source_url ? (
+                        <a
+                          href={current.source_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="break-all underline"
+                        >
+                          {current.source_url}
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </MetaRow>
+                    {current?.content ? (
+                      <MetaRow label="正文">
+                        {current.content.replace(/\s/g, "").length} 字
+                      </MetaRow>
+                    ) : kind === "text" ? (
+                      <MetaRow label="字数">
+                        {(current?.description ?? "").replace(/\s/g, "").length} 字
+                      </MetaRow>
+                    ) : null}
+                  </>
+                )}
+                {current?.sample_rate ? (
+                  <MetaRow label="采样率">
+                    {(current.sample_rate / 1000).toFixed(1)} kHz
+                    {current.channels ? ` · ${channelLabel(current.channels)}` : ""}
+                  </MetaRow>
+                ) : null}
+                {playable ? (
+                  <>
+                    <MetaRow label="字幕">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span data-testid="asset-subtitle-summary">
+                          {track ? `${track.lang} · ${track.segment_count} 条` : "无"}
+                        </span>
+                        {current?.source_url ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            data-testid="asset-subtitle-fetch"
+                            disabled={fetchSubtitleMutation.isPending}
+                            onClick={() => {
+                              setError(null);
+                              fetchSubtitleMutation.mutate();
+                            }}
+                          >
+                            {fetchSubtitleMutation.isPending
+                              ? "拉取中…"
+                              : track
+                                ? "重新获取"
+                                : "获取字幕"}
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">
+                            没有来源链接，无法回原站拉字幕
+                          </span>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          data-testid="asset-subtitle-transcribe"
+                          disabled={transcribeMutation.isPending || isTranscribing}
+                          title="用本地 whisper.cpp 把音轨转成带时间轴的字幕"
+                          onClick={() => {
+                            setError(null);
+                            transcribeMutation.mutate();
+                          }}
+                        >
+                          {transcribeMutation.isPending || isTranscribing
+                            ? "转写中…"
+                            : track
+                              ? "重新转写"
+                              : "本地转写"}
+                        </Button>
+                      </span>
+                    </MetaRow>
+                    <MetaRow label="转写">
+                      <span
+                        data-testid="asset-transcribe-status"
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <span>{transcribeLabel}</span>
+                        {transcribeHint ? (
+                          <span className="text-destructive">{transcribeHint}</span>
+                        ) : null}
+                      </span>
+                    </MetaRow>
+                  </>
+                ) : null}
+                <MetaRow label="导入">{formatDate(current?.created_at)}</MetaRow>
+                {current?.color_palette && current.color_palette.length > 0 && (
+                  <MetaRow label="主色">
+                    <span className="flex flex-wrap items-center gap-1">
+                      {current.color_palette.map((color) => (
+                        <span
+                          key={color}
+                          title={color}
+                          className="size-4 rounded border border-border/60"
+                          style={{ backgroundColor: color }}
+                        />
+                      ))}
+                      <span className="text-[11px] text-muted-foreground">
+                        {current.color_dominant ?? current.color_palette[0]}
+                      </span>
+                    </span>
+                  </MetaRow>
+                )}
+              </section>
+
+              <section>
+                <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
+                  评分
+                </h3>
+                <RatingStars
+                  value={current?.rating ?? 0}
+                  disabled={!current || updateMutation.isPending}
+                  onChange={(next) => updateMutation.mutate({ rating: next })}
+                />
+              </section>
+
+              <section>
+                <div className="mb-1 flex items-center justify-between">
+                  <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">标签</h3>
+                  <TagPicker
+                    tags={availableTags}
+                    value={[]}
+                    label="添加"
+                    hint="点标签立即打上；要移除点下面的 ×。"
+                    onChange={(ids) => {
+                      if (ids.length > 0) {
+                        attachMutation.mutate(ids);
+                      }
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {(current?.tags ?? []).length === 0 && (
+                    <span className="text-[11px] text-muted-foreground">还没有标签</span>
+                  )}
+                  {(current?.tags ?? []).map((tag) => (
+                    <span
+                      key={tag.id}
+                      className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-1 text-[11px]"
+                    >
+                      <span
+                        className="size-2 rounded-full"
+                        style={{ backgroundColor: tag.color }}
+                        aria-hidden
+                      />
+                      {tag.name}
+                      <button
+                        type="button"
+                        aria-label={`移除标签 ${tag.name}`}
+                        disabled={detachMutation.isPending}
+                        onClick={() => detachMutation.mutate(tag.id)}
+                        className="text-muted-foreground hover:text-destructive disabled:opacity-40"
+                      >
+                        <X className="size-2.5" aria-hidden />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </section>
+
+              <section className="space-y-2">
+                <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
+                  描述
+                </h3>
+                <textarea
+                  aria-label="素材描述"
+                  rows={3}
+                  value={descriptionDraft}
+                  disabled={!current || updateMutation.isPending}
+                  placeholder="写一句备注，普通搜索也能搜到"
+                  onChange={(event) => setDescriptionDraft(event.target.value)}
+                  onBlur={() => {
+                    const next = descriptionDraft.trim();
+                    const previous = current?.description ?? "";
+                    if (next !== previous) {
+                      updateMutation.mutate({ description: next });
+                    }
+                  }}
+                  className="min-h-[4.5rem] w-full resize-y rounded-lg border border-input bg-background px-2.5 py-2 text-xs leading-5 outline-none transition-colors placeholder:text-muted-foreground/70 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                />
+              </section>
+
+              <section className="space-y-2">
+                <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
+                  状态与来源
+                </h3>
+                <label className="flex items-center gap-2 text-xs">
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">使用状态</span>
+                  <select
+                    aria-label="使用状态"
+                    value={current?.usage_status ?? 0}
+                    disabled={!current || updateMutation.isPending}
+                    onChange={(event) => updateMutation.mutate({ usage_status: Number(event.target.value) })}
+                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                  >
+                    {STATUS_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">平台来源</span>
+                  <input
+                    value={sourceDraft}
+                    aria-label="平台来源"
+                    placeholder="例如 小红书 / 抖音"
+                    onChange={(event) => setSourceDraft(event.target.value)}
+                    onBlur={() => {
+                      const next = sourceDraft.trim();
+                      if (next !== (current?.platform_source ?? "")) {
+                        updateMutation.mutate({ platform_source: next });
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                      }
+                    }}
+                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                  />
+                </div>
+                {kind === "file" ? (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">来源链接</span>
+                  <input
+                    value={sourceUrlDraft}
+                    aria-label="来源链接"
+                    data-testid="asset-source-url"
+                    placeholder="https://www.bilibili.com/video/…"
+                    onChange={(event) => setSourceUrlDraft(event.target.value)}
+                    onBlur={() => {
+                      const next = sourceUrlDraft.trim();
+                      if (next === (current?.source_url ?? "")) {
+                        return;
+                      }
+                      if (next !== "" && !isHttpUrl(next)) {
+                        setError("来源链接必须以 http:// 或 https:// 开头");
+                        return;
+                      }
+                      setError(null);
+                      updateMutation.mutate({ source_url: next });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                      }
+                    }}
+                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                  />
+                  {current?.source_url && (
+                    <a
+                      href={current.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="打开来源链接"
+                      data-testid="asset-source-open"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-input bg-background text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <ExternalLink className="size-3.5" aria-hidden />
+                    </a>
+                  )}
+                </div>
+                ) : null}
+              </section>
+
+              <section className="flex flex-wrap gap-2 border-t border-border/70 pt-3">
+                {isDesktop() && current && kind === "file" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void revealPath(current.file_path)}
+                  >
+                    <FolderOpen className="size-3.5" aria-hidden />
+                    定位文件
+                  </Button>
+                )}
+                {current && kind === "file" && onFindSimilar && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title="用当前素材的向量找相似图"
+                    onClick={() => onFindSimilar(current.id)}
+                  >
+                    找相似
+                  </Button>
+                )}
+                {current && (
+                  <a
+                    href={assetsApi.thumbnailUrl(baseUrl ?? "", current.id, "large")}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <ExternalLink className="size-3.5" aria-hidden />
+                    新窗口打开
+                  </a>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="ml-auto text-destructive hover:text-destructive"
+                  disabled={!current}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 className="size-3.5" aria-hidden />
+                  从库中移除
+                </Button>
+              </section>
+              </div>
+            </div>
+          </>
+        )}
+      </aside>
+
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>从库中移除「{current?.file_name}」？</AlertDialogTitle>
+            <AlertDialogDescription>
+              只移除索引，磁盘上的文件不会被删除；下次扫描会重新入库。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleteMutation.isPending}
+              onClick={() => deleteMutation.mutate()}
+            >
+              移除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}

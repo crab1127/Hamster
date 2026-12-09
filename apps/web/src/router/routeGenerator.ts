@@ -42,9 +42,14 @@ type ParsedRoute = {
   splat: SplatInfo | null;
   /** 0 = 最近祖先；N = 再跳过 N 个 layout；Infinity = 全部跳过。 */
   skipLayouts: number;
+  /**
+   * `foo/index.tsx` 剥掉 index 后 path 为 `/foo`。
+   * 若存在同路径 `_layout`，应挂成该 layout 的 index 子路由，而不是与 layout 抢同一 path。
+   */
+  dirIndex: boolean;
 };
 
-type PageRoute = AppRoute & { skipLayouts: number };
+type PageRoute = AppRoute & { skipLayouts: number; dirIndex?: boolean };
 
 /**
  * 获取所有页面文件并生成路由配置
@@ -79,8 +84,8 @@ export function generateRoutes(
   });
 
   // 页面挂到**最近的祖先布局**上，而不是只认直接父目录。
-  // 这样 `library/collections/[id].tsx` 即使中间没有 `collections/_layout.tsx`，
-  // 也能落在 `library/_layout.tsx` 的两栏壳里。
+  // 这样 `assets/collections/[id].tsx` 即使中间没有 `collections/_layout.tsx`，
+  // 也能落在根 `_layout.tsx` 的应用壳里。
   // `name.@.tsx` / `name.@N.tsx` 可按层跳过祖先布局，URL 不变。
   Object.keys(pageFiles).forEach((path) => {
     const loader = pageFiles[path];
@@ -88,7 +93,20 @@ export function generateRoutes(
     const page = createRouteFromPath(path, loader);
     const pagePath = page?.path;
     if (!page || !pagePath) return;
-    const { skipLayouts, ...route } = page;
+    const { skipLayouts, dirIndex, ...route } = page;
+
+    // 模块目录首页：`assets/index.tsx` + `assets/_layout.tsx` → layout 的 index 子路由。
+    if (dirIndex) {
+      const ownLayout = layoutRoutes.get(pagePath);
+      if (ownLayout) {
+        ensureChildren(ownLayout).push({
+          index: true,
+          element: route.element,
+        });
+        return;
+      }
+    }
+
     const ancestor = findAncestorLayout(pagePath, layoutRoutes, skipLayouts);
     if (ancestor) {
       const children = ensureChildren(ancestor.route);
@@ -118,6 +136,18 @@ export function generateRoutes(
   layoutRoutes.forEach((layoutRoute) => {
     const children = layoutRoute.children ?? [];
     if (children.length === 0) return;
+    // 已有真实 index 页（如 assets/index.tsx）时不要再塞导航占位。
+    if (children.some((child) => child.index)) return;
+
+    // 根布局若直接挂多个模块，不能按「第一个子路由」瞎跳（会跳到 collect 而不是素材）。
+    if ((layoutRoute.path === "/" || layoutRoute.path === undefined) && defaultHomePage) {
+      children.unshift({
+        index: true,
+        element: `navigate:${defaultHomePage}`,
+      });
+      return;
+    }
+
     // 动态段/通配不能当默认页：`navigate:/x/:id` 会跳到一个字面量坏链接。
     const target = children.find(
       (child): child is AppRoute & { path: string } =>
@@ -286,10 +316,18 @@ function parseRoutePath(
     return null;
   }
 
+  // `foo/index.tsx` → path `/foo` + dirIndex；有同路径 layout 时挂成 index 子路由。
+  let dirIndex = false;
+  if (!layout && !splat && segments[segments.length - 1] === "index") {
+    segments.pop();
+    dirIndex = true;
+  }
+
   return {
     path: segments.length === 0 ? "/" : `/${segments.join("/")}`,
     splat,
     skipLayouts,
+    dirIndex: layout ? false : dirIndex,
   };
 }
 
@@ -314,6 +352,9 @@ function routeFromParsed(
   };
   if (parsed.splat) {
     route.splat = parsed.splat;
+  }
+  if (parsed.dirIndex) {
+    route.dirIndex = true;
   }
   return route;
 }

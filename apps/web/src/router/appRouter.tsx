@@ -33,7 +33,7 @@ function RequiredSplat({ children }: { children: ReactNode }) {
  * 默认页重定向保留 query string。
  *
  * 素材库把搜索/筛选写进 URL（`?q=&type=...`），如果这里用裸路径重定向，
- * 打开 `/` 或复制带条件的链接会先跳一次 `/index`，参数被丢掉、筛选静默失效。
+ * 打开 `/` 或复制带条件的链接会先跳一次默认首页，参数被丢掉、筛选静默失效。
  */
 function RedirectKeepingSearch({ to }: { to: string }) {
   const location = useLocation();
@@ -104,13 +104,23 @@ function renderNestedRoute(
   index: number,
   defaultPage?: DefaultPage,
 ) {
-  if (route.index && isNavigateElement(route.element)) {
-    const redirectTo = route.element.replace("navigate:", "");
+  // 目录首页（如 collect/index.tsx）挂在模块 layout 下时是 `index: true`，必须传给 <Route index />。
+  if (route.index) {
+    if (isNavigateElement(route.element)) {
+      const redirectTo = route.element.replace("navigate:", "");
+      return (
+        <Route
+          key={`nested-index-${index}`}
+          index
+          element={<RedirectKeepingSearch to={redirectTo} />}
+        />
+      );
+    }
     return (
       <Route
-        key={route.path || `nested-index-${index}`}
+        key={`nested-index-${index}`}
         index
-        element={<RedirectKeepingSearch to={redirectTo} />}
+        element={pageElement(route, defaultPage)}
       />
     );
   }
