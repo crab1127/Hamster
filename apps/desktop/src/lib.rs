@@ -71,6 +71,15 @@ pub fn run() {
             commands::pick_assets,
             commands::reveal_path,
             commands::notify,
+            commands::webview_cmd::eval_in_webview,
+            commands::webview_cmd::set_embedded_webview_muted,
+            commands::webview_cmd::emit_new_window,
+            commands::webview_cmd::create_embedded_webview,
+            commands::webview_cmd::navigate_embedded_webview,
+            commands::webview_cmd::show_embedded_webview,
+            commands::webview_cmd::resize_embedded_webview,
+            commands::webview_cmd::hide_embedded_webview,
+            commands::webview_cmd::close_embedded_webview,
         ])
         .setup(|app| {
             // 托盘创建失败不应该拦住主窗口，记日志继续。

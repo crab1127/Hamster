@@ -114,10 +114,10 @@
 - 外层模块轨入口；路由 `/collect`（`pages/collect.tsx`）。
 - 关键词搜索与下载任务列表（迭代 18）；不再与素材库侧栏并存。
 
-### 3.2b 浏览器（占位）
+### 3.2b 浏览器
 
-- 外层模块轨入口；路由 `/brows`（`pages/brows.tsx`）。
-- 首版占位，引导使用浏览器扩展；应用内 WebView 后续再接。
+- 外层模块轨入口；路由 `/browser`（`pages/browser/`）。
+- 模块内 Tab + 地址栏 + 新标签页（搜索 / 快速访问）；桌面端嵌入式 WebView 打开网页。
 
 ### 3.3 回收站
 
@@ -154,7 +154,7 @@
 | 智能合集 | `/assets/collections/:id` | `pages/assets/collections/` |
 | 采集器 | `/collect` | `pages/collect/` |
 | 任务中心 | `/task` | `pages/task/` |
-| 浏览器 | `/brows` | `pages/brows/` |
+| 浏览器 | `/browser` | `pages/browser/` |
 | 设置 | `/settings` | `pages/settings/` |
 | 首页 | `/` → `/assets` | `App.tsx` defaultPage |
 

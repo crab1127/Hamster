@@ -1052,6 +1052,7 @@ dependencies = [
 name = "desktop"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "server",
  "tauri",
  "tauri-build",
@@ -1059,6 +1060,8 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]

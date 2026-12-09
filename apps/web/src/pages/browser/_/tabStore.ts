@@ -1,0 +1,218 @@
+/** 浏览器模块内 Tab 状态（首页 / 网页）。 */
+
+import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
+
+export type BrowserTabKind = "home" | "webview";
+
+export interface BrowserTab {
+  id: string;
+  kind: BrowserTabKind;
+  title: string;
+  closable: boolean;
+  url?: string;
+  faviconUrl?: string;
+  audioPlaying?: boolean;
+  audioMuted?: boolean;
+}
+
+interface BrowserTabStore {
+  tabs: BrowserTab[];
+  activeTabId: string;
+  openHomeTab: () => string;
+  openWebviewTab: (url: string, title?: string) => string;
+  closeTab: (id: string) => void;
+  setActive: (id: string) => void;
+  updateUrl: (id: string, url: string) => void;
+  updateTitle: (id: string, title: string) => void;
+  updateAudio: (id: string, audio: { playing: boolean; muted: boolean }) => void;
+  setMuted: (id: string, muted: boolean) => void;
+}
+
+const STORAGE_KEY = "hdm-assets:browser-tabs";
+
+/** 短时去重：JS emit + Rust on_new_window 可能连发同一 URL */
+const recentOpen = new Map<string, number>();
+const OPEN_DEDUP_MS = 600;
+
+function newId(prefix: string) {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function normalizeOpenKey(url: string): string {
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return url.trim();
+  }
+}
+
+function titleFromUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "") || url;
+  } catch {
+    return url.slice(0, 40) || "新标签页";
+  }
+}
+
+function faviconForUrl(url: string): string | undefined {
+  try {
+    const host = new URL(url).hostname;
+    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`;
+  } catch {
+    return undefined;
+  }
+}
+
+function makeHomeTab(): BrowserTab {
+  return {
+    id: newId("home"),
+    kind: "home",
+    title: "首页",
+    closable: true,
+  };
+}
+
+const initialHome = makeHomeTab();
+
+export const useBrowserTabStore = create<BrowserTabStore>()(
+  persist(
+    (set, get) => ({
+      tabs: [initialHome],
+      activeTabId: initialHome.id,
+
+      openHomeTab: () => {
+        const tab = makeHomeTab();
+        set((s) => ({
+          tabs: [...s.tabs, tab],
+          activeTabId: tab.id,
+        }));
+        return tab.id;
+      },
+
+      openWebviewTab: (url, title) => {
+        const key = normalizeOpenKey(url);
+        const now = Date.now();
+        const prevAt = recentOpen.get(key);
+        if (prevAt != null && now - prevAt < OPEN_DEDUP_MS) {
+          // 命中去重：激活已有同 URL Tab（若有），不新建
+          const existing = get().tabs.find(
+            (t) => t.kind === "webview" && t.url && normalizeOpenKey(t.url) === key,
+          );
+          if (existing) {
+            set({ activeTabId: existing.id });
+            return existing.id;
+          }
+          return get().activeTabId;
+        }
+        recentOpen.set(key, now);
+        for (const [k, at] of recentOpen) {
+          if (now - at > OPEN_DEDUP_MS * 4) recentOpen.delete(k);
+        }
+
+        const tab: BrowserTab = {
+          id: newId("browser"),
+          kind: "webview",
+          title: title?.trim() || titleFromUrl(url),
+          closable: true,
+          url,
+          faviconUrl: faviconForUrl(url),
+        };
+        set((s) => ({
+          tabs: [...s.tabs, tab],
+          activeTabId: tab.id,
+        }));
+        return tab.id;
+      },
+
+      closeTab: (id) => {
+        const { tabs, activeTabId } = get();
+        const idx = tabs.findIndex((t) => t.id === id);
+        if (idx < 0) return;
+        const nextTabs = tabs.filter((t) => t.id !== id);
+        if (nextTabs.length === 0) {
+          const home = makeHomeTab();
+          set({ tabs: [home], activeTabId: home.id });
+          return;
+        }
+        let nextActive = activeTabId;
+        if (activeTabId === id) {
+          const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)]!;
+          nextActive = fallback.id;
+        }
+        set({ tabs: nextTabs, activeTabId: nextActive });
+      },
+
+      setActive: (id) => {
+        if (!get().tabs.some((t) => t.id === id)) return;
+        set({ activeTabId: id });
+      },
+
+      updateUrl: (id, url) => {
+        set((s) => ({
+          tabs: s.tabs.map((t) =>
+            t.id === id
+              ? {
+                  ...t,
+                  url,
+                  faviconUrl: faviconForUrl(url) ?? t.faviconUrl,
+                  title: t.title === "新标签页" || !t.title ? titleFromUrl(url) : t.title,
+                }
+              : t,
+          ),
+        }));
+      },
+
+      updateTitle: (id, title) => {
+        const clean = title.trim();
+        if (!clean) return;
+        set((s) => ({
+          tabs: s.tabs.map((t) => (t.id === id ? { ...t, title: clean } : t)),
+        }));
+      },
+
+      updateAudio: (id, audio) => {
+        set((s) => ({
+          tabs: s.tabs.map((t) =>
+            t.id === id
+              ? { ...t, audioPlaying: audio.playing, audioMuted: audio.muted }
+              : t,
+          ),
+        }));
+      },
+
+      setMuted: (id, muted) => {
+        set((s) => ({
+          tabs: s.tabs.map((t) => (t.id === id ? { ...t, audioMuted: muted } : t)),
+        }));
+      },
+    }),
+    {
+      name: STORAGE_KEY,
+      storage: createJSONStorage(() => localStorage),
+      partialize: (s) => ({ tabs: s.tabs, activeTabId: s.activeTabId }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        if (!state.tabs.length) {
+          const home = makeHomeTab();
+          state.tabs = [home];
+          state.activeTabId = home.id;
+          return;
+        }
+        if (!state.tabs.some((t) => t.id === state.activeTabId)) {
+          state.activeTabId = state.tabs[0]!.id;
+        }
+      },
+    },
+  ),
+);
+
+/** 确保 hydrate 后有 activeTabId */
+export function ensureBrowserActiveTab() {
+  const s = useBrowserTabStore.getState();
+  if (!s.activeTabId && s.tabs[0]) {
+    useBrowserTabStore.setState({ activeTabId: s.tabs[0].id });
+  }
+}
