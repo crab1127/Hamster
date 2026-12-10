@@ -55,7 +55,7 @@ export function TagPicker({
         <div className="max-h-60 overflow-y-auto">
           {tags.length === 0 && (
             <p className="px-1 py-2 text-[11px] text-muted-foreground">
-              还没有标签。先去左侧「标签管理」建一个。
+              还没有标签。先到「标签管理」页批量添加。
             </p>
           )}
           {tags.map((tag) => {

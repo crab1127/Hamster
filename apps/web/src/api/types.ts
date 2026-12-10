@@ -42,6 +42,8 @@ export interface TagDTO {
   id: string;
   name: string;
   color: string;
+  /** 活跃素材关联数；列表接口返回，其它场景可能为 0。 */
+  asset_count?: number;
 }
 
 export interface CreateTagRequest {
@@ -56,6 +58,20 @@ export interface UpdateTagRequest {
 
 export interface AttachTagsRequest {
   tag_ids: string[];
+}
+
+export interface MergeTagsRequest {
+  source_ids: string[];
+  target_id: string;
+}
+
+export interface MergeTagsResponse {
+  moved: number;
+  deleted_sources: number;
+}
+
+export interface ClearTagAssociationsResponse {
+  cleared: number;
 }
 
 // ============ 素材 ============
@@ -440,6 +456,12 @@ export interface CollectSearchResponseDTO {
 export interface CollectStatusDTO {
   ready: boolean;
   ytdlp_version?: string;
+  /** aria2-next 可用（通用直链，迭代 30） */
+  aria2_ready?: boolean;
+  aria2_version?: string;
+  /** gallery-dl 可用（图集） */
+  gallerydl_ready?: boolean;
+  gallerydl_version?: string;
   ffmpeg_ready: boolean;
   download_dir: string;
   providers: string[];
@@ -467,6 +489,8 @@ export interface DownloadTaskDTO {
   duration_ms?: number;
   thumbnail_url?: string;
   quality: string;
+  /** `ytdlp`（默认）或 `aria2`（迭代 30） */
+  engine?: string;
   state: DownloadState;
   progress: number;
   bytes_downloaded: number;
@@ -490,8 +514,41 @@ export interface CreateDownloadRequest {
   duration_ms?: number;
   thumbnail_url?: string;
   quality?: string;
-  /** probe 返回的格式选择器（如 `137+ba`） */
+  /** probe 返回的格式选择器（如 `137+ba`）；图集整集用 `count:N` */
   format_id?: string;
+  /** ytdlp / aria2 / gallerydl */
+  engine?: string;
+}
+
+export interface ResolveDownloadRequest {
+  url: string;
+  quality?: string;
+}
+
+export interface ResolveDownloadResponse {
+  status: string;
+  message?: string | null;
+  engine?: string | null;
+  tasks: DownloadTaskDTO[];
+  asset_id?: string | null;
+  /** status=ready 时返回，供选择格式 / 图集项 */
+  probe?: ProbeResultDTO | null;
+}
+
+export interface CreateDirectDownloadsRequest {
+  urls: string[];
+}
+
+export interface SkippedDownloadDTO {
+  url: string;
+  reason: string;
+  asset_id?: string | null;
+  task_id?: string | null;
+}
+
+export interface CreateDirectDownloadsResponse {
+  tasks: DownloadTaskDTO[];
+  skipped: SkippedDownloadDTO[];
 }
 
 export interface ProbeFormatDTO {

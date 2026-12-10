@@ -48,6 +48,8 @@ pub const VIRTUAL_FOLDER_MEMBERS_PATH: &str = "/api/virtual-folders/{id}/members
 // ============ 标签 ============
 pub const TAGS_PATH: &str = "/api/tags";
 pub const TAG_BY_ID_PATH: &str = "/api/tags/{id}";
+pub const TAGS_MERGE_PATH: &str = "/api/tags/merge";
+pub const TAG_ASSOCIATIONS_PATH: &str = "/api/tags/{id}/associations";
 
 // ============ 智能集合 ============
 pub const COLLECTIONS_PATH: &str = "/api/collections";
@@ -65,6 +67,11 @@ pub const COLLECT_TASK_BY_ID_PATH: &str = "/api/collect/tasks/{id}";
 pub const COLLECT_TASK_PAUSE_PATH: &str = "/api/collect/tasks/{id}/pause";
 pub const COLLECT_TASK_RESUME_PATH: &str = "/api/collect/tasks/{id}/resume";
 pub const COLLECT_TASK_CANCEL_PATH: &str = "/api/collect/tasks/{id}/cancel";
+/// 采集页「解析」：直链走 aria2，页面链走 yt-dlp（迭代 30）。
+pub const COLLECT_RESOLVE_PATH: &str = "/api/collect/resolve";
+
+// ============ 通用直链下载（迭代 30） ============
+pub const DOWNLOADS_PATH: &str = "/api/downloads";
 
 // ============ 远程 URL 导入（迭代 20） ============
 pub const IMPORT_URL_PATH: &str = "/api/import/url";

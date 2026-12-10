@@ -15,9 +15,8 @@ import {
 import { collectionsApi } from "@/api/assets";
 import type { CollectionDTO } from "@/api/types";
 import { queryKeys } from "@/pages/assets/_/hooks";
-import { TagManager } from "@/pages/assets/_/tags/TagManager";
 import { FolderTree } from "./FolderTree";
-import { ASSETS_PATH, ASSETS_TRASH_PATH, collectionPath } from "@/pages/assets/_paths";
+import { ASSETS_PATH, ASSETS_TAGS_PATH, ASSETS_TRASH_PATH, collectionPath } from "@/pages/assets/_paths";
 import { describeError } from "@/lib/errors";
 
 /** 库导航行：选中态用强调色浅底 + 强调色文字，未选中只在悬停时浮起。 */
@@ -59,7 +58,6 @@ export function LibrarySidebar() {
   const [draftName, setDraftName] = useState("");
   const [pendingDelete, setPendingDelete] = useState<CollectionDTO | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tagsOpen, setTagsOpen] = useState(false);
 
   const refreshCollections = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.collections() });
@@ -103,7 +101,7 @@ export function LibrarySidebar() {
   const items = collections.data ?? [];
 
   return (
-    <aside className="flex w-62 shrink-0 flex-col border-r border-sidebar-border">
+    <aside className="flex h-full min-h-0 w-full flex-col bg-sidebar">
       <nav className="flex shrink-0 flex-col gap-0.5 px-2.5 pb-1 pt-2.5">
         <NavLink to={ASSETS_PATH} end className={({ isActive }) => navRowClass(isActive)}>
           {({ isActive }) => (
@@ -114,10 +112,15 @@ export function LibrarySidebar() {
             </>
           )}
         </NavLink>
-        <button type="button" onClick={() => setTagsOpen(true)} className={navRowClass(false)}>
-          <Tags className={iconClass(false)} aria-hidden />
-          标签管理
-        </button>
+        <NavLink to={ASSETS_TAGS_PATH} end className={({ isActive }) => navRowClass(isActive)}>
+          {({ isActive }) => (
+            <>
+              <Tags className={iconClass(isActive)} aria-hidden />
+              标签管理
+              {isActive && <span className="sr-only">（当前）</span>}
+            </>
+          )}
+        </NavLink>
         <NavLink to={ASSETS_TRASH_PATH} end className={({ isActive }) => navRowClass(isActive)}>
           {({ isActive }) => (
             <>
@@ -226,8 +229,6 @@ export function LibrarySidebar() {
           );
         })}
       </div>
-
-      <TagManager open={tagsOpen} onOpenChange={setTagsOpen} />
 
       <AlertDialog
         open={Boolean(pendingDelete)}

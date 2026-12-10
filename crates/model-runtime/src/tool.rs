@@ -36,6 +36,8 @@ use crate::error::{ModelError, Result};
 pub const TOOL_FFMPEG: &str = "ffmpeg";
 pub const TOOL_YTDLP: &str = "yt-dlp";
 pub const TOOL_WHISPER: &str = "whisper";
+pub const TOOL_ARIA2: &str = "aria2-next";
+pub const TOOL_GALLERYDL: &str = "gallery-dl";
 
 /// gyan.dev 的 rolling 包：URL 永远指向最新，版本号藏在重定向后的文件名里。
 const FFMPEG_WINDOWS_ZIP: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
@@ -46,6 +48,12 @@ const YTDLP_TAG_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases
 const WHISPER_RELEASES_API: &str = "https://api.github.com/repos/ggml-org/whisper.cpp/releases";
 /// 往回翻多少个 release 找一个带 `whisper-bin-x64.zip` 的。
 const WHISPER_RELEASE_SCAN: u32 = 15;
+const ARIA2_LATEST_API: &str = "https://api.github.com/repos/AnInsomniacy/aria2-next/releases/latest";
+const ARIA2_TAG_API: &str = "https://api.github.com/repos/AnInsomniacy/aria2-next/releases/tags";
+/// gallery-dl 主站已迁到 Codeberg；GitHub 只留镜像公告。
+const GALLERYDL_LATEST_API: &str =
+    "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/latest";
+const GALLERYDL_TAG_API: &str = "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/tags";
 
 /// 探测版本 / 执行工具的进程超时。yt-dlp 是 PyInstaller 单文件，冷启要一两秒。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -58,22 +66,32 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 设置页要管的两件工具。
+/// 设置页要管的外部工具。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolId {
     Ffmpeg,
     YtDlp,
     Whisper,
+    Aria2,
+    GalleryDl,
 }
 
 impl ToolId {
-    pub const ALL: [ToolId; 3] = [ToolId::Ffmpeg, ToolId::YtDlp, ToolId::Whisper];
+    pub const ALL: [ToolId; 5] = [
+        ToolId::Ffmpeg,
+        ToolId::YtDlp,
+        ToolId::Whisper,
+        ToolId::Aria2,
+        ToolId::GalleryDl,
+    ];
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             TOOL_FFMPEG => Some(Self::Ffmpeg),
             TOOL_YTDLP => Some(Self::YtDlp),
             TOOL_WHISPER => Some(Self::Whisper),
+            TOOL_ARIA2 => Some(Self::Aria2),
+            TOOL_GALLERYDL => Some(Self::GalleryDl),
             _ => None,
         }
     }
@@ -83,6 +101,8 @@ impl ToolId {
             Self::Ffmpeg => TOOL_FFMPEG,
             Self::YtDlp => TOOL_YTDLP,
             Self::Whisper => TOOL_WHISPER,
+            Self::Aria2 => TOOL_ARIA2,
+            Self::GalleryDl => TOOL_GALLERYDL,
         }
     }
 
@@ -91,6 +111,8 @@ impl ToolId {
             Self::Ffmpeg => "FFmpeg",
             Self::YtDlp => "yt-dlp",
             Self::Whisper => "whisper.cpp",
+            Self::Aria2 => "aria2-next",
+            Self::GalleryDl => "gallery-dl",
         }
     }
 
@@ -99,6 +121,8 @@ impl ToolId {
             Self::Ffmpeg => "视频 / 音频缩略图抽帧依赖；缺失时这类素材只会得到占位图。",
             Self::YtDlp => "从视频站点下载素材时使用（下载入口后续接入）。",
             Self::Whisper => "本地语音转写（ASR）：给没有字幕的视频/音频生成时间轴字幕。",
+            Self::Aria2 => "通用 HTTP(S) 直链下载（任意文件类型）；作为独立进程调用，GPL-2.0。",
+            Self::GalleryDl => "图集 / 漫画站批量抓取；解析后由你选择再下载，GPL-2.0。",
         }
     }
 
@@ -107,6 +131,8 @@ impl ToolId {
             Self::Ffmpeg => "LGPL/GPL（取决于构建）",
             Self::YtDlp => "Unlicense",
             Self::Whisper => "MIT",
+            Self::Aria2 => "GPL-2.0",
+            Self::GalleryDl => "GPL-2.0",
         }
     }
 
@@ -115,6 +141,8 @@ impl ToolId {
             Self::Ffmpeg => "https://ffmpeg.org",
             Self::YtDlp => "https://github.com/yt-dlp/yt-dlp",
             Self::Whisper => "https://github.com/ggml-org/whisper.cpp",
+            Self::Aria2 => "https://github.com/AnInsomniacy/aria2-next",
+            Self::GalleryDl => "https://codeberg.org/mikf/gallery-dl",
         }
     }
 
@@ -132,6 +160,8 @@ impl ToolId {
             Self::Ffmpeg => "ffmpeg",
             Self::YtDlp => "yt-dlp",
             Self::Whisper => "whisper-cli",
+            Self::Aria2 => "aria2-next",
+            Self::GalleryDl => "gallery-dl",
         }
     }
 
@@ -141,10 +171,14 @@ impl ToolId {
             Self::Ffmpeg => "-version",
             Self::YtDlp => "--version",
             Self::Whisper => "--version",
+            // aria2c / aria2-next：`-v` 打出版本后立刻退出。
+            Self::Aria2 => "-v",
+            Self::GalleryDl => "--version",
         }
     }
 
     /// yt-dlp 的资产名按平台区分；ffmpeg 只支持 Windows 的官方 zip。
+    /// aria2-next 资产名带版本号，用 [`Self::aria2_asset_suffix`] 在 release 里匹配。
     fn asset_name(self) -> &'static str {
         match self {
             Self::Ffmpeg => "ffmpeg-release-essentials.zip",
@@ -158,7 +192,39 @@ impl ToolId {
                 }
             }
             Self::Whisper => "whisper-bin-x64.zip",
+            Self::Aria2 => "",
+            Self::GalleryDl => {
+                if cfg!(windows) {
+                    "gallery-dl.exe"
+                } else {
+                    "gallery-dl.bin"
+                }
+            }
         }
+    }
+
+    /// aria2-next release 资产后缀（不含版本号前缀）。
+    fn aria2_asset_suffix(self) -> Option<&'static str> {
+        if !matches!(self, Self::Aria2) {
+            return None;
+        }
+        Some(if cfg!(windows) {
+            if cfg!(target_arch = "aarch64") {
+                "windows-arm64.exe"
+            } else {
+                "windows-x86_64.exe"
+            }
+        } else if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") {
+                "macos-arm64"
+            } else {
+                "macos-x86_64"
+            }
+        } else if cfg!(target_arch = "aarch64") {
+            "linux-aarch64"
+        } else {
+            "linux-x86_64"
+        })
     }
 
     /// 下载包是否需要解压。
@@ -180,6 +246,9 @@ impl ToolId {
             Self::Ffmpeg => cfg!(windows),
             Self::YtDlp => true,
             Self::Whisper => cfg!(windows),
+            Self::Aria2 => true,
+            // 官方只发 Windows exe 与 Linux bin；macOS 请用 pip / PATH。
+            Self::GalleryDl => cfg!(windows) || cfg!(target_os = "linux"),
         }
     }
 
@@ -541,6 +610,8 @@ impl ToolManager {
                 ToolId::YtDlp => fetch_ytdlp_release(&client, &proxy, None).await,
                 ToolId::Ffmpeg => fetch_ffmpeg_release(&client).await,
                 ToolId::Whisper => fetch_whisper_release(&client, &proxy).await,
+                ToolId::Aria2 => fetch_aria2_release(&client, &proxy, None).await,
+                ToolId::GalleryDl => fetch_gallerydl_release(&client, None).await,
             }
         })
         .await
@@ -557,7 +628,7 @@ impl ToolManager {
         if !id.supported() {
             return Err(ModelError::UnsupportedTool(id.as_str().to_string()));
         }
-        // yt-dlp 可以按 tag 回装；ffmpeg 是 rolling 包，只有最新版。
+        // yt-dlp / aria2-next 可以按 tag 回装；ffmpeg 是 rolling 包，只有最新版。
         if id.archive() && version.as_deref().is_some_and(|v| !v.trim().is_empty()) {
             return Err(ModelError::ReleaseUnavailable {
                 tool: id.as_str().to_string(),
@@ -684,6 +755,18 @@ async fn run_install(
                 .unwrap_or_default();
             let client = http_client()?;
             fetch_ytdlp_release(&client, &proxy, Some(tag)).await?
+        }
+        (ToolId::Aria2, Some(tag)) => {
+            let proxy = manager
+                .preferences()
+                .map(|p| p.github_proxy)
+                .unwrap_or_default();
+            let client = http_client()?;
+            fetch_aria2_release(&client, &proxy, Some(tag)).await?
+        }
+        (ToolId::GalleryDl, Some(tag)) => {
+            let client = http_client()?;
+            fetch_gallerydl_release(&client, Some(tag)).await?
         }
         _ => manager.check_latest(id).await?,
     };
@@ -1066,6 +1149,158 @@ pub fn apply_proxy(url: &str, proxy: &str) -> String {
     } else {
         url.to_string()
     }
+}
+
+async fn fetch_gallerydl_release(
+    client: &reqwest::Client,
+    tag: Option<&str>,
+) -> Result<ToolRelease> {
+    let url = match tag {
+        Some(tag) => format!("{GALLERYDL_TAG_API}/{}", encode_tag(tag)),
+        None => GALLERYDL_LATEST_API.to_string(),
+    };
+    // Codeberg 国内通常可达，不走 GitHub 加速前缀。
+    let response = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .await?
+        .error_for_status()?;
+    let json: serde_json::Value = response.json().await?;
+    pick_gallerydl_release(&json)
+}
+
+fn pick_gallerydl_release(json: &serde_json::Value) -> Result<ToolRelease> {
+    let version = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ModelError::ReleaseUnavailable {
+            tool: TOOL_GALLERYDL.to_string(),
+            reason: "Codeberg 响应里没有 tag_name".into(),
+        })?
+        .trim_start_matches('v')
+        .to_string();
+
+    let asset_name = ToolId::GalleryDl.asset_name();
+    let assets = json
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| ModelError::ReleaseUnavailable {
+            tool: TOOL_GALLERYDL.to_string(),
+            reason: "Codeberg 响应里没有 assets".into(),
+        })?;
+
+    let asset = assets
+        .iter()
+        .find(|asset| asset.get("name").and_then(|v| v.as_str()) == Some(asset_name))
+        .ok_or_else(|| ModelError::ReleaseUnavailable {
+            tool: TOOL_GALLERYDL.to_string(),
+            reason: format!("release {version} 里没有 {asset_name}"),
+        })?;
+
+    let download = asset
+        .get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ModelError::ReleaseUnavailable {
+            tool: TOOL_GALLERYDL.to_string(),
+            reason: "资产缺少下载地址".into(),
+        })?;
+
+    Ok(ToolRelease {
+        version,
+        url: download.to_string(),
+        size_bytes: asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+        sha256: None,
+        archive: false,
+        published_at: json
+            .get("published_at")
+            .or_else(|| json.get("created_at"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    })
+}
+
+async fn fetch_aria2_release(
+    client: &reqwest::Client,
+    proxy: &str,
+    tag: Option<&str>,
+) -> Result<ToolRelease> {
+    let url = match tag {
+        Some(tag) => format!("{ARIA2_TAG_API}/{}", encode_tag(tag)),
+        None => ARIA2_LATEST_API.to_string(),
+    };
+    let response = client
+        .get(apply_proxy(&url, proxy))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?
+        .error_for_status()?;
+    let json: serde_json::Value = response.json().await?;
+    pick_aria2_release(&json, proxy)
+}
+
+fn pick_aria2_release(json: &serde_json::Value, proxy: &str) -> Result<ToolRelease> {
+    let version = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ModelError::ReleaseUnavailable {
+            tool: TOOL_ARIA2.to_string(),
+            reason: "GitHub 响应里没有 tag_name".into(),
+        })?
+        .trim_start_matches('v')
+        .to_string();
+
+    let suffix = ToolId::Aria2.aria2_asset_suffix().ok_or_else(|| {
+        ModelError::ReleaseUnavailable {
+            tool: TOOL_ARIA2.to_string(),
+            reason: "当前平台没有对应的 aria2-next 资产".into(),
+        }
+    })?;
+
+    let assets = json
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| ModelError::ReleaseUnavailable {
+            tool: TOOL_ARIA2.to_string(),
+            reason: "GitHub 响应里没有 assets".into(),
+        })?;
+
+    let asset = assets
+        .iter()
+        .find(|asset| {
+            asset
+                .get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|name| name.starts_with("aria2-next-") && name.ends_with(suffix))
+        })
+        .ok_or_else(|| ModelError::ReleaseUnavailable {
+            tool: TOOL_ARIA2.to_string(),
+            reason: format!("release {version} 里没有 *-{suffix}"),
+        })?;
+
+    let download = asset
+        .get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ModelError::ReleaseUnavailable {
+            tool: TOOL_ARIA2.to_string(),
+            reason: "资产缺少下载地址".into(),
+        })?;
+
+    Ok(ToolRelease {
+        version,
+        url: apply_proxy(download, proxy),
+        size_bytes: asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+        sha256: asset
+            .get("digest")
+            .and_then(|v| v.as_str())
+            .and_then(|raw| raw.strip_prefix("sha256:"))
+            .map(|hex| hex.to_ascii_lowercase()),
+        archive: false,
+        published_at: json
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    })
 }
 
 async fn fetch_ytdlp_release(
@@ -1520,7 +1755,7 @@ mod tests {
         // ffmpeg / yt-dlp 仍然走「只抽一个可执行文件」的老路径。
         assert!(!ToolId::Ffmpeg.bundles_runtime());
         assert!(!ToolId::YtDlp.bundles_runtime());
-        assert_eq!(ToolId::ALL.len(), 3);
+        assert_eq!(ToolId::ALL.len(), 5);
     }
 
     #[test]
@@ -1583,6 +1818,31 @@ mod tests {
         let error = extract_bundle(&zip_path, "whisper-cli.exe", &dest).unwrap_err();
         assert!(error.to_string().contains("whisper-cli.exe"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pick_aria2_release_matches_platform_suffix() {
+        let json: serde_json::Value = serde_json::json!({
+            "tag_name": "v3.1.3",
+            "published_at": "2026-11-30T00:00:00Z",
+            "assets": [
+                {
+                    "name": "aria2-next-3.1.3-windows-x86_64.exe",
+                    "size": 17_000_000,
+                    "digest": "sha256:abcd",
+                    "browser_download_url": "https://github.com/AnInsomniacy/aria2-next/releases/download/v3.1.3/aria2-next-3.1.3-windows-x86_64.exe"
+                },
+                {
+                    "name": "aria2-next-3.1.3-linux-x86_64",
+                    "size": 18_000_000,
+                    "browser_download_url": "https://github.com/AnInsomniacy/aria2-next/releases/download/v3.1.3/aria2-next-3.1.3-linux-x86_64"
+                }
+            ]
+        });
+        let release = pick_aria2_release(&json, "").unwrap();
+        assert_eq!(release.version, "3.1.3");
+        assert!(release.url.contains("aria2-next-3.1.3-"));
+        assert!(!release.archive);
     }
 
     #[test]

@@ -20,6 +20,19 @@ const IMAGE_EXT: [&str; 8] = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff"
 /// 音频后缀：`formats` 为空时靠它判「纯音频直链」。
 const AUDIO_EXT: [&str; 6] = ["mp3", "m4a", "aac", "flac", "wav", "opus"];
 
+/// 通用直链后缀（迭代 30）：命中则走 aria2，不再问 yt-dlp。
+const DIRECT_FILE_EXT: [&str; 49] = [
+    // 图片
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "avif", "heic",
+    // 音视频
+    "mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "ts", "m4s",
+    "mp3", "m4a", "aac", "flac", "wav", "opus", "ogg",
+    // 文档 / 压缩包 / 其它二进制
+    "pdf", "zip", "rar", "7z", "gz", "tgz", "tar", "bz2", "xz",
+    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "mobi",
+    "exe", "dmg", "iso", "apk", "deb", "rpm",
+];
+
 fn has_ext(path: &str, extensions: &[&str]) -> bool {
     extensions.iter().any(|ext| {
         // B 站图床把裁剪参数写在扩展名后面：`cover.jpg@672w_378h_1c`。
@@ -37,6 +50,11 @@ fn path_of(url: &str) -> String {
 /// 图片地址判定。命中直接给 `route=import`，前端走同步导入。
 pub fn looks_like_image(url: &str) -> bool {
     has_ext(&path_of(url), &IMAGE_EXT)
+}
+
+/// 通用文件直链判定（迭代 30）。命中走 aria2，不跑 yt-dlp。
+pub fn looks_like_direct_file(url: &str) -> bool {
+    has_ext(&path_of(url), &DIRECT_FILE_EXT)
 }
 
 /// 跑一次解析。失败时返回一句可直接展示给用户的话。
@@ -240,6 +258,15 @@ mod tests {
         ));
         assert!(!looks_like_image("https://a.com/video.mp4"));
         assert!(!looks_like_image("https://a.com/page?id=1.jpg"));
+    }
+
+    #[test]
+    fn direct_file_ext_routes_to_aria2() {
+        assert!(looks_like_direct_file("https://cdn.example.com/a/file.PDF?x=1"));
+        assert!(looks_like_direct_file("https://cdn.example.com/v/clip.mp4"));
+        assert!(looks_like_direct_file("https://cdn.example.com/pkg.zip"));
+        assert!(!looks_like_direct_file("https://www.bilibili.com/video/BV1xx"));
+        assert!(!looks_like_direct_file("https://example.com/page?file=a.pdf"));
     }
 
     #[test]

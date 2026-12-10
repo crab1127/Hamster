@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Home, Plus, X } from "lucide-react";
 import { WindowControls } from "@/components/WindowControls";
 import { useBrowserTabStore, type BrowserTab } from "./tabStore";
+import { ModuleHeader } from "@/components";
 
 function TabFavicon({ tab }: { tab: BrowserTab }) {
   const [broken, setBroken] = useState(false);
@@ -57,7 +58,7 @@ function TabChip({
         }
       }}
       className={
-        "group relative flex h-7 max-w-45 min-w-24 shrink-0 cursor-default items-center gap-1.5 rounded-md px-2.5 text-[12px] transition-colors " +
+        "group relative flex h-7 max-w-45 min-w-10 shrink-0 cursor-default items-center gap-1.5 rounded-md px-2.5 text-[12px] transition-colors " +
         (active
           ? "bg-accent text-foreground"
           : "bg-transparent text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground")
@@ -90,10 +91,7 @@ export function TabStrip() {
   const openHomeTab = useBrowserTabStore((s) => s.openHomeTab);
 
   return (
-    <div
-      data-tauri-drag-region="deep"
-      className="flex h-9 shrink-0 gap-0.5 items-center"
-    >
+    <ModuleHeader>
       <div
         role="tablist"
         className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none"
@@ -121,7 +119,6 @@ export function TabStrip() {
           <Plus className="size-3.5" />
         </button>
       </div>
-      <WindowControls />
-    </div>
+    </ModuleHeader>
   );
 }

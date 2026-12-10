@@ -23,6 +23,9 @@ function ResizablePanel({ ...props }: ResizablePrimitive.PanelProps) {
   return <ResizablePrimitive.Panel data-slot="resizable-panel" {...props} />
 }
 
+/** 面板宽度持久化：配合 Group 的 defaultLayout / onLayoutChanged。 */
+const useDefaultLayout = ResizablePrimitive.useDefaultLayout
+
 function ResizableHandle({
   withHandle,
   className,
@@ -46,4 +49,9 @@ function ResizableHandle({
   )
 }
 
-export { ResizableHandle, ResizablePanel, ResizablePanelGroup }
+export {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  useDefaultLayout,
+}

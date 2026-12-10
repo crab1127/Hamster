@@ -117,9 +117,19 @@ pub struct CollectSearchResponseDTO {
 /// 采集域可达性：页面顶部用它决定「搜索」是否可点、下载目录在哪。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectStatusDTO {
-    /// yt-dlp 可用（缺失时搜索与下载都会被 409 挡住）。
+    /// yt-dlp 可用（缺失时搜索与站点页下载会被 409 挡住）。
     pub ready: bool,
     pub ytdlp_version: Option<String>,
+    /// aria2-next 可用（通用直链下载，迭代 30）。
+    #[serde(default)]
+    pub aria2_ready: bool,
+    #[serde(default)]
+    pub aria2_version: Option<String>,
+    /// gallery-dl 可用（图集解析，迭代 30）。
+    #[serde(default)]
+    pub gallerydl_ready: bool,
+    #[serde(default)]
+    pub gallerydl_version: Option<String>,
     pub ffmpeg_ready: bool,
     pub download_dir: String,
     pub providers: Vec<String>,
@@ -127,6 +137,30 @@ pub struct CollectStatusDTO {
     pub max_concurrent: u32,
     /// 已经是 `ready` 之外的状态时给一句人话（例如「先去设置页安装 yt-dlp」）。
     pub note: Option<String>,
+}
+
+/// 下载引擎（迭代 30）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadEngine {
+    Ytdlp,
+    Aria2,
+}
+
+impl DownloadEngine {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ytdlp => "ytdlp",
+            Self::Aria2 => "aria2",
+        }
+    }
+
+    pub fn parse_loose(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("aria2") => Self::Aria2,
+            _ => Self::Ytdlp,
+        }
+    }
 }
 
 /// 下载任务状态机：`queued → preparing → downloading → completed`，
@@ -168,6 +202,9 @@ pub struct DownloadTaskDTO {
     pub duration_ms: Option<i64>,
     pub thumbnail_url: Option<String>,
     pub quality: String,
+    /// `ytdlp`（默认）或 `aria2`（迭代 30）。
+    #[serde(default = "default_engine_ytdlp")]
+    pub engine: String,
     pub state: DownloadStateDto,
     /// 0.0..=1.0，**单调不减**（多格式文件的总量后到，不能让进度倒退）。
     pub progress: f32,
@@ -184,6 +221,55 @@ pub struct DownloadTaskDTO {
     pub created_at: String,
     pub updated_at: String,
     pub finished_at: Option<String>,
+}
+
+fn default_engine_ytdlp() -> String {
+    "ytdlp".to_string()
+}
+
+/// `POST /api/downloads`：批量贴 HTTP(S) 直链（迭代 30）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CreateDirectDownloadsRequest {
+    pub urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkippedDownloadDTO {
+    pub url: String,
+    pub reason: String,
+    #[serde(default)]
+    pub asset_id: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateDirectDownloadsResponse {
+    pub tasks: Vec<DownloadTaskDTO>,
+    pub skipped: Vec<SkippedDownloadDTO>,
+}
+
+/// `POST /api/collect/resolve`：解析并开始下载（采集页「下载」Tab）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResolveDownloadRequest {
+    pub url: String,
+    /// 站点页走 yt-dlp 时的画质；缺省 `best`。
+    #[serde(default)]
+    pub quality: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolveDownloadResponse {
+    /// `started`（直链已入队）/ `skipped` / `ready`（yt-dlp / gallery-dl 待用户选择）。
+    pub status: String,
+    pub message: Option<String>,
+    pub engine: Option<String>,
+    pub tasks: Vec<DownloadTaskDTO>,
+    #[serde(default)]
+    pub asset_id: Option<String>,
+    /// `status=ready` 时返回，供前端选格式 / 图集项后再建任务。
+    #[serde(default)]
+    pub probe: Option<ProbeResultDTO>,
 }
 
 /// 发起下载。二选一：`url`（直链）或 `video_id + provider`（搜索结果）。
@@ -209,8 +295,12 @@ pub struct CreateDownloadRequest {
     pub quality: Option<String>,
     /// 精确格式（迭代 23 / D-079）：probe 返回的 `format_id`，给了就覆盖 `quality`。
     /// 只接受 `[A-Za-z0-9._+-]`，不能以 `-` 开头——它会被拼进 `yt-dlp -f`。
+    /// gallery-dl 整集用 `__gallery__`；单图则是图片 URL。
     #[serde(default)]
     pub format_id: Option<String>,
+    /// `ytdlp`（默认）/ `aria2` / `gallerydl`。
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 // ============ 链接解析（迭代 23 / D-079） ============
@@ -223,6 +313,8 @@ pub enum ProbeKind {
     Audio,
     Image,
     Playlist,
+    /// gallery-dl 图集（多图）。
+    Gallery,
     Unknown,
 }
 
@@ -233,17 +325,19 @@ impl ProbeKind {
             Self::Audio => "audio",
             Self::Image => "image",
             Self::Playlist => "playlist",
+            Self::Gallery => "gallery",
             Self::Unknown => "unknown",
         }
     }
 }
 
-/// 前端据此选下载通道：`import` 走同步图片导入，`collect` 走 yt-dlp 任务。
+/// 前端据此选下载通道：`import` 同步图片；`collect` yt-dlp；`gallery` gallery-dl。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeRoute {
     Import,
     Collect,
+    Gallery,
 }
 
 impl ProbeRoute {
@@ -251,6 +345,7 @@ impl ProbeRoute {
         match self {
             Self::Import => "import",
             Self::Collect => "collect",
+            Self::Gallery => "gallery",
         }
     }
 }

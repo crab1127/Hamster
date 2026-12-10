@@ -1,6 +1,7 @@
 /** 素材模块路由：与 `pages/assets/**` 文件即路由一致。 */
 
 export const ASSETS_PATH = "/assets";
+export const ASSETS_TAGS_PATH = "/assets/tags";
 export const ASSETS_TRASH_PATH = "/assets/trash";
 export const ASSETS_FOLDERS_PATH = "/assets/folders";
 

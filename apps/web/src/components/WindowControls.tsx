@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { isTauri } from "@/lib/env";
+import { cn } from "cn";
 
 const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 
@@ -37,7 +38,7 @@ function WindowButton({
  * 窗口最小化 / 最大化 / 关闭。
  * 仅 Tauri（`decorations: false`）需要；浏览器端不渲染。
  */
-export function WindowControls() {
+export function WindowControls({className}: {className?: string}) {
   const [maximized, setMaximized] = useState(false);
   const desktop = isTauri();
 
@@ -89,7 +90,7 @@ export function WindowControls() {
   if (!desktop) return null;
 
   return (
-    <div className={`flex shrink-0 items-center ${isMac ? "pr-2" : ""}`}>
+    <div className={cn(`flex shrink-0 items-center`, className)}>
       <WindowButton label="最小化" onClick={minimize}>
         <Minus className="size-4" aria-hidden />
       </WindowButton>

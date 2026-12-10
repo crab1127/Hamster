@@ -165,7 +165,7 @@ export function ToolsSettings() {
           </Button>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          加速前缀只作用于 github.com 地址（yt-dlp 的安装包走这里）；ffmpeg 从上游直连下载。
+          加速前缀只作用于 github.com 地址（yt-dlp / aria2-next / whisper 的安装包走这里）；ffmpeg 从上游直连下载。
         </p>
       </div>
 
@@ -211,6 +211,20 @@ export function ToolsSettings() {
                   </p>
                   <p className="mt-1 text-[11px] text-muted-foreground">
                     {tool.description}
+                    {tool.license ? ` · ${tool.license}` : ""}
+                    {(tool.id === "aria2-next" || tool.id === "gallery-dl") && tool.homepage ? (
+                      <>
+                        {" · "}
+                        <a
+                          href={tool.homepage}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline underline-offset-2 hover:text-foreground"
+                        >
+                          源码
+                        </a>
+                      </>
+                    ) : null}
                   </p>
                   {tool.installed_path && (
                     <p

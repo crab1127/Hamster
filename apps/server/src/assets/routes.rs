@@ -23,8 +23,9 @@ use model_runtime::ToolId;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
     CaptureKind, CollectionDTO, ClipCreateResponse, CreateClipRequest, CreateCollectionRequest,
-    CreateLinkRequest, CreateTagRequest,
+    ClearTagAssociationsResponse, CreateLinkRequest, CreateTagRequest,
     CreateTextRequest, CreateVirtualFolderRequest, CreateWatchRootRequest, CreateWebAssetResponse,
+    MergeTagsRequest, MergeTagsResponse,
     DuplicateListResponse, FetchSubtitleResponse, ImportUrlRequest,
     ImportUrlResponse, ScanRequest, ScanResponse, ScanStatusResponse, ScreenshotCreateResponse,
     ScreenshotQuery, SearchIdsResponse,
@@ -42,8 +43,8 @@ use hdm_api_contract::{
     COLLECTIONS_PATH,
     COLLECTION_ASSETS_PATH, COLLECTION_BY_ID_PATH, EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH,
     SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
-    SUBTITLES_SEARCH_PATH, TAGS_PATH,
-    TAG_BY_ID_PATH,
+    SUBTITLES_SEARCH_PATH, TAGS_MERGE_PATH, TAGS_PATH,
+    TAG_ASSOCIATIONS_PATH, TAG_BY_ID_PATH,
     TASK_CANCEL_PATH, TASK_RETRY_PATH, TASKS_PATH,
     TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_PATH,
     VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH, VIRTUAL_FOLDER_MEMBERS_PATH,
@@ -118,7 +119,9 @@ pub fn router() -> Router<AppState> {
         .route(TRASH_ITEM_PATH, delete(purge_trash_item))
         // ============ 标签 ============
         .route(TAGS_PATH, get(list_tags).post(create_tag))
+        .route(TAGS_MERGE_PATH, post(merge_tags))
         .route(TAG_BY_ID_PATH, patch(update_tag).delete(delete_tag))
+        .route(TAG_ASSOCIATIONS_PATH, delete(clear_tag_associations))
         // ============ 智能集合 ============
         .route(
             COLLECTIONS_PATH,
@@ -632,6 +635,21 @@ async fn delete_tag(
 ) -> Result<StatusCode, ApiError> {
     tags::delete_tag(&state.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn merge_tags(
+    State(state): State<AppState>,
+    payload: Result<Json<MergeTagsRequest>, JsonRejection>,
+) -> Result<Json<MergeTagsResponse>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(tags::merge_tags(&state.db, request).await?))
+}
+
+async fn clear_tag_associations(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ClearTagAssociationsResponse>, ApiError> {
+    Ok(Json(tags::clear_tag_associations(&state.db, &id).await?))
 }
 
 async fn list_asset_tags(

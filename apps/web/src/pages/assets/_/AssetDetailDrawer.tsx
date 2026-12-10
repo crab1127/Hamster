@@ -328,7 +328,7 @@ export function AssetDetailDrawer({
 
   return (
     <>
-      <aside className="flex w-[360px] shrink-0 flex-col border-l border-border bg-card">
+      <aside className="flex h-full min-h-0 w-full flex-col bg-card">
         {!assetId ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
             <div className="grid size-12 place-items-center rounded-full bg-muted text-muted-foreground/50">

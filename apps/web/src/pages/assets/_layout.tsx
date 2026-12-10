@@ -1,13 +1,19 @@
 import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { Progress } from "@hdm/ui/components/progress";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  useDefaultLayout,
+} from "@hdm/ui/components/resizable";
 import { ModuleHeader } from "@/components/ModuleHeader";
+import { Content } from "@/components/content";
 import { useLiveEvents } from "@/live/useLiveEvents";
 import type { PageMeta } from "@/router/protectedRoute";
 import { FileDropLayer } from "./_/FileDropLayer";
 import { LibrarySidebar } from "./_/LibrarySidebar";
 import { ScanProvider, useScanContext } from "./_/ScanProvider";
-import { Content } from "@/components/content";
 
 /** 模块级缓存：侧栏切走后再回来，保留侧栏/列表滚动与扫描态。 */
 export const meta: PageMeta = {
@@ -86,19 +92,43 @@ function LiveHint() {
 }
 
 /**
- * 素材模块布局：顶栏 + Eagle 库侧栏 + 内容 Outlet + 扫描/拖放。
+ * 素材模块布局：顶栏 + 可拖拽三栏壳（库侧栏 | 内容 Outlet；右侧详情在 LibraryView）+ 扫描/拖放。
  */
 export default function AssetsLayout() {
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: "hdm-assets-shell",
+    onlySaveAfterUserInteractions: true,
+  });
+
   return (
     <ScanProvider>
       <ModuleHeader title="素材" />
-      <Content className="flex min-h-0 flex-1">
-        <LibrarySidebar />
-        <div className="relative flex min-w-0 flex-1 flex-col">
-          <Outlet />
-          <ScanToast />
-          <LiveHint />
-        </div>
+      <Content className="relative flex min-h-0 flex-1">
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="h-full min-h-0 w-full"
+          defaultLayout={defaultLayout}
+          onLayoutChanged={onLayoutChanged}
+        >
+          <ResizablePanel
+            id="assets-sidebar"
+            defaultSize={248}
+            minSize={180}
+            maxSize={400}
+            groupResizeBehavior="preserve-pixel-size"
+            className="min-h-0"
+          >
+            <LibrarySidebar />
+          </ResizablePanel>
+          <ResizableHandle withHandle />
+          <ResizablePanel id="assets-main" minSize={320} className="min-h-0">
+            <div className="relative flex h-full min-h-0 min-w-0 flex-col">
+              <Outlet />
+              <ScanToast />
+              <LiveHint />
+            </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
         <FileDropLayer />
       </Content>
     </ScanProvider>

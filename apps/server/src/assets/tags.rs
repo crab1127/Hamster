@@ -12,7 +12,10 @@
 
 use std::collections::HashSet;
 
-use hdm_api_contract::{CreateTagRequest, TagDTO, UpdateTagRequest};
+use hdm_api_contract::{
+    ClearTagAssociationsResponse, CreateTagRequest, MergeTagsRequest, MergeTagsResponse, TagDTO,
+    UpdateTagRequest,
+};
 use uuid::Uuid;
 
 use crate::{db::Db, error::ApiError, utils::now_rfc3339};
@@ -66,18 +69,25 @@ fn map_write_error(error: anyhow::Error) -> ApiError {
 
 pub async fn list_tags(db: &Db) -> anyhow::Result<Vec<TagDTO>> {
     // `color` 列允许 NULL（migration 里只有 DEFAULT），读取时兜底，避免 FromRow 失败。
-    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
-        "SELECT id, name, color FROM tags ORDER BY name COLLATE NOCASE, id",
+    // asset_count 只计未软删素材，和库列表可见范围一致。
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, i64)>(
+        "SELECT t.id, t.name, t.color,
+                (SELECT COUNT(*) FROM asset_tags at
+                 JOIN assets a ON a.id = at.asset_id AND a.deleted_at IS NULL
+                 WHERE at.tag_id = t.id) AS asset_count
+         FROM tags t
+         ORDER BY t.name COLLATE NOCASE, t.id",
     )
     .fetch_all(db.pool())
     .await?;
 
     Ok(rows
         .into_iter()
-        .map(|(id, name, color)| TagDTO {
+        .map(|(id, name, color, asset_count)| TagDTO {
             id,
             name,
             color: color.unwrap_or_else(|| DEFAULT_TAG_COLOR.to_string()),
+            asset_count,
         })
         .collect())
 }
@@ -105,7 +115,12 @@ pub async fn create_tag(db: &Db, request: CreateTagRequest) -> Result<TagDTO, Ap
     .await
     .map_err(map_write_error)?;
 
-    Ok(TagDTO { id, name, color })
+    Ok(TagDTO {
+        id,
+        name,
+        color,
+        asset_count: 0,
+    })
 }
 
 pub async fn update_tag(db: &Db, id: &str, request: UpdateTagRequest) -> Result<TagDTO, ApiError> {
@@ -161,6 +176,117 @@ pub async fn update_tag(db: &Db, id: &str, request: UpdateTagRequest) -> Result<
         id: id.to_string(),
         name: next_name,
         color: next_color,
+        asset_count: 0,
+    })
+}
+
+/// 只清关联、保留标签本身；受影响素材会重建 FTS。
+pub async fn clear_tag_associations(
+    db: &Db,
+    id: &str,
+) -> Result<ClearTagAssociationsResponse, ApiError> {
+    let tag_id = id.to_string();
+    let cleared = db
+        .write(move |pool| async move {
+            let exists: Option<(String,)> =
+                sqlx::query_as("SELECT id FROM tags WHERE id = ?")
+                    .bind(&tag_id)
+                    .fetch_optional(&pool)
+                    .await?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+
+            let asset_ids = search::asset_ids_with_tag_in(&pool, &tag_id).await?;
+            let result = sqlx::query("DELETE FROM asset_tags WHERE tag_id = ?")
+                .bind(&tag_id)
+                .execute(&pool)
+                .await?;
+            search::reindex_assets_in(&pool, &asset_ids).await?;
+            Ok(Some(result.rows_affected() as i64))
+        })
+        .await?;
+
+    match cleared {
+        Some(cleared) => Ok(ClearTagAssociationsResponse { cleared }),
+        None => Err(ApiError::TagNotFound),
+    }
+}
+
+/// 把 source 上的素材关联迁到 target，再删除 source 标签（级联清旧关联）。
+pub async fn merge_tags(
+    db: &Db,
+    request: MergeTagsRequest,
+) -> Result<MergeTagsResponse, ApiError> {
+    let target_id = request.target_id.trim().to_string();
+    if target_id.is_empty() {
+        return Err(ApiError::InvalidFilter);
+    }
+
+    let mut source_ids: Vec<String> = request
+        .source_ids
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty() && *id != target_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    source_ids.sort();
+
+    if source_ids.is_empty() {
+        return Err(ApiError::InvalidFilter);
+    }
+
+    get_tag(db, &target_id)
+        .await?
+        .ok_or(ApiError::TagNotFound)?;
+
+    for source_id in &source_ids {
+        get_tag(db, source_id)
+            .await?
+            .ok_or(ApiError::TagNotFound)?;
+    }
+
+    let merge_target = target_id.clone();
+    let merge_sources = source_ids.clone();
+    let (moved, deleted_sources) = db
+        .write(move |pool| async move {
+            let mut moved: i64 = 0;
+            let mut affected: HashSet<String> = HashSet::new();
+
+            for source_id in &merge_sources {
+                let asset_ids = search::asset_ids_with_tag_in(&pool, source_id).await?;
+                for asset_id in &asset_ids {
+                    let result = sqlx::query(
+                        "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?, ?)",
+                    )
+                    .bind(asset_id)
+                    .bind(&merge_target)
+                    .execute(&pool)
+                    .await?;
+                    moved += result.rows_affected() as i64;
+                    affected.insert(asset_id.clone());
+                }
+            }
+
+            let mut deleted_sources: i64 = 0;
+            for source_id in &merge_sources {
+                let result = sqlx::query("DELETE FROM tags WHERE id = ?")
+                    .bind(source_id)
+                    .execute(&pool)
+                    .await?;
+                deleted_sources += result.rows_affected() as i64;
+            }
+
+            let asset_ids: Vec<String> = affected.into_iter().collect();
+            search::reindex_assets_in(&pool, &asset_ids).await?;
+            Ok((moved, deleted_sources))
+        })
+        .await?;
+
+    Ok(MergeTagsResponse {
+        moved,
+        deleted_sources,
     })
 }
 
@@ -615,5 +741,79 @@ mod tests {
         let result = attach_tags(&fx.db, &asset_id, std::slice::from_ref(&tag.id)).await;
         assert!(matches!(result, Err(ApiError::AssetNotFound)));
         let _ = fx.dir;
+    }
+
+    #[tokio::test]
+    async fn list_tags_reports_active_asset_count() {
+        let fx = fixture().await;
+        let a = insert_asset(&fx.db, "a.png").await;
+        let b = insert_asset(&fx.db, "b.png").await;
+        let food = create_tag(&fx.db, create("美食", None)).await.unwrap();
+        create_tag(&fx.db, create("风景", None)).await.unwrap();
+        attach_tags(&fx.db, &a, std::slice::from_ref(&food.id))
+            .await
+            .unwrap();
+        attach_tags(&fx.db, &b, std::slice::from_ref(&food.id))
+            .await
+            .unwrap();
+
+        let tags = list_tags(&fx.db).await.unwrap();
+        let food_row = tags.iter().find(|tag| tag.name == "美食").unwrap();
+        let scenery = tags.iter().find(|tag| tag.name == "风景").unwrap();
+        assert_eq!(food_row.asset_count, 2);
+        assert_eq!(scenery.asset_count, 0);
+    }
+
+    #[tokio::test]
+    async fn clear_associations_keeps_tag() {
+        let fx = fixture().await;
+        let asset_id = insert_asset(&fx.db, "a.png").await;
+        let tag = create_tag(&fx.db, create("美食", None)).await.unwrap();
+        attach_tags(&fx.db, &asset_id, std::slice::from_ref(&tag.id))
+            .await
+            .unwrap();
+
+        let response = clear_tag_associations(&fx.db, &tag.id).await.unwrap();
+        assert_eq!(response.cleared, 1);
+        assert!(list_asset_tags(&fx.db, &asset_id).await.unwrap().is_empty());
+        assert_eq!(list_tags(&fx.db).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn merge_moves_associations_and_deletes_sources() {
+        let fx = fixture().await;
+        let a = insert_asset(&fx.db, "a.png").await;
+        let b = insert_asset(&fx.db, "b.png").await;
+        let food = create_tag(&fx.db, create("美食", None)).await.unwrap();
+        let dinner = create_tag(&fx.db, create("晚餐", None)).await.unwrap();
+        let target = create_tag(&fx.db, create("菜品", None)).await.unwrap();
+
+        attach_tags(&fx.db, &a, std::slice::from_ref(&food.id))
+            .await
+            .unwrap();
+        attach_tags(&fx.db, &b, &[dinner.id.clone(), target.id.clone()])
+            .await
+            .unwrap();
+
+        let response = merge_tags(
+            &fx.db,
+            MergeTagsRequest {
+                source_ids: vec![food.id.clone(), dinner.id.clone()],
+                target_id: target.id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.deleted_sources, 2);
+        assert_eq!(response.moved, 1, "b 已有 target，dinner→target 跳过；只新增 a");
+        let tags = list_tags(&fx.db).await.unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, "菜品");
+        assert_eq!(tags[0].asset_count, 2);
+
+        let a_tags = list_asset_tags(&fx.db, &a).await.unwrap();
+        assert_eq!(a_tags.len(), 1);
+        assert_eq!(a_tags[0].id, target.id);
     }
 }

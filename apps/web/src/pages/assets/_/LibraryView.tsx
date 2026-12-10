@@ -11,6 +11,12 @@ import {
   DialogTitle,
 } from "@hdm/ui/components/dialog";
 import { Button } from "@hdm/ui/components/button";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  useDefaultLayout,
+} from "@hdm/ui/components/resizable";
 import { collectionsApi, searchApi } from "@/api/assets";
 import { ApiError } from "@/api/client";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
@@ -440,9 +446,26 @@ export function LibraryView({ scope }: LibraryViewProps) {
     ? "描述文本语义只搜「描述」字段：没有命中说明素材没写描述，或描述里没有相近的说法"
     : "没有符合条件的素材";
 
+  // 详情栏开关会改 panel 集合；用 panelIds 分别记住「展开 / 收起」两套比例。
+  const libraryPanelIds = inspectorOpen
+    ? ["assets-library-main", "assets-library-detail"]
+    : ["assets-library-main"];
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: "hdm-assets-library",
+    panelIds: libraryPanelIds,
+    onlySaveAfterUserInteractions: true,
+  });
+
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden">
-      <main className="relative flex min-w-0 flex-1 flex-col">
+    <ResizablePanelGroup
+      key={libraryPanelIds.join(":")}
+      orientation="horizontal"
+      className="min-h-0 flex-1 overflow-hidden"
+      defaultLayout={defaultLayout}
+      onLayoutChanged={onLayoutChanged}
+    >
+      <ResizablePanel id="assets-library-main" minSize={360} className="min-h-0">
+      <main className="relative flex h-full min-h-0 min-w-0 flex-col">
       <header className="flex shrink-0 flex-col gap-2.5 bg-background/85 px-5 py-3">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div className="min-w-[180px] flex-1">
@@ -870,22 +893,35 @@ export function LibraryView({ scope }: LibraryViewProps) {
         </DialogContent>
       </Dialog>
       </main>
+      </ResizablePanel>
 
       {inspectorOpen && (
-        <AssetDetailDrawer
-          assetId={detailId}
-          orderedIds={orderedIds}
-          onNavigate={setDetailId}
-          onClose={() => setDetailId(null)}
-          baseUrl={baseUrl}
-          tags={tags}
-          seek={seekRequest}
-          onFindSimilar={(id) => {
-            setDetailId(null);
-            updateFilter({ similarTo: id, query: "", semantic: false });
-          }}
-        />
+        <>
+          <ResizableHandle withHandle />
+          <ResizablePanel
+            id="assets-library-detail"
+            defaultSize={360}
+            minSize={280}
+            maxSize={520}
+            groupResizeBehavior="preserve-pixel-size"
+            className="min-h-0"
+          >
+            <AssetDetailDrawer
+              assetId={detailId}
+              orderedIds={orderedIds}
+              onNavigate={setDetailId}
+              onClose={() => setDetailId(null)}
+              baseUrl={baseUrl}
+              tags={tags}
+              seek={seekRequest}
+              onFindSimilar={(id) => {
+                setDetailId(null);
+                updateFilter({ similarTo: id, query: "", semantic: false });
+              }}
+            />
+          </ResizablePanel>
+        </>
       )}
-    </div>
+    </ResizablePanelGroup>
   );
 }

@@ -13,6 +13,10 @@ pub const STATE_COMPLETED: &str = "completed";
 pub const STATE_FAILED: &str = "failed";
 pub const STATE_CANCELLED: &str = "cancelled";
 
+pub const ENGINE_YTDLP: &str = "ytdlp";
+pub const ENGINE_ARIA2: &str = "aria2";
+pub const ENGINE_GALLERYDL: &str = "gallerydl";
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TaskRow {
     pub id: String,
@@ -27,6 +31,8 @@ pub struct TaskRow {
     pub quality: String,
     /// probe 选定的格式选择器（迭代 23 / D-079），续传与重试都沿用它。
     pub format_id: Option<String>,
+    /// 下载引擎：`ytdlp`（默认）或 `aria2`（迭代 30 通用直链）。
+    pub engine: String,
     pub state: String,
     pub progress: f64,
     pub bytes_downloaded: i64,
@@ -55,6 +61,7 @@ pub struct NewTask {
     pub thumbnail_url: Option<String>,
     pub quality: String,
     pub format_id: Option<String>,
+    pub engine: String,
 }
 
 pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
@@ -63,8 +70,8 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         sqlx::query(
             "INSERT INTO download_tasks
                  (id, source, provider, video_id, url, title, uploader, duration_ms,
-                  thumbnail_url, quality, format_id, state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                  thumbnail_url, quality, format_id, engine, state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         )
         .bind(&task.id)
         .bind(&task.source)
@@ -77,6 +84,7 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         .bind(&task.thumbnail_url)
         .bind(&task.quality)
         .bind(&task.format_id)
+        .bind(&task.engine)
         .bind(&now)
         .bind(&now)
         .execute(&pool)
@@ -89,6 +97,19 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         Ok(row)
     })
     .await
+}
+
+/// 按 URL 找尚未终结的任务，避免同一直链反复入队。
+pub async fn find_active_by_url(db: &Db, url: &str) -> anyhow::Result<Option<TaskRow>> {
+    let row = sqlx::query_as::<_, TaskRow>(
+        "SELECT * FROM download_tasks
+         WHERE url = ? AND state NOT IN ('completed', 'failed', 'cancelled')
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(url)
+    .fetch_optional(db.pool())
+    .await?;
+    Ok(row)
 }
 
 /// 新任务在前（列表页要看最近的）。

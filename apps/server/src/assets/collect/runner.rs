@@ -1,4 +1,6 @@
 //! 下载任务的执行器：起 yt-dlp 进程、读进度、按控制位收尾（迭代 18 / D-061）。
+//!
+//! 迭代 30：`engine=aria2` 的任务交给 `aria2_runner`，本文件只跑 yt-dlp。
 
 use std::sync::Arc;
 
@@ -8,10 +10,19 @@ use tokio::{
     sync::OwnedSemaphorePermit,
 };
 
-use super::{task, CollectService};
+use super::{aria2_runner, gallery, task, CollectService};
 
 /// 拿一个已 `preparing` 的任务跑到底。返回时保证状态已落库、许可已释放。
 pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSemaphorePermit) {
+    if row.engine == task::ENGINE_ARIA2 {
+        aria2_runner::run(svc, row, permit).await;
+        return;
+    }
+    if row.engine == task::ENGINE_GALLERYDL {
+        gallery::run(svc, row, permit).await;
+        return;
+    }
+
     execute(svc, &row).await;
     svc.drop_control(&row.id);
     // 许可在函数末尾释放；随后立刻看看队列里还在排队的任务

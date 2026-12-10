@@ -3,13 +3,9 @@ import { Compass, Globe2, Layers, ListTodo, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { systemApi } from "@/api/assets";
 import { ThemeToggle } from "@/theme/ThemeProvider";
-import { ASSETS_PATH } from "@/pages/assets/_paths";
-import { BROWSER_PATH } from "@/pages/browser/_paths";
-import { COLLECT_PATH } from "@/pages/collect/_paths";
-import { SETTINGS_PATH } from "@/pages/settings/_paths";
-import { TASK_PATH } from "@/pages/task/_paths";
-import { useTaskBadge } from "@/pages/task/_/useTasks";
 import { KeepAliveOutlet } from "@/router/keepAlive";
+import { WindowControls } from "@/components";
+import { useTaskBadge } from "./task/_/useTasks";
 
 type ModuleId = "assets" | "collect" | "tasks" | "browser" | "settings";
 
@@ -19,10 +15,10 @@ const MODULES: Array<{
   label: string;
   icon: typeof Layers;
 }> = [
-  { id: "assets", to: ASSETS_PATH, label: "素材", icon: Layers },
-  { id: "collect", to: COLLECT_PATH, label: "采集器", icon: Globe2 },
-  { id: "tasks", to: TASK_PATH, label: "任务中心", icon: ListTodo },
-  { id: "browser", to: BROWSER_PATH, label: "浏览器", icon: Compass },
+  { id: "assets", to: '/assets', label: "素材", icon: Layers },
+  { id: "collect", to: '/collect', label: "采集器", icon: Globe2 },
+  { id: "tasks", to: '/tasks', label: "任务中心", icon: ListTodo },
+  { id: "browser", to: '/browser', label: "浏览器", icon: Compass },
 ];
 
 function pathMatches(pathname: string, base: string) {
@@ -30,10 +26,10 @@ function pathMatches(pathname: string, base: string) {
 }
 
 function resolveModule(pathname: string): ModuleId {
-  if (pathMatches(pathname, COLLECT_PATH)) return "collect";
-  if (pathMatches(pathname, TASK_PATH)) return "tasks";
-  if (pathMatches(pathname, BROWSER_PATH)) return "browser";
-  if (pathMatches(pathname, SETTINGS_PATH)) return "settings";
+  if (pathMatches(pathname, '/collect')) return "collect";
+  if (pathMatches(pathname, '/tasks')) return "tasks";
+  if (pathMatches(pathname, '/browser')) return "browser";
+  if (pathMatches(pathname, '/settings')) return "settings";
   return "assets";
 }
 
@@ -98,7 +94,7 @@ function ModuleRail() {
 
       <div className="mt-auto flex flex-col items-center gap-1">
         <NavLink
-          to={SETTINGS_PATH}
+          to={'/settings'}
           title="设置"
           aria-label="设置"
           className={railButtonClass(current === "settings")}
@@ -150,6 +146,7 @@ export default function RootLayout() {
     <div className="flex h-full overflow-hidden bg-background text-foreground">
       <ModuleRail />
       <div className="relative flex min-w-0 flex-1 flex-col">
+        <WindowControls className="absolute right-0 top-0" />
         <KeepAliveOutlet />
       </div>
     </div>

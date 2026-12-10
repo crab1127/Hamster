@@ -277,6 +277,11 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
     };
 
     let mut detail = Vec::new();
+    if task.engine == "aria2" {
+        detail.push("直链".to_string());
+    } else if task.engine == "gallerydl" {
+        detail.push("图集".to_string());
+    }
     if task.bytes_total > 0 {
         detail.push(format!(
             "{} / {}",

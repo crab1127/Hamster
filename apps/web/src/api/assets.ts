@@ -11,8 +11,11 @@ import type {
   BatchResponse,
   CollectionDTO,
   CreateCollectionRequest,
+  ClearTagAssociationsResponse,
   CreateTagRequest,
   CreateWatchRootRequest,
+  MergeTagsRequest,
+  MergeTagsResponse,
   DuplicateListResponse,
   HealthResponse,
   ScanRequest,
@@ -38,10 +41,14 @@ import type {
   UpdateModelPreferencesRequest,
   CollectSearchResponseDTO,
   CollectStatusDTO,
+  CreateDirectDownloadsRequest,
+  CreateDirectDownloadsResponse,
   CreateDownloadRequest,
   DownloadTaskDTO,
   ProbeRequest,
   ProbeResultDTO,
+  ResolveDownloadRequest,
+  ResolveDownloadResponse,
   InstallToolRequest,
   ToolPreferencesDTO,
   ToolReleaseDTO,
@@ -102,7 +109,9 @@ const PATHS = {
   assetTag: (id: string, tagId: string) =>
     `${PREFIX}/assets/${encodeURIComponent(id)}/tags/${encodeURIComponent(tagId)}`,
   tags: `${PREFIX}/tags`,
+  tagsMerge: `${PREFIX}/tags/merge`,
   tag: (id: string) => `${PREFIX}/tags/${encodeURIComponent(id)}`,
+  tagAssociations: (id: string) => `${PREFIX}/tags/${encodeURIComponent(id)}/associations`,
   collections: `${PREFIX}/collections`,
   collection: (id: string) => `${PREFIX}/collections/${encodeURIComponent(id)}`,
   collectionAssets: (id: string) => `${PREFIX}/collections/${encodeURIComponent(id)}/assets`,
@@ -132,6 +141,7 @@ const PATHS = {
   collect: `${PREFIX}/collect`,
   collectSearch: `${PREFIX}/collect/search`,
   collectProbe: `${PREFIX}/collect/probe`,
+  collectResolve: `${PREFIX}/collect/resolve`,
   collectTasks: `${PREFIX}/collect/tasks`,
   collectTask: (id: string) => `${PREFIX}/collect/tasks/${encodeURIComponent(id)}`,
   collectTaskPause: (id: string) =>
@@ -140,6 +150,7 @@ const PATHS = {
     `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/resume`,
   collectTaskCancel: (id: string) =>
     `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/cancel`,
+  downloads: `${PREFIX}/downloads`,
   scan: `${PREFIX}/assets/scan`,
   scanStatus: (scanId: string) =>
     `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/status`,
@@ -247,6 +258,12 @@ export const tagsApi = {
     apiFetch<TagDTO>(PATHS.tag(id), { method: "PATCH", body: patch }),
 
   remove: (id: string) => apiFetch<void>(PATHS.tag(id), { method: "DELETE" }),
+
+  merge: (request: MergeTagsRequest) =>
+    apiFetch<MergeTagsResponse>(PATHS.tagsMerge, { method: "POST", body: request }),
+
+  clearAssociations: (id: string) =>
+    apiFetch<ClearTagAssociationsResponse>(PATHS.tagAssociations(id), { method: "DELETE" }),
 
   attach: (assetId: string, tagIds: string[]) =>
     apiFetch<void>(PATHS.assetTags(assetId), {
@@ -426,6 +443,14 @@ export const collectApi = {
   /** 链接解析（yt-dlp -J），可能较慢。 */
   probe: (request: ProbeRequest) =>
     apiFetch<ProbeResultDTO>(PATHS.collectProbe, { method: "POST", body: request }),
+
+  /** 解析并开始下载：直链 → aria2，页面链 → yt-dlp（迭代 30）。 */
+  resolve: (request: ResolveDownloadRequest) =>
+    apiFetch<ResolveDownloadResponse>(PATHS.collectResolve, { method: "POST", body: request }),
+
+  /** 批量 HTTP(S) 直链下载（aria2）。 */
+  createDownloads: (request: CreateDirectDownloadsRequest) =>
+    apiFetch<CreateDirectDownloadsResponse>(PATHS.downloads, { method: "POST", body: request }),
 
   tasks: () => apiFetch<DownloadTaskDTO[]>(PATHS.collectTasks),
 

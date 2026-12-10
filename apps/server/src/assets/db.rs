@@ -142,7 +142,12 @@ pub async fn load_tags_for_assets(
         result
             .entry(asset_id)
             .or_default()
-            .push(TagDTO { id, name, color });
+            .push(TagDTO {
+                id,
+                name,
+                color,
+                asset_count: 0,
+            });
     }
     Ok(result)
 }
