@@ -1,7 +1,17 @@
+import { useKeepAliveActive } from "@/router/keepAlive";
+import { BrowserView } from "./_/BrowserView";
+import type { PageMeta } from "@/router/protectedRoute";
+
 /**
- * `/browser` —— 路由占位。
- * 实际 UI 由根布局 KeepAlive 的 BrowserView 渲染，避免切模块卸载导致 WebView 重载。
+ * `/browser` —— 浏览器主界面。
+ * 模块 `meta.keepAlive` 在 `_layout`；切走后由 KeepAliveOutlet 隐藏保留。
  */
 export default function BrowserPage() {
-  return null;
+  const moduleActive = useKeepAliveActive();
+  return <BrowserView moduleActive={moduleActive} />;
 }
+
+export const meta: PageMeta = {
+  title: '浏览器',
+  keepAlive: true,
+};

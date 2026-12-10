@@ -56,7 +56,7 @@ export function AddressBar({
   };
 
   return (
-    <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border/50 bg-background px-2.5">
+    <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border/50 px-2.5">
       <div className="flex items-center gap-0.5">
         <IconButton
           label="后退"

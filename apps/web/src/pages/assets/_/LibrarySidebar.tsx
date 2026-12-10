@@ -103,7 +103,7 @@ export function LibrarySidebar() {
   const items = collections.data ?? [];
 
   return (
-    <aside className="flex w-[248px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
+    <aside className="flex w-62 shrink-0 flex-col border-r border-sidebar-border">
       <nav className="flex shrink-0 flex-col gap-0.5 px-2.5 pb-1 pt-2.5">
         <NavLink to={ASSETS_PATH} end className={({ isActive }) => navRowClass(isActive)}>
           {({ isActive }) => (

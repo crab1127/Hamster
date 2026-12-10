@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@hdm/ui/components/toast";
 import { TooltipProvider } from "@hdm/ui/components/tooltip";
 import { AppRouter } from "@/router/appRouter.tsx";
+import { KeepAliveProvider } from "@/router/keepAlive";
 import { ThemeProvider } from "@/theme/ThemeProvider";
 import { isTauri } from "@/lib/env";
 
@@ -26,7 +27,9 @@ function App() {
         <TooltipProvider>
           <Toaster>
             <Router>
-              <AppRouter pages={pages} defaultPage={defaultPage} />
+              <KeepAliveProvider>
+                <AppRouter pages={pages} defaultPage={defaultPage} />
+              </KeepAliveProvider>
             </Router>
           </Toaster>
         </TooltipProvider>

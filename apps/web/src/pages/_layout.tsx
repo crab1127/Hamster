@@ -1,16 +1,15 @@
-import { useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import { Compass, Globe2, Layers, ListTodo, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { systemApi } from "@/api/assets";
 import { ThemeToggle } from "@/theme/ThemeProvider";
 import { ASSETS_PATH } from "@/pages/assets/_paths";
 import { BROWSER_PATH } from "@/pages/browser/_paths";
-import { BrowserView } from "@/pages/browser/_/BrowserView";
 import { COLLECT_PATH } from "@/pages/collect/_paths";
 import { SETTINGS_PATH } from "@/pages/settings/_paths";
 import { TASK_PATH } from "@/pages/task/_paths";
 import { useTaskBadge } from "@/pages/task/_/useTasks";
+import { KeepAliveOutlet } from "@/router/keepAlive";
 
 type ModuleId = "assets" | "collect" | "tasks" | "browser" | "settings";
 
@@ -62,7 +61,7 @@ function ModuleRail() {
 
   return (
     <aside
-      className="flex w-14 shrink-0 flex-col items-center border-r border-sidebar-border bg-sidebar py-2.5"
+      className="flex w-14 shrink-0 flex-col items-center py-2.5"
       aria-label="应用模块"
     >
       <nav className="flex flex-1 flex-col items-center gap-1">
@@ -143,37 +142,15 @@ function ModuleRail() {
 }
 
 /**
- * 根布局：全局模块轨 + 子模块 Outlet。
- * 浏览器模块 KeepAlive：切走只隐藏，原生 WebView 不销毁、不重载。
+ * 根布局：全局模块轨 + KeepAliveOutlet。
+ * 各模块通过 `meta.keepAlive` 缓存（含浏览器 WebView）。
  */
 export default function RootLayout() {
-  const location = useLocation();
-  const isBrowser = resolveModule(location.pathname) === "browser";
-  const [browserMounted, setBrowserMounted] = useState(isBrowser);
-
-  useEffect(() => {
-    if (isBrowser) setBrowserMounted(true);
-  }, [isBrowser]);
-
   return (
     <div className="flex h-full overflow-hidden bg-background text-foreground">
       <ModuleRail />
       <div className="relative flex min-w-0 flex-1 flex-col">
-        {/* 非浏览器：正常 Outlet；浏览器时不挂 Outlet，避免双份页面 */}
-        {!isBrowser ? <Outlet /> : null}
-
-        {browserMounted ? (
-          <div
-            className={
-              isBrowser
-                ? "flex h-full min-h-0 flex-1 flex-col overflow-hidden"
-                : "pointer-events-none invisible absolute inset-0 -z-10 overflow-hidden"
-            }
-            aria-hidden={!isBrowser}
-          >
-            <BrowserView moduleActive={isBrowser} />
-          </div>
-        ) : null}
+        <KeepAliveOutlet />
       </div>
     </div>
   );

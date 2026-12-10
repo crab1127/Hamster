@@ -8,6 +8,7 @@ import {
   SETTINGS_MODELS_HASH,
   SETTINGS_TOOLS_HASH,
 } from "@/pages/settings/_paths";
+import { Content } from "@/components/content";
 
 /**
  * 设置页：素材说明、模型管理、外部工具、重复文件。
@@ -29,7 +30,7 @@ export function SettingsView() {
   }, [location.hash]);
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col">
+    <Content className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
 
         <section className="border-b border-border/70 px-5 py-5">
@@ -75,6 +76,6 @@ export function SettingsView() {
           <DuplicatesView embedded />
         </section>
       </div>
-    </main>
+    </Content>
   );
 }

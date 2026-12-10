@@ -3,9 +3,16 @@ import { Outlet } from "react-router-dom";
 import { Progress } from "@hdm/ui/components/progress";
 import { ModuleHeader } from "@/components/ModuleHeader";
 import { useLiveEvents } from "@/live/useLiveEvents";
+import type { PageMeta } from "@/router/protectedRoute";
 import { FileDropLayer } from "./_/FileDropLayer";
 import { LibrarySidebar } from "./_/LibrarySidebar";
 import { ScanProvider, useScanContext } from "./_/ScanProvider";
+import { Content } from "@/components/content";
+
+/** 模块级缓存：侧栏切走后再回来，保留侧栏/列表滚动与扫描态。 */
+export const meta: PageMeta = {
+  keepAlive: true,
+};
 
 /** 扫描进度浮层：扫描中常驻，结束后 4s 自动收起（失败保留，等用户看到）。 */
 function ScanToast() {
@@ -84,18 +91,16 @@ function LiveHint() {
 export default function AssetsLayout() {
   return (
     <ScanProvider>
-      <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-        <ModuleHeader title="素材" />
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          <LibrarySidebar />
-          <div className="relative flex min-w-0 flex-1 flex-col">
-            <Outlet />
-            <ScanToast />
-            <LiveHint />
-          </div>
-          <FileDropLayer />
+      <ModuleHeader title="素材" />
+      <Content className="flex min-h-0 flex-1">
+        <LibrarySidebar />
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          <Outlet />
+          <ScanToast />
+          <LiveHint />
         </div>
-      </div>
+        <FileDropLayer />
+      </Content>
     </ScanProvider>
   );
 }

@@ -18,6 +18,7 @@ import {
 } from "./history/address";
 import { useSniffIngest } from "./useSniffIngest";
 import { useCaptureBridge } from "./useCaptureBridge";
+import { Content } from "@/components/content";
 
 type ChromeMeta = {
   address: string;
@@ -133,60 +134,62 @@ export function BrowserView({ moduleActive = true }: { moduleActive?: boolean })
     : (activeChrome?.address ?? activeTab?.url ?? "");
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+    <>
       <TabStrip />
-      <AddressBar
-        address={addressValue}
-        canGoBack={!!activeChrome?.canGoBack}
-        canGoForward={!!activeChrome?.canGoForward}
-        loading={!!activeChrome?.loading}
-        homeMode={isHome}
-        onAddressChange={(v) => {
-          if (isHome) setHomeAddress(v);
-          else activeChrome?.setAddress(v);
-        }}
-        onSubmit={(v) => {
-          if (isHome) {
-            openUrl(v);
-            return;
-          }
-          activeChrome?.navigate(v);
-        }}
-        onBack={() => activeChrome?.back()}
-        onForward={() => activeChrome?.forward()}
-        onReload={() => activeChrome?.reload()}
-      />
+      <Content className="flex min-h-0 flex-1 flex-col">
+        <AddressBar
+          address={addressValue}
+          canGoBack={!!activeChrome?.canGoBack}
+          canGoForward={!!activeChrome?.canGoForward}
+          loading={!!activeChrome?.loading}
+          homeMode={isHome}
+          onAddressChange={(v) => {
+            if (isHome) setHomeAddress(v);
+            else activeChrome?.setAddress(v);
+          }}
+          onSubmit={(v) => {
+            if (isHome) {
+              openUrl(v);
+              return;
+            }
+            activeChrome?.navigate(v);
+          }}
+          onBack={() => activeChrome?.back()}
+          onForward={() => activeChrome?.forward()}
+          onReload={() => activeChrome?.reload()}
+        />
 
-      <div className="relative min-h-0 flex-1">
-        {tabs.map((tab) => {
-          if (tab.kind === "home") {
-            const show = tab.id === activeTabId;
+        <div className="relative min-h-0 flex-1">
+          {tabs.map((tab) => {
+            if (tab.kind === "home") {
+              const show = tab.id === activeTabId;
+              return (
+                <div
+                  key={tab.id}
+                  className="absolute inset-0"
+                  style={{
+                    visibility: show ? "visible" : "hidden",
+                    pointerEvents: show ? "auto" : "none",
+                    zIndex: show ? 1 : 0,
+                  }}
+                >
+                  <NewTabPage onOpenUrl={openUrl} />
+                </div>
+              );
+            }
             return (
-              <div
+              <BrowserTabPane
                 key={tab.id}
-                className="absolute inset-0"
-                style={{
-                  visibility: show ? "visible" : "hidden",
-                  pointerEvents: show ? "auto" : "none",
-                  zIndex: show ? 1 : 0,
-                }}
-              >
-                <NewTabPage onOpenUrl={openUrl} />
-              </div>
+                tabId={tab.id}
+                initialUrl={tab.url || "about:blank"}
+                active={tab.id === activeTabId}
+                moduleActive={moduleActive}
+                onChrome={(meta) => onChrome(tab.id, meta)}
+              />
             );
-          }
-          return (
-            <BrowserTabPane
-              key={tab.id}
-              tabId={tab.id}
-              initialUrl={tab.url || "about:blank"}
-              active={tab.id === activeTabId}
-              moduleActive={moduleActive}
-              onChrome={(meta) => onChrome(tab.id, meta)}
-            />
-          );
-        })}
-      </div>
-    </div>
+          })}
+        </div>
+      </Content>
+    </>
   );
 }

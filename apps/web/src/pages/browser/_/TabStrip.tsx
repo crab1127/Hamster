@@ -57,9 +57,9 @@ function TabChip({
         }
       }}
       className={
-        "group relative flex h-8 max-w-[180px] min-w-[96px] shrink-0 cursor-default items-center gap-1.5 rounded-t-md px-2.5 text-[12px] transition-colors " +
+        "group relative flex h-7 max-w-45 min-w-24 shrink-0 cursor-default items-center gap-1.5 rounded-md px-2.5 text-[12px] transition-colors " +
         (active
-          ? "bg-background text-foreground"
+          ? "bg-accent text-foreground"
           : "bg-transparent text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground")
       }
     >
@@ -92,11 +92,15 @@ export function TabStrip() {
   return (
     <div
       data-tauri-drag-region="deep"
-      className="flex h-9 shrink-0 items-end gap-0.5 border-b border-border/60 bg-sidebar px-1.5 pt-1"
+      className="flex h-9 shrink-0 gap-0.5 items-center"
     >
       <div
         role="tablist"
-        className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto"
+        className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none"
+        onWheel={(e) => {
+          if (e.deltaY === 0) return;
+          e.currentTarget.scrollLeft += e.deltaY;
+        }}
       >
         {tabs.map((tab) => (
           <TabChip

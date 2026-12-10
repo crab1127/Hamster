@@ -22,6 +22,7 @@ import type {
 } from "@/api/types";
 import { describeError } from "@/lib/errors";
 import { formatBytes, formatDuration } from "@/lib/format";
+import { Content } from "@/components/content";
 
 const PROVIDERS = [
   { value: "bilibili", label: "B 站" },
@@ -221,7 +222,7 @@ export function CollectView() {
   };
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col">
+    <Content className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-start justify-between gap-4 bg-background/85 px-5 py-2.5">
         <p className="min-w-0 text-[11px] text-muted-foreground">
           {statusQuery.data
@@ -565,6 +566,6 @@ export function CollectView() {
           </ul>
         </section>
       </div>
-    </main>
+    </Content>
   );
 }

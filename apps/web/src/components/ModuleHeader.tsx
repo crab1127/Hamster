@@ -14,7 +14,7 @@ export function ModuleHeader({
   return (
     <header
       data-tauri-drag-region="deep"
-      className="flex h-9 shrink-0 select-none items-center bg-sidebar px-3 text-sidebar-foreground"
+      className="flex h-9 shrink-0 select-none items-center px-3"
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <span className="truncate text-[12px] font-semibold tracking-tight">{title}</span>

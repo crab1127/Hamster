@@ -3,12 +3,15 @@ import { Navigate, useLocation } from "react-router-dom";
 // import { redirectToLogin } from "@/lib/redirect-to-login";
 // import { useAuthStore } from "@/store/auth-store";
 import { LazyLoading } from "./lazy-loading";
+import { useKeepAliveActive, useKeepAliveReport } from "./keepAlive";
 
 export type PageMeta = {
   title?: string;
   login?: boolean;
   role?: string[];
   permissions?: string[];
+  /** 为 true 时，离开路由后由 KeepAliveOutlet 隐藏保留，不卸载。 */
+  keepAlive?: boolean;
 };
 
 type PageModule = {
@@ -62,6 +65,12 @@ export default function ProtectedRoute({
   const [page, setPage] = useState<LoadedPage>(() => emptyPage(path));
   const location = useLocation();
   const current = page.path === path ? page : emptyPage(path);
+  const keepAliveActive = useKeepAliveActive();
+  // 仅前台页计入「当前是否要 keep」；后台页已在离开时写入 include 名单。
+  useKeepAliveReport(
+    path || location.pathname,
+    Boolean(current.meta.keepAlive && current.component && keepAliveActive),
+  );
 
   useEffect(() => {
     let cancelled = false;
