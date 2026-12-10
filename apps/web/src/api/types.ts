@@ -205,7 +205,7 @@ export interface DuplicateListResponse {
   wasted_bytes: number;
 }
 
-// ============ 智能集合 ============
+/** 搜索/筛选条件：`POST /api/search` 与 `/api/search/ids` 共用。 */
 export interface FilterCondition {
   query?: string;
   tags?: string[];
@@ -231,22 +231,118 @@ export interface FilterCondition {
   similar_to_asset_id?: string;
 }
 
-export interface CollectionDTO {
+// ============ 画布（替代智能合集的入口） ============
+// 节点模型对齐 Obsidian Canvas / JSON Canvas：
+// `type` 只有四种，坐标与尺寸都显式存储，前端与服务端都不做自动布局。
+
+export interface BoardDTO {
   id: string;
   name: string;
-  filter: FilterCondition;
+  /** 节点数（不含 group 分组框）。 */
+  item_count: number;
   created_at: string;
   updated_at: string;
 }
 
-export interface CreateCollectionRequest {
-  name: string;
-  filter: FilterCondition;
+/** 节点引用的素材摘要：画布渲染用，随节点一起返回。 */
+export interface BoardAssetSummary {
+  id: string;
+  file_name: string;
+  kind: string;
+  extension?: string;
+  width?: number;
+  height?: number;
+  has_thumbnail: boolean;
+  source_url?: string;
 }
 
-export interface UpdateCollectionRequest {
+/** 节点类型：与 JSON Canvas 一致，只有这四种。 */
+export type BoardNodeType = "text" | "file" | "link" | "group";
+
+/** 连线锚点：节点的四条边。 */
+export type BoardEdgeSide = "top" | "right" | "bottom" | "left";
+/** 连线端点样式。 */
+export type BoardEdgeEnd = "none" | "arrow";
+
+export interface BoardNodeDTO {
+  id: string;
+  /** 服务端序列化成 `type`，与 JSON Canvas 的字段名一致。 */
+  type: BoardNodeType;
+  /** text 节点是正文；group 节点是分组标签；其余为空。 */
+  text?: string;
+  /** file / link 节点才带。 */
+  asset?: BoardAssetSummary;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  z: number;
+  color?: string;
+}
+
+export interface BoardEdgeDTO {
+  id: string;
+  source_node_id: string;
+  target_node_id: string;
+  from_side?: BoardEdgeSide;
+  to_side?: BoardEdgeSide;
+  from_end?: BoardEdgeEnd;
+  to_end?: BoardEdgeEnd;
+  label?: string;
+  color?: string;
+}
+
+export interface BoardDetailDTO {
+  board: BoardDTO;
+  nodes: BoardNodeDTO[];
+  edges: BoardEdgeDTO[];
+}
+
+export interface CreateBoardRequest {
+  name: string;
+}
+
+export interface UpdateBoardRequest {
   name?: string;
-  filter?: FilterCondition;
+}
+
+/** 新建节点：text 传 text，file / link 传 asset_id。 */
+export interface CreateBoardNodeRequest {
+  type: BoardNodeType;
+  text?: string;
+  asset_id?: string;
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  color?: string;
+}
+
+/** 改节点：字段全可选；`text: ""` 表示清空正文（缺省才是不改）。 */
+export interface UpdateBoardNodeRequest {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  text?: string;
+  color?: string;
+  z?: number;
+}
+
+/** 从素材批量导入为节点。 */
+export interface ImportBoardNodesRequest {
+  asset_ids: string[];
+}
+
+export interface CreateBoardEdgeRequest {
+  source_node_id: string;
+  target_node_id: string;
+  from_side?: BoardEdgeSide;
+  to_side?: BoardEdgeSide;
+  from_end?: BoardEdgeEnd;
+  to_end?: BoardEdgeEnd;
+  label?: string;
+  color?: string;
 }
 
 // ============ 搜索 ============

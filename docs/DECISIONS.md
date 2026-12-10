@@ -1052,6 +1052,54 @@ where
 
 ---
 
+## D-086 用「画板」替代「智能合集」入口：手动装素材、画布为主、列表为辅
+
+- **日期**：2026-12-10
+- **背景**：`smart_collections` 存的是 `filter_json`，读取时实时求值——本质是「保存的搜索条件」。用户反馈它和标签、文件夹高度重合：文件夹也是归属、标签也是多维分组，合集夹在中间没有独立价值。于是决定换一个真正有增量的形态：**画板**——用户手动把素材放上去，用位置和连线表达关系。
+- **决策**：
+  1. **新建 `boards` 体系，不复用 `smart_collections`**：两者语义相反（一个是规则视图、一个是手动成员），硬塞进一张表会到处 if 分支。旧集合的 API 与页面暂不删除，先并存；是否下线留给后续决策。**→ 已于同日由 D-087 删除。**
+  2. **画布为主、列表为辅**：列表视图不产生任何文件夹给不了的能力，做成与画布并列的主视图只会让用户纠结「我该用哪个」。画布是主入口，列表只承担快速定位与移出。
+  3. **成员带坐标，位置在拖动结束时静默写回**：移动后**不回读详情**，否则 `fitView` 会把视口重置。只有结构变化（增删成员、连线）才重取。
+  4. **一次返回素材摘要**：`BoardItemDTO` 直接带 `BoardAssetSummary`（文件名 / kind / 尺寸 / 是否有缩略图），避免前端按 id 逐个再查造成 N+1。
+  5. **幂等写入**：加入成员、连线都用 `INSERT OR IGNORE`，重复操作不报 409；移出成员时连带删除它的连线，不留悬空 edge。可见性统一按 `assets.deleted_at IS NULL`，与列表一致。
+  6. **连线暂不设语义类型**：MVP 只表达「两个成员相关」。关系类型（前置/衍生/引用）等验证用户真的会连线后再加，避免一上来就逼用户选类型。
+  7. **前端用 React Flow 13**：其 API 已改为 Changeset（`useNodesState` / `useEdgesState` + `changes.applyTo`），不再导出 `applyNodeChanges` / `applyEdgeChanges`，按新接口写。
+- **后果**：画板成为有独立价值的容器（空间 + 关系），与文件夹、标签形成「住址 / 特征 / 关系」三分；素材删除不影响画板成员行（外键级联只清 board_items / board_edges）。代价是新表 + 新契约 + 一套画布交互，且旧合集暂未下线，概念上并存一段时间。
+- **被否**：直接改 `smart_collections` 加 `items_json`（规则语义与成员语义混在一张表，查询分支爆炸）；画布与列表做对等双主视图（列表无增量，还增加维护成本）；连线强制带类型（用户还没建立「要连什么」的心智，先给空白画布 + 简单连线）。
+
+---
+
+## D-087 彻底删除智能合集：契约、路由、页面、表一起下线
+
+- **日期**：2026-12-10
+- **背景**：D-086 用画板取代了合集入口，但旧 `/api/collections*`、`pages/assets/collections/[id].tsx`、`lib/api` 里的 `collectionsApi`、`smart_collections` 表都留在原地。前端已无任何调用点，服务端逻辑和表却还在编译、还在迁移，属于典型腐化：新读代码的人会以为这是活着的两套「合集」。
+- **决策**：
+  1. **删代码而不是留注释**：契约 `collection.rs`（含 DTO/请求体）、服务端 `assets/collection.rs`、3 条 path 常量、4 个 handler + 3 条路由、`ApiError::CollectionNotFound`、e2e 测试、前端 `collectionsApi` / `useCollections` / `CollectionRuleBar` / `collections/[id].tsx` / `describeFilter.ts`，全部删除。保留 `FilterCondition`（`/api/search` 仍在用）。
+  2. **表也删**：新增 `0004_drop_smart_collections.sql`（`DROP TABLE IF EXISTS`）。旧表只存 `filter_json`，语义就是「一次搜索条件」，没有迁移价值；迁移前查过真实库 `smart_collections` 为 **0 行**，不存在数据损失。
+  3. **前端「存为集合」入口一并去掉**：它唯一的产物就是合集，留着就是个必定报错的按钮。`filters.ts` 里只服务合集的 `conditionToFilter` / `mergeFilter` 同时删除。
+  4. **历史文档不重写，加废弃标记**：`docs/项目整体需求与架构.md` 第 10 节加「已废弃」抬头；`docs/desgin/ui与功能.md` 改成画板口径。
+- **后果**：`/api/collections*` 全部 404（空路由），`boards` 不受影响；新库从 `0001 → 0004` 迁移后只剩 `boards` / `board_items` / `board_edges`。代价是旧合集数据不可恢复——已确认无数据。
+- **被否**：只删前端入口保留服务端 API「以防万一」（腐化源，且无调用方）；保留表只删代码（schema 也是代码，同样误导）；把合集的 0 行数据迁到画板（规则视图与手动成员语义不同，硬转只会产出一堆空画板）。
+
+---
+
+### D-088 画布改用「节点」模型，对齐 JSON Canvas（迭代 32）
+
+**背景**：`board_items` 的主键是 `(board_id, asset_id)`——节点等于素材引用。于是「双击空白写一张卡片」根本做不了：要么先去素材库建一个 text 素材（污染素材库），要么永远只是「素材墙」。而 Obsidian Canvas 的杀伤力恰好全在「双击就能写」。
+
+**决策**：
+1. 新表 `board_nodes`，主键自己生成；`type` 只取 `text / file / link / group` 四值。`file`、`link` 通过 `asset_id` 引用素材，`text` 只活在画布里（不建素材），`group` 用 `text` 当标签。
+2. `width/height` 显式存储，服务端**不做任何自动布局**——这正是它和「思维导图」的分界：没有树、没有自动排版，用户摆的就是唯一真相。
+3. 序列化字段名用 `type`（`#[serde(rename)]`），与 JSON Canvas 一致，将来导出 `.canvas` 零转换。
+4. 连线改为 `source_node_id / target_node_id` + `from_side / to_side / from_end / to_end / color`，前端四边 Handle 用 `ConnectionMode.Loose`，handle id 直接就是 side 值。
+5. 前端写操作一律**不回读详情**（新建走 `addNode`、连线走 `addEdge`、导入走 `replaceGraph`），否则 `fitView` 会把用户摆好的视口重置。
+
+**取舍**：素材库里的 `text` 摘录导入到画布时走 `file` 节点而不是 `text`，避免画布上随手写的卡片污染素材库；代价是「文本卡片」在两个地方语义不同，靠 UI 文案区分。
+
+**未做**：撤销重做、group 拖动时的包含关系重算（几何包含而非 children）、连线 label/颜色编辑 UI。
+
+---
+
 ## 待办决策（尚未定）
 
 | 编号 | 问题 | 触发条件 |

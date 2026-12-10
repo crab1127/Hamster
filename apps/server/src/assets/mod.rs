@@ -3,8 +3,8 @@
 pub mod analysis;
 pub mod asr;
 pub mod batch;
+pub mod board;
 pub mod collect;
-pub mod collection;
 pub mod color;
 pub mod content;
 pub mod db;

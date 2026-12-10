@@ -3,8 +3,6 @@ import { Copy, Minus, Square, X } from "lucide-react";
 import { isTauri } from "@/lib/env";
 import { cn } from "cn";
 
-const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
-
 function WindowButton({
   label,
   danger,

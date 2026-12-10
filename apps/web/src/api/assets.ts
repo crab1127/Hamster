@@ -9,8 +9,16 @@ import type {
   AttachTagsRequest,
   BatchRequest,
   BatchResponse,
-  CollectionDTO,
-  CreateCollectionRequest,
+  BoardDTO,
+  BoardDetailDTO,
+  BoardEdgeDTO,
+  BoardNodeDTO,
+  CreateBoardEdgeRequest,
+  CreateBoardNodeRequest,
+  CreateBoardRequest,
+  ImportBoardNodesRequest,
+  UpdateBoardNodeRequest,
+  UpdateBoardRequest,
   ClearTagAssociationsResponse,
   CreateTagRequest,
   CreateWatchRootRequest,
@@ -26,7 +34,6 @@ import type {
   TagDTO,
   ThumbnailSize,
   UpdateAssetRequest,
-  UpdateCollectionRequest,
   UpdateTagRequest,
   UpdateVirtualFolderRequest,
   VirtualFolderDTO,
@@ -112,9 +119,17 @@ const PATHS = {
   tagsMerge: `${PREFIX}/tags/merge`,
   tag: (id: string) => `${PREFIX}/tags/${encodeURIComponent(id)}`,
   tagAssociations: (id: string) => `${PREFIX}/tags/${encodeURIComponent(id)}/associations`,
-  collections: `${PREFIX}/collections`,
-  collection: (id: string) => `${PREFIX}/collections/${encodeURIComponent(id)}`,
-  collectionAssets: (id: string) => `${PREFIX}/collections/${encodeURIComponent(id)}/assets`,
+  // 画布：列表 / 详情 / 节点 / 连线。
+  boards: `${PREFIX}/boards`,
+  board: (id: string) => `${PREFIX}/boards/${encodeURIComponent(id)}`,
+  boardNodes: (id: string) => `${PREFIX}/boards/${encodeURIComponent(id)}/nodes`,
+  boardNodesImport: (id: string) =>
+    `${PREFIX}/boards/${encodeURIComponent(id)}/nodes/import`,
+  boardNode: (id: string, nodeId: string) =>
+    `${PREFIX}/boards/${encodeURIComponent(id)}/nodes/${encodeURIComponent(nodeId)}`,
+  boardEdges: (id: string) => `${PREFIX}/boards/${encodeURIComponent(id)}/edges`,
+  boardEdge: (id: string, edgeId: string) =>
+    `${PREFIX}/boards/${encodeURIComponent(id)}/edges/${encodeURIComponent(edgeId)}`,
   search: `${PREFIX}/search`,
   searchIds: `${PREFIX}/search/ids`,
   watchRoots: `${PREFIX}/watch-roots`,
@@ -275,21 +290,39 @@ export const tagsApi = {
     apiFetch<void>(PATHS.assetTag(assetId, tagId), { method: "DELETE" }),
 };
 
-export const collectionsApi = {
-  list: () => apiFetch<CollectionDTO[]>(PATHS.collections),
+/** 画布：手动摆放的节点 + 连线，节点模型对齐 JSON Canvas。 */
+export const boardsApi = {
+  list: () => apiFetch<BoardDTO[]>(PATHS.boards),
 
-  create: (request: CreateCollectionRequest) =>
-    apiFetch<CollectionDTO>(PATHS.collections, { method: "POST", body: request }),
+  create: (request: CreateBoardRequest) =>
+    apiFetch<BoardDTO>(PATHS.boards, { method: "POST", body: request }),
 
-  update: (id: string, patch: UpdateCollectionRequest) =>
-    apiFetch<CollectionDTO>(PATHS.collection(id), { method: "PATCH", body: patch }),
+  detail: (id: string) => apiFetch<BoardDetailDTO>(PATHS.board(id)),
 
-  remove: (id: string) => apiFetch<void>(PATHS.collection(id), { method: "DELETE" }),
+  update: (id: string, patch: UpdateBoardRequest) =>
+    apiFetch<BoardDTO>(PATHS.board(id), { method: "PATCH", body: patch }),
 
-  assets: (id: string, params: { page?: number; page_size?: number } = {}) =>
-    apiFetch<AssetListResponse>(PATHS.collectionAssets(id), {
-      query: { page: params.page, page_size: params.page_size },
-    }),
+  remove: (id: string) => apiFetch<void>(PATHS.board(id), { method: "DELETE" }),
+
+  /** 新建节点：text 节点只传 text，file / link 节点传 asset_id。 */
+  createNode: (id: string, request: CreateBoardNodeRequest) =>
+    apiFetch<BoardNodeDTO>(PATHS.boardNodes(id), { method: "POST", body: request }),
+
+  updateNode: (id: string, nodeId: string, patch: UpdateBoardNodeRequest) =>
+    apiFetch<BoardNodeDTO>(PATHS.boardNode(id, nodeId), { method: "PATCH", body: patch }),
+
+  removeNode: (id: string, nodeId: string) =>
+    apiFetch<void>(PATHS.boardNode(id, nodeId), { method: "DELETE" }),
+
+  /** 从素材库批量导入为节点（幂等）。 */
+  importNodes: (id: string, request: ImportBoardNodesRequest) =>
+    apiFetch<BoardDetailDTO>(PATHS.boardNodesImport(id), { method: "POST", body: request }),
+
+  createEdge: (id: string, request: CreateBoardEdgeRequest) =>
+    apiFetch<BoardEdgeDTO>(PATHS.boardEdges(id), { method: "POST", body: request }),
+
+  removeEdge: (id: string, edgeId: string) =>
+    apiFetch<void>(PATHS.boardEdge(id, edgeId), { method: "DELETE" }),
 };
 
 export const searchApi = {

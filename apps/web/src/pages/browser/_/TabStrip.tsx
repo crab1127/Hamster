@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Home, Plus, X } from "lucide-react";
-import { WindowControls } from "@/components/WindowControls";
 import { useBrowserTabStore, type BrowserTab } from "./tabStore";
 import { ModuleHeader } from "@/components";
 

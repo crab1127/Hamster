@@ -483,3 +483,32 @@
 - [x] 浏览器 CDP 实测：内部拖拽不触发遮罩、文件拖入出现遮罩、`pointer-events: none`、子元素间移动不清遮罩、离开窗口复位、`drop` 只提示不落库（素材总数仍 0）
 - [x] 桌面端实测（`APPDATA` / `LOCALAPPDATA` 指向临时目录隔离）：`enter` 显示遮罩与「media」预览、`drop` 后 `ScanToast` 走完「扫描完成，处理 5 个文件」、库内 5 张图与缩略图正常；单文件拖入 +1；扫描中再拖入被拦截且服务端仍只有 1 个扫描组；角标 3841 与 `/api/tasks` 一致
 - [ ] 明确未做：拖到某个虚拟文件夹节点直接归类（`project_id` 未接）、拖入时展示逐项进度、非媒体文件给出「不支持」提示
+
+## 迭代 31 — 画板 MVP（替代「智能合集」入口）
+
+> 迭代 30 的通用直链下载已在代码与 `0002_download_engine.sql` 落地，本文件此前未单列。
+
+- [x] 诉求：智能合集与标签/文件夹高度重合，改成「画板」——手动装素材、画布为主、列表为辅
+- [x] 迁移 `0003_boards.sql`：`boards` / `board_items`（坐标） / `board_edges`（连线），外键级联
+- [x] 契约 `crates/api-contract/src/board.rs` + 6 条路径；`BoardItemDTO` 一次带素材摘要，前端不做 N+1
+- [x] 服务端 `assets/board.rs`：画板 CRUD、成员增删（幂等 + 自动网格坐标）、坐标更新、连线增删；可见性只认 `deleted_at IS NULL`
+- [x] 前端 `BoardView` + `BoardCanvas`（React Flow 13，`useNodesState`/`useEdgesState`）+ `AddBoardAssetsDialog`；侧栏「智能合集」→「画板」，带新建入口
+- [x] 门禁：`cargo check -p server`、`tsc -b`、`pnpm --filter web build` 通过
+- [x] API 冒烟：建板 → 造素材 → 加入（自动坐标 0,0 / 240,0）→ 改坐标 → 连线 → 移出（连带清边）→ 删板（素材仍在）→ 404 语义，全部通过
+- [x] CDP 实测：4 节点 3 连线正常渲染、控制台 0 错误；拖动节点后服务端坐标 (0,0) → (96,56)，与位移×缩放一致
+- [x] 旧合集彻底下线（D-087）：删契约 `collection.rs` / 服务端 `assets/collection.rs` / 3 条 path / 4 个 handler / `CollectionNotFound` / e2e 测试 / 前端 `collectionsApi`、`useCollections`、`CollectionRuleBar`、`collections/[id].tsx`、`describeFilter.ts`、`conditionToFilter`、`mergeFilter`、「存为集合」入口
+- [x] 迁移 `0004_drop_smart_collections.sql`：真实库 `smart_collections` 0 行，直接 drop
+- [x] 回归：`/api/collections*` 全 404、`/api/boards` 正常；`cargo check --all-targets`、schema/路由测试、`tsc -b`、`web build` 全绿
+- [ ] 明确未做：连线无类型/标签；无自动布局；画布重挂会重置视口；移动端画布未优化
+
+## 迭代 32 — 画布节点模型（对齐 Obsidian Canvas / JSON Canvas）
+
+- [x] 诉求：`board_items` 把节点绑死在素材上，做不出「双击空白就写」；按 JSON Canvas 的节点模型重构
+- [x] 迁移 `0005_canvas_nodes.sql`：`board_nodes`（自生成 id + `type` 四值 + `text` + `asset_id` + `x/y/width/height/z/color`），`board_edges` 重建为 node id + 四边锚点 + 箭头；旧 `board_items` 数据平移后 drop
+- [x] 契约 `board.rs` 重写：`BoardNodeDTO`（`#[serde(rename = "type")]`，字段名与 JSON Canvas 一致）、`BoardEdgeDTO` 带 `from_side/to_side/from_end/to_end/color`；新增 `BOARD_NODES_PATH` / `BOARD_NODE_PATH` / `BOARD_NODES_IMPORT_PATH`
+- [x] 服务端：`create_node`（text 不建素材；file/link 校验素材可见，同画布幂等）、`update_node`（COALESCE，`text=""` 即清空）、`remove_node`（连带清边）、`import_nodes`（链接导 link、其余导 file）
+- [x] 前端 `BoardCanvas` 重写：四种 nodeTypes、双击空白新建并直接进编辑、内联 textarea、`NodeResizer` 改尺寸、四边 Handle（`ConnectionMode.Loose`）
+- [x] 写操作不回读详情：新建 `addNode` / 连线 `addEdge` / 批量导入 `replaceGraph`，避免 `fitView` 重置视口
+- [x] 文案「画板」→「画布」；修 `role="group"` 与按钮同名 aria-label
+- [x] 验证：`0005` 在真实库副本平移 2 节点 1 边成功；API（建/改/连线/级联删/400/404）全通；CDP 双击建卡→自动编辑→输入→失焦保存、拖动 607→647、尺寸 240×120→329×179、视图切换 3 节点、控制台 0 错误
+- [ ] 未做：撤销重做、group 拖动时的包含关系重算、连线 label/颜色编辑 UI、`.canvas` 导入导出

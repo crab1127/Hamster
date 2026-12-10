@@ -22,7 +22,10 @@ use futures_util::StreamExt;
 use model_runtime::ToolId;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
-    CaptureKind, CollectionDTO, ClipCreateResponse, CreateClipRequest, CreateCollectionRequest,
+    CaptureKind, ClipCreateResponse, CreateClipRequest,
+    BoardDTO, BoardDetailDTO, BoardEdgeDTO, BoardNodeDTO,
+    CreateBoardEdgeRequest, CreateBoardNodeRequest, CreateBoardRequest, ImportBoardNodesRequest,
+    UpdateBoardNodeRequest, UpdateBoardRequest,
     ClearTagAssociationsResponse, CreateLinkRequest, CreateTagRequest,
     CreateTextRequest, CreateVirtualFolderRequest, CreateWatchRootRequest, CreateWebAssetResponse,
     MergeTagsRequest, MergeTagsResponse,
@@ -32,7 +35,7 @@ use hdm_api_contract::{
     SearchRequest, SortField, SortOrder, SubtitleSearchRequest, SubtitleSearchResponse,
     SubtitleSegmentsDTO, SubtitleTrackDTO, TagDTO, ThumbnailSize, TranscribeStartResponse,
     TranscribeStatusDTO, UpdateAssetRequest,
-    UpdateCollectionRequest, UpdateTagRequest,
+    UpdateTagRequest,
     UpdateVirtualFolderRequest, VirtualFolderDTO, VirtualFolderMembersRequest,
     VirtualFolderMembersResponse, VirtualFolderNodeDTO, WatchRootDTO, WatchSubfolderDTO,
     ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH,
@@ -40,8 +43,9 @@ use hdm_api_contract::{
     ASSET_SUBTITLE_FETCH_PATH, ASSET_SUBTITLE_TRANSCRIBE_PATH, ASSET_TAGS_PATH,
     ASSET_LINKS_PATH, ASSET_CLIPS_PATH, ASSET_SCREENSHOTS_PATH, ASSET_TAG_BY_ID_PATH,
     ASSET_TEXTS_PATH, ASSET_THUMBNAIL_PATH,
-    COLLECTIONS_PATH,
-    COLLECTION_ASSETS_PATH, COLLECTION_BY_ID_PATH, EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH,
+    EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH,
+    BOARDS_PATH, BOARD_BY_ID_PATH, BOARD_NODES_PATH, BOARD_NODE_PATH, BOARD_NODES_IMPORT_PATH,
+    BOARD_EDGES_PATH, BOARD_EDGE_BY_ID_PATH,
     SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
     SUBTITLES_SEARCH_PATH, TAGS_MERGE_PATH, TAGS_PATH,
     TAG_ASSOCIATIONS_PATH, TAG_BY_ID_PATH,
@@ -55,7 +59,7 @@ use tokio_stream::{wrappers::errors::BroadcastStreamRecvError, wrappers::Broadca
 
 use crate::{
     assets::{
-        batch, collection,
+        batch, board,
         db::{self, AssetListParams},
         dto::{load_asset_dtos, Pagination},
         analysis, asr, content, duplicate, import, scanner, screenshot, search, subtitle, tags,
@@ -74,13 +78,6 @@ fn invalid_query(rejection: QueryRejection) -> ApiError {
 fn invalid_json(rejection: JsonRejection) -> ApiError {
     tracing::warn!(%rejection, "请求体解析失败");
     ApiError::InvalidRequest(rejection.body_text())
-}
-
-/// 集合的请求体解析失败（含 filter 字段类型不对）统一报 `INVALID_FILTER`，
-/// 前端只需要处理一种“条件写错了”的错误码。
-fn invalid_collection_json(rejection: JsonRejection) -> ApiError {
-    tracing::warn!(%rejection, "集合请求体解析失败");
-    ApiError::InvalidFilter
 }
 
 pub fn router() -> Router<AppState> {
@@ -122,16 +119,21 @@ pub fn router() -> Router<AppState> {
         .route(TAGS_MERGE_PATH, post(merge_tags))
         .route(TAG_BY_ID_PATH, patch(update_tag).delete(delete_tag))
         .route(TAG_ASSOCIATIONS_PATH, delete(clear_tag_associations))
-        // ============ 智能集合 ============
+        // ============ 画布（画布为主） ============
+        .route(BOARDS_PATH, get(list_boards).post(create_board))
         .route(
-            COLLECTIONS_PATH,
-            get(list_collections).post(create_collection),
+            BOARD_BY_ID_PATH,
+            get(get_board).patch(update_board).delete(delete_board),
         )
+        // 批量导入必须注册在单节点之前：避免 `/nodes/import` 被当成 node_id。
+        .route(BOARD_NODES_IMPORT_PATH, post(import_board_nodes))
+        .route(BOARD_NODES_PATH, get(get_board_nodes).post(create_board_node))
         .route(
-            COLLECTION_BY_ID_PATH,
-            patch(update_collection).delete(delete_collection),
+            BOARD_NODE_PATH,
+            patch(update_board_node).delete(remove_board_node),
         )
-        .route(COLLECTION_ASSETS_PATH, get(collection_assets))
+        .route(BOARD_EDGES_PATH, post(create_board_edge))
+        .route(BOARD_EDGE_BY_ID_PATH, delete(delete_board_edge))
         // ============ 搜索 / SSE ============
         .route(SEARCH_PATH, post(search_assets))
         .route(SEARCH_IDS_PATH, post(search_asset_ids))
@@ -677,68 +679,107 @@ async fn detach_tag(
     Ok(StatusCode::NO_CONTENT)
 }
 
-// ============ 智能集合 ============
+// ============ 画布（画布为主） ============
 
-async fn list_collections(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<CollectionDTO>>, ApiError> {
-    Ok(Json(collection::list_collections(&state.db).await?))
+async fn list_boards(State(state): State<AppState>) -> Result<Json<Vec<BoardDTO>>, ApiError> {
+    Ok(Json(board::list_boards(&state.db).await?))
 }
 
-async fn create_collection(
+async fn create_board(
     State(state): State<AppState>,
-    payload: Result<Json<CreateCollectionRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<CollectionDTO>), ApiError> {
-    let Json(request) = payload.map_err(invalid_collection_json)?;
-    let created = collection::create_collection(&state.db, request).await?;
+    payload: Result<Json<CreateBoardRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<BoardDTO>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let created = board::create_board(&state.db, request).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-async fn update_collection(
+async fn get_board(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    payload: Result<Json<UpdateCollectionRequest>, JsonRejection>,
-) -> Result<Json<CollectionDTO>, ApiError> {
-    let Json(request) = payload.map_err(invalid_collection_json)?;
-    Ok(Json(
-        collection::update_collection(&state.db, &id, request).await?,
-    ))
+) -> Result<Json<BoardDetailDTO>, ApiError> {
+    Ok(Json(board::get_board_detail(&state.db, &id).await?))
 }
 
-async fn delete_collection(
+async fn update_board(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<UpdateBoardRequest>, JsonRejection>,
+) -> Result<Json<BoardDTO>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(board::update_board(&state.db, &id, request).await?))
+}
+
+async fn delete_board(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    collection::delete_collection(&state.db, &id).await?;
+    board::delete_board(&state.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Debug, Deserialize)]
-struct CollectionAssetsQuery {
-    page: Option<i64>,
-    page_size: Option<i64>,
-    sort: Option<SortField>,
-    order: Option<SortOrder>,
-}
-
-/// 集合求值：分页/排序由查询参数决定，筛选条件来自集合本身。
-async fn collection_assets(
+async fn get_board_nodes(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    query: Result<Query<CollectionAssetsQuery>, QueryRejection>,
-) -> Result<Json<AssetListResponse>, ApiError> {
-    let Query(query) = query.map_err(invalid_query)?;
+) -> Result<Json<Vec<BoardNodeDTO>>, ApiError> {
+    let detail = board::get_board_detail(&state.db, &id).await?;
+    Ok(Json(detail.nodes))
+}
+
+async fn create_board_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<CreateBoardNodeRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<BoardNodeDTO>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let created = board::create_node(&state.db, &id, request).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn import_board_nodes(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<ImportBoardNodesRequest>, JsonRejection>,
+) -> Result<Json<BoardDetailDTO>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(board::import_nodes(&state.db, &id, request).await?))
+}
+
+async fn update_board_node(
+    State(state): State<AppState>,
+    Path((id, node_id)): Path<(String, String)>,
+    payload: Result<Json<UpdateBoardNodeRequest>, JsonRejection>,
+) -> Result<Json<BoardNodeDTO>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
     Ok(Json(
-        collection::evaluate_collection(
-            &state.db,
-            &id,
-            query.page,
-            query.page_size,
-            query.sort,
-            query.order,
-        )
-        .await?,
+        board::update_node(&state.db, &id, &node_id, request).await?,
     ))
+}
+
+async fn remove_board_node(
+    State(state): State<AppState>,
+    Path((id, node_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    board::remove_node(&state.db, &id, &node_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_board_edge(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<CreateBoardEdgeRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<BoardEdgeDTO>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let created = board::create_edge(&state.db, &id, request).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn delete_board_edge(
+    State(state): State<AppState>,
+    Path((id, edge_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    board::delete_edge(&state.db, &id, &edge_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ============ 搜索 ============
@@ -1004,8 +1045,6 @@ mod tests {
             ASSET_TAGS_PATH,
             ASSET_TAG_BY_ID_PATH,
             TAG_BY_ID_PATH,
-            COLLECTION_BY_ID_PATH,
-            COLLECTION_ASSETS_PATH,
             TRASH_ITEM_PATH,
             VIRTUAL_FOLDER_BY_ID_PATH,
             VIRTUAL_FOLDER_MEMBERS_PATH,

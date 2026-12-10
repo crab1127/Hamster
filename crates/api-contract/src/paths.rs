@@ -51,13 +51,20 @@ pub const TAG_BY_ID_PATH: &str = "/api/tags/{id}";
 pub const TAGS_MERGE_PATH: &str = "/api/tags/merge";
 pub const TAG_ASSOCIATIONS_PATH: &str = "/api/tags/{id}/associations";
 
-// ============ 智能集合 ============
-pub const COLLECTIONS_PATH: &str = "/api/collections";
-pub const COLLECTION_BY_ID_PATH: &str = "/api/collections/{id}";
-pub const COLLECTION_ASSETS_PATH: &str = "/api/collections/{id}/assets";
+// ============ 画布（MVP，替代智能合集的入口） ============
+pub const BOARDS_PATH: &str = "/api/boards";
+pub const BOARD_BY_ID_PATH: &str = "/api/boards/{id}";
+/// 画布节点：`POST` 新建一个节点、`GET` 读列表。
+pub const BOARD_NODES_PATH: &str = "/api/boards/{id}/nodes";
+/// 单个节点：`PATCH` 改坐标/尺寸/正文、`DELETE` 删除（连带清它的连线）。
+pub const BOARD_NODE_PATH: &str = "/api/boards/{id}/nodes/{node_id}";
+/// 从素材批量导入为节点（幂等）。
+pub const BOARD_NODES_IMPORT_PATH: &str = "/api/boards/{id}/nodes/import";
+pub const BOARD_EDGES_PATH: &str = "/api/boards/{id}/edges";
+pub const BOARD_EDGE_BY_ID_PATH: &str = "/api/boards/{id}/edges/{edge_id}";
 
 // ============ 素材采集（迭代 18） ============
-// 注意与 `COLLECTIONS_PATH`（智能合集）区分：这里是「采集」，不是「合集」。
+// 注意与 `/api/collect*` 区分：这里是「采集」，不是「合集」，也不是「画板」。
 pub const COLLECT_PATH: &str = "/api/collect";
 pub const COLLECT_SEARCH_PATH: &str = "/api/collect/search";
 /// 链接解析（迭代 23 / D-079）：把用户粘贴的地址交给 yt-dlp 探测可用格式。

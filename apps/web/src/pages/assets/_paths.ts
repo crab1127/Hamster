@@ -5,8 +5,8 @@ export const ASSETS_TAGS_PATH = "/assets/tags";
 export const ASSETS_TRASH_PATH = "/assets/trash";
 export const ASSETS_FOLDERS_PATH = "/assets/folders";
 
-export const collectionPath = (id: string) =>
-  `${ASSETS_PATH}/collections/${encodeURIComponent(id)}`;
+/** 画布：手动摆放的节点 + 连线（替代智能合集的入口）。 */
+export const boardPath = (id: string) => `${ASSETS_PATH}/boards/${encodeURIComponent(id)}`;
 
 export const folderPath = (id: string, sub?: string) => {
   const base = `${ASSETS_FOLDERS_PATH}/${encodeURIComponent(id)}`;

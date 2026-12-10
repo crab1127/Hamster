@@ -1,5 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import {
   ArrowLeftRight,
   Check,
@@ -10,11 +12,20 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@hdm/ui/components/dialog";
 import { toast } from "@hdm/ui/components/toast";
 import { ApiError } from "@/api/client";
 import { tagsApi } from "@/api/assets";
 import type { TagDTO } from "@/api/types";
 import { queryKeys, useTags } from "@/pages/assets/_/hooks";
+import { ASSETS_PATH } from "@/pages/assets/_paths";
 import { describeError } from "@/lib/errors";
 
 const DEFAULT_COLOR = "#64748b";
@@ -30,8 +41,9 @@ const PRESET_COLORS = [
   "#64748b",
 ];
 const BATCH_ADD_LIMIT = 1000;
+/** 单击与双击的判别窗口：窗口内来第二次点击即视为双击，取消浮层改为跳转。 */
+const DOUBLE_CLICK_MS = 260;
 
-type ViewMode = "list" | "batch-add";
 type PanelMode = null | "move" | "delete";
 
 function groupKey(name: string): string {
@@ -101,15 +113,16 @@ function ColorSwatches({
 }
 
 /**
- * 标签管理整页：列表 / 批量添加 / 选择后关联移动与删除。
- * 不用弹窗；操作都在本页内联完成。
+ * 标签管理整页：单击标签弹浮层改名/换色，双击跳到「全部素材」按该标签筛选，
+ * 顶部「添加标签」走弹窗，批量选中后可移动关联与删除。
  */
 export function TagsView() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const tagsQuery = useTags();
   const tags = tagsQuery.data ?? [];
 
-  const [view, setView] = useState<ViewMode>("list");
+  const [addOpen, setAddOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -120,9 +133,22 @@ export function TagsView() {
   const [batchText, setBatchText] = useState("");
   const [batchColor, setBatchColor] = useState(PRESET_COLORS[5]);
 
-  const [editingId, setEditingId] = useState<string | null>(null);
+  // 编辑浮层：锚定在被单击的标签 chip 下方。
+  const [editingTag, setEditingTag] = useState<TagDTO | null>(null);
+  const [anchorPos, setAnchorPos] = useState<{ top: number; left: number } | null>(null);
   const [draftName, setDraftName] = useState("");
   const [draftColor, setDraftColor] = useState(DEFAULT_COLOR);
+  const clickTimer = useRef<number | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(
+    () => () => {
+      if (clickTimer.current !== null) {
+        window.clearTimeout(clickTimer.current);
+      }
+    },
+    [],
+  );
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: queryKeys.tags() });
@@ -187,6 +213,101 @@ export function TagsView() {
     setSelected(new Set(filtered.map((tag) => tag.id)));
   };
 
+  /** 双击标签：跳到「全部素材」并按标签名筛选。URL 的 `tag` 即事实源。 */
+  const openInLibrary = (tag: TagDTO) => {
+    const params = new URLSearchParams();
+    params.append("tag", tag.name);
+    navigate(`${ASSETS_PATH}?${params.toString()}`);
+  };
+
+  const closeEditor = () => {
+    setEditingTag(null);
+    setAnchorPos(null);
+  };
+
+  /** 以 chip 为锚点打开编辑浮层：定位在 chip 下方，右边缘超出时左移。 */
+  const openEditor = (tag: TagDTO, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const width = 288;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    setAnchorPos({ top: rect.bottom + 6, left });
+    setEditingTag(tag);
+    setDraftName(tag.name);
+    setDraftColor(tag.color || DEFAULT_COLOR);
+  };
+
+  /** 单击标签（延迟判别双击）：既开浮层；对已打开的同一标签则收起。 */
+  const scheduleEdit = (tag: TagDTO, el: HTMLElement) => {
+    if (editingTag?.id === tag.id) {
+      closeEditor();
+      return;
+    }
+    if (clickTimer.current !== null) {
+      window.clearTimeout(clickTimer.current);
+    }
+    clickTimer.current = window.setTimeout(() => {
+      clickTimer.current = null;
+      openEditor(tag, el);
+    }, DOUBLE_CLICK_MS);
+  };
+
+  const handleChipClick = (tag: TagDTO, el: HTMLElement) => {
+    if (selecting) {
+      // 批量模式下单击只切换勾选，不弹浮层也不跳转。
+      toggleSelect(tag.id);
+      return;
+    }
+    scheduleEdit(tag, el);
+  };
+
+  const handleChipDoubleClick = (tag: TagDTO) => {
+    if (selecting) {
+      return;
+    }
+    if (clickTimer.current !== null) {
+      window.clearTimeout(clickTimer.current);
+      clickTimer.current = null;
+    }
+    closeEditor();
+    openInLibrary(tag);
+  };
+
+  /**
+   * 浮层打开时：点外部 / Esc / 滚动 / 缩放即收起。
+   * 点击锚定的 chip 本身交给它的 onClick 做 toggle，不在这里重复处理。
+   */
+  useEffect(() => {
+    if (!editingTag) {
+      return;
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && popoverRef.current?.contains(target)) {
+        return;
+      }
+      if (target && (event.target as HTMLElement).closest("[data-tag-chip]")) {
+        return;
+      }
+      closeEditor();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeEditor();
+      }
+    };
+    const onScrollResize = () => closeEditor();
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScrollResize, true);
+    window.addEventListener("resize", onScrollResize);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScrollResize, true);
+      window.removeEventListener("resize", onScrollResize);
+    };
+  }, [editingTag]);
+
   const createMutation = useMutation({
     mutationFn: async () => {
       const names = batchNames.slice(0, BATCH_ADD_LIMIT);
@@ -216,15 +337,15 @@ export function TagsView() {
     onSuccess: async (summary) => {
       await refresh();
       toast.add({
-        title: "批量添加完成",
+        title: "添加完成",
         description: `新建 ${summary.created} 个${summary.skipped > 0 ? `，跳过 ${summary.skipped} 个` : ""}`,
         type: "success",
       });
       setBatchText("");
-      setView("list");
+      setAddOpen(false);
     },
     onError: (cause) => {
-      toast.add({ title: "批量添加失败", description: describeError(cause), type: "error" });
+      toast.add({ title: "添加失败", description: describeError(cause), type: "error" });
     },
   });
 
@@ -232,7 +353,7 @@ export function TagsView() {
     mutationFn: (payload: { id: string; name: string; color: string }) =>
       tagsApi.update(payload.id, { name: payload.name, color: payload.color }),
     onSuccess: async () => {
-      setEditingId(null);
+      setEditingTag(null);
       await refresh();
     },
     onError: (cause) => {
@@ -301,58 +422,6 @@ export function TagsView() {
 
   const moveTargets = tags.filter((tag) => !selected.has(tag.id));
 
-  if (view === "batch-add") {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <header className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
-          <h1 className="text-sm font-medium">批量添加</h1>
-          <p className="text-xs text-muted-foreground">
-            每行一个标签，也可用逗号或分号分隔。重复和已有标签会自动跳过，每次最多 {BATCH_ADD_LIMIT}{" "}
-            个。
-          </p>
-        </header>
-
-        <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-          <textarea
-            value={batchText}
-            onChange={(event) => setBatchText(event.target.value)}
-            placeholder={"风景\n人物\n旅行"}
-            className="min-h-48 flex-1 resize-none rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring"
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <ColorSwatches
-              value={batchColor}
-              onChange={setBatchColor}
-              label="批量标签颜色"
-            />
-            <p className="text-xs text-muted-foreground">
-              {batchPreviewCount} 个标签（最多 {BATCH_ADD_LIMIT} 个）
-              {batchNames.length > BATCH_ADD_LIMIT ? "，超出部分将忽略" : ""}
-            </p>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => {
-                setBatchText("");
-                setView("list");
-              }}
-            >
-              取消
-            </Button>
-            <Button
-              disabled={busy || batchPreviewCount === 0}
-              onClick={() => createMutation.mutate()}
-            >
-              {createMutation.isPending ? "添加中…" : "确认"}
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
@@ -378,6 +447,7 @@ export function TagsView() {
               if (selecting) {
                 exitSelect();
               } else {
+                setEditingTag(null);
                 setSelecting(true);
                 setPanel(null);
               }
@@ -390,12 +460,12 @@ export function TagsView() {
             size="sm"
             disabled={busy || selecting}
             onClick={() => {
-              exitSelect();
-              setView("batch-add");
+              setEditingTag(null);
+              setAddOpen(true);
             }}
           >
             <Plus className="size-3.5" aria-hidden />
-            批量添加
+            添加标签
           </Button>
         </div>
       </header>
@@ -406,7 +476,7 @@ export function TagsView() {
         )}
         {!tagsQuery.isLoading && filtered.length === 0 && (
           <p className="text-xs text-muted-foreground">
-            {tags.length === 0 ? "还没有标签。点右上角批量添加。" : "没有匹配的标签。"}
+            {tags.length === 0 ? "还没有标签。点右上角添加。" : "没有匹配的标签。"}
           </p>
         )}
 
@@ -417,81 +487,15 @@ export function TagsView() {
               <div className="flex flex-wrap gap-2">
                 {items.map((tag) => {
                   const active = selected.has(tag.id);
-                  const editing = editingId === tag.id;
-
-                  if (editing && !selecting) {
-                    return (
-                      <div
-                        key={tag.id}
-                        className="flex min-w-[220px] flex-col gap-2 rounded-lg border border-border bg-muted/30 p-2"
-                      >
-                        <input
-                          autoFocus
-                          value={draftName}
-                          aria-label="标签名称"
-                          onChange={(event) => setDraftName(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" && draftName.trim()) {
-                              updateMutation.mutate({
-                                id: tag.id,
-                                name: draftName.trim(),
-                                color: draftColor,
-                              });
-                            }
-                            if (event.key === "Escape") {
-                              setEditingId(null);
-                            }
-                          }}
-                          className="h-8 border border-input bg-transparent px-2 text-xs outline-none"
-                        />
-                        <ColorSwatches
-                          value={draftColor}
-                          onChange={setDraftColor}
-                          label={`编辑 ${tag.name} 颜色`}
-                        />
-                        <div className="flex justify-end gap-1">
-                          <button
-                            type="button"
-                            aria-label="取消编辑"
-                            onClick={() => setEditingId(null)}
-                            className="flex size-7 items-center justify-center text-muted-foreground hover:text-foreground"
-                          >
-                            <X className="size-3.5" aria-hidden />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="保存标签"
-                            disabled={!draftName.trim() || busy}
-                            onClick={() =>
-                              updateMutation.mutate({
-                                id: tag.id,
-                                name: draftName.trim(),
-                                color: draftColor,
-                              })
-                            }
-                            className="flex size-7 items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-40"
-                          >
-                            <Check className="size-3.5" aria-hidden />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  }
-
                   return (
                     <button
                       key={tag.id}
                       type="button"
+                      data-tag-chip
                       aria-pressed={selecting ? active : undefined}
-                      onClick={() => {
-                        if (selecting) {
-                          toggleSelect(tag.id);
-                          return;
-                        }
-                        setEditingId(tag.id);
-                        setDraftName(tag.name);
-                        setDraftColor(tag.color || DEFAULT_COLOR);
-                      }}
+                      onClick={(event) => handleChipClick(tag, event.currentTarget)}
+                      onDoubleClick={() => handleChipDoubleClick(tag)}
+                      title="单击修改；双击查看该标签下的全部素材"
                       className={
                         "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors " +
                         (selecting && active
@@ -633,6 +637,124 @@ export function TagsView() {
           </div>
         </footer>
       )}
+
+      {/* 单击标签弹出的修改浮层（固定定位，锚在 chip 下方） */}
+      {editingTag &&
+        anchorPos &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label="修改标签"
+            style={{ top: anchorPos.top, left: anchorPos.left }}
+            className="fixed z-50 flex w-72 flex-col gap-2.5 rounded-none bg-popover p-2.5 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10"
+          >
+            <div className="flex flex-col gap-1">
+              <span className="text-sm font-medium">修改标签</span>
+              <span className="text-[11px] text-muted-foreground">
+                修改名称或颜色，双击标签可跳转筛选。
+              </span>
+            </div>
+            <input
+              autoFocus
+              value={draftName}
+              aria-label="标签名称"
+              onChange={(event) => setDraftName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && draftName.trim()) {
+                  updateMutation.mutate({
+                    id: editingTag.id,
+                    name: draftName.trim(),
+                    color: draftColor,
+                  });
+                }
+                if (event.key === "Escape") {
+                  closeEditor();
+                }
+              }}
+              className="h-8 w-full border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+            />
+            <ColorSwatches
+              value={draftColor}
+              onChange={setDraftColor}
+              label={`编辑 ${editingTag.name} 颜色`}
+            />
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const tag = editingTag;
+                  closeEditor();
+                  openInLibrary(tag);
+                }}
+                className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+              >
+                查看素材
+              </button>
+              <div className="flex items-center gap-1">
+                <Button variant="ghost" size="sm" onClick={closeEditor}>
+                  取消
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!draftName.trim() || busy}
+                  onClick={() =>
+                    updateMutation.mutate({
+                      id: editingTag.id,
+                      name: draftName.trim(),
+                      color: draftColor,
+                    })
+                  }
+                >
+                  {updateMutation.isPending ? "保存中…" : "保存"}
+                </Button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* 添加标签弹窗 */}
+      <Dialog
+        open={addOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            setBatchText("");
+          }
+          setAddOpen(open);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>添加标签</DialogTitle>
+            <DialogDescription>
+              每行一个标签，也可用逗号或分号分隔。重复和已有标签会自动跳过，每次最多 {BATCH_ADD_LIMIT} 个。
+            </DialogDescription>
+          </DialogHeader>
+          <textarea
+            value={batchText}
+            onChange={(event) => setBatchText(event.target.value)}
+            placeholder={"风景\n人物\n旅行"}
+            aria-label="标签名称列表"
+            className="min-h-40 w-full resize-none rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring"
+          />
+          <div className="flex flex-col gap-2">
+            <ColorSwatches value={batchColor} onChange={setBatchColor} label="标签颜色" />
+            <p className="text-xs text-muted-foreground">
+              {batchPreviewCount} 个标签（最多 {BATCH_ADD_LIMIT} 个）
+              {batchNames.length > BATCH_ADD_LIMIT ? "，超出部分将忽略" : ""}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => setAddOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={busy || batchPreviewCount === 0} onClick={() => createMutation.mutate()}>
+              {createMutation.isPending ? "添加中…" : "确认添加"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

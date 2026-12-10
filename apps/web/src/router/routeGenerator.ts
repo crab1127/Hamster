@@ -84,7 +84,7 @@ export function generateRoutes(
   });
 
   // 页面挂到**最近的祖先布局**上，而不是只认直接父目录。
-  // 这样 `assets/collections/[id].tsx` 即使中间没有 `collections/_layout.tsx`，
+  // 这样 `assets/boards/[id].tsx` 即使中间没有 `boards/_layout.tsx`，
   // 也能落在根 `_layout.tsx` 的应用壳里。
   // `name.@.tsx` / `name.@N.tsx` 可按层跳过祖先布局，URL 不变。
   Object.keys(pageFiles).forEach((path) => {
@@ -419,7 +419,7 @@ function ensureChildren(route: AppRoute): AppRoute[] {
 /**
  * 找祖先布局（不包含自身）。
  * `skip`：在命中前再跳过几个 layout（按 layout 层，不是路径段）。
- * `Infinity` 表示全部跳过。`/library/collections/:id` 默认返回 `/library`。
+ * `Infinity` 表示全部跳过。`/library/boards/:id` 默认返回 `/library`。
  */
 function findAncestorLayout(
   path: string,

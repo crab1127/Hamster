@@ -110,7 +110,7 @@ export function ModelsSettings() {
     <div className="space-y-5 px-5 py-5">
       <div className="space-y-2">
         <p className="text-[11px] text-muted-foreground">
-          模型按需下载到本机数据目录；安装完成以文件校验为准。语义搜索与合集 AI
+          模型按需下载到本机数据目录；安装完成以文件校验为准。语义搜索
           将在后续迭代接入已启用的模型。
         </p>
         <div className="flex flex-wrap items-center gap-3 text-xs">

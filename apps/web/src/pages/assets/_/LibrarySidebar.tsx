@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { Check, FolderOpen, LayoutGrid, Pencil, Tags, Trash2, X } from "lucide-react";
+import { Check, LayoutGrid, Pencil, Plus, Tags, Trash2, X, Frame } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -12,11 +12,20 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@hdm/ui/components/alert-dialog";
-import { collectionsApi } from "@/api/assets";
-import type { CollectionDTO } from "@/api/types";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@hdm/ui/components/dialog";
+import { Button } from "@hdm/ui/components/button";
+import { boardsApi } from "@/api/assets";
+import type { BoardDTO } from "@/api/types";
 import { queryKeys } from "@/pages/assets/_/hooks";
 import { FolderTree } from "./FolderTree";
-import { ASSETS_PATH, ASSETS_TAGS_PATH, ASSETS_TRASH_PATH, collectionPath } from "@/pages/assets/_paths";
+import { ASSETS_PATH, ASSETS_TAGS_PATH, ASSETS_TRASH_PATH, boardPath } from "@/pages/assets/_paths";
 import { describeError } from "@/lib/errors";
 
 /** 库导航行：选中态用强调色浅底 + 强调色文字，未选中只在悬停时浮起。 */
@@ -29,18 +38,19 @@ const navRowClass = (active: boolean) =>
 const iconClass = (active: boolean) =>
   "size-4 shrink-0 transition-colors " + (active ? "text-primary" : "text-muted-foreground/80");
 
-function SectionLabel({ children }: { children: React.ReactNode }) {
+function SectionLabel({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between px-3 pb-1 pt-3">
       <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
         {children}
       </span>
+      {action}
     </div>
   );
 }
 
 /**
- * 素材模块内的 Eagle 式库侧栏：全部 / 标签 / 回收站 → 文件夹树 → 智能合集。
+ * 素材模块内的 Eagle 式库侧栏：全部 / 标签 / 回收站 → 文件夹树 → 画布。
  * 外层模块切换由 ModuleRail 负责，这里不再放采集 / 任务 / 设置。
  */
 export function LibrarySidebar() {
@@ -48,38 +58,39 @@ export function LibrarySidebar() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const collections = useQuery({
-    queryKey: queryKeys.collections(),
-    queryFn: collectionsApi.list,
+  const boards = useQuery({
+    queryKey: queryKeys.boards(),
+    queryFn: boardsApi.list,
     staleTime: 30_000,
   });
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
-  const [pendingDelete, setPendingDelete] = useState<CollectionDTO | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<BoardDTO | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createName, setCreateName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const refreshCollections = () =>
-    queryClient.invalidateQueries({ queryKey: queryKeys.collections() });
+  const refreshBoards = () => queryClient.invalidateQueries({ queryKey: queryKeys.boards() });
 
   const renameMutation = useMutation({
     mutationFn: (payload: { id: string; name: string }) =>
-      collectionsApi.update(payload.id, { name: payload.name }),
+      boardsApi.update(payload.id, { name: payload.name }),
     onSuccess: () => {
       setEditingId(null);
       setError(null);
-      void refreshCollections();
+      void refreshBoards();
     },
     onError: (cause) => setError(describeError(cause)),
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => collectionsApi.remove(id),
+    mutationFn: (id: string) => boardsApi.remove(id),
     onSuccess: (_data, id) => {
       setPendingDelete(null);
       setError(null);
-      void refreshCollections();
-      if (location.pathname === collectionPath(id)) {
+      void refreshBoards();
+      if (location.pathname === boardPath(id)) {
         navigate(ASSETS_PATH, { replace: true });
       }
     },
@@ -87,6 +98,18 @@ export function LibrarySidebar() {
       setPendingDelete(null);
       setError(describeError(cause));
     },
+  });
+
+  const createMutation = useMutation({
+    mutationFn: (name: string) => boardsApi.create({ name }),
+    onSuccess: (created) => {
+      setCreateOpen(false);
+      setCreateName("");
+      setError(null);
+      void refreshBoards();
+      navigate(boardPath(created.id));
+    },
+    onError: (cause) => setError(describeError(cause)),
   });
 
   const submitRename = () => {
@@ -98,7 +121,7 @@ export function LibrarySidebar() {
     renameMutation.mutate({ id: editingId, name });
   };
 
-  const items = collections.data ?? [];
+  const items = boards.data ?? [];
 
   return (
     <aside className="flex h-full min-h-0 w-full flex-col bg-sidebar">
@@ -138,28 +161,46 @@ export function LibrarySidebar() {
         <FolderTree />
       </div>
 
-      <SectionLabel>智能合集</SectionLabel>
+      <SectionLabel
+        action={
+          <button
+            type="button"
+            aria-label="新建画布"
+            title="新建画布"
+            onClick={() => {
+              setCreateName("");
+              setCreateOpen(true);
+              setError(null);
+            }}
+            className="flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+          >
+            <Plus className="size-3.5" aria-hidden />
+          </button>
+        }
+      >
+        画布
+      </SectionLabel>
 
       {error && <p className="shrink-0 px-3 pb-1 text-[11px] text-destructive">{error}</p>}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
-        {collections.isLoading && (
-          <p className="px-2 py-1 text-[11px] text-muted-foreground">加载合集…</p>
+        {boards.isLoading && (
+          <p className="px-2 py-1 text-[11px] text-muted-foreground">加载画布…</p>
         )}
-        {!collections.isLoading && items.length === 0 && (
+        {!boards.isLoading && items.length === 0 && (
           <p className="px-2 py-1 text-[11px] leading-4 text-muted-foreground">
-            还没有合集。设置筛选后点工具条的「存为集合」。
+            还没有画布。点「+」新建，把素材摆上来，双击空白写卡片、拖节点圆点连线。
           </p>
         )}
 
-        {items.map((collection) => {
-          if (editingId === collection.id) {
+        {items.map((board) => {
+          if (editingId === board.id) {
             return (
-              <div key={collection.id} className="flex items-center gap-1 py-0.5">
+              <div key={board.id} className="flex items-center gap-1 py-0.5">
                 <input
                   autoFocus
                   value={draftName}
-                  aria-label="合集新名称"
+                  aria-label="画布新名称"
                   onChange={(event) => setDraftName(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -192,25 +233,30 @@ export function LibrarySidebar() {
           }
 
           return (
-            <div key={collection.id} className="group flex items-center gap-0.5">
+            <div key={board.id} className="group flex items-center gap-0.5">
               <NavLink
-                to={collectionPath(collection.id)}
-                title={collection.name}
+                to={boardPath(board.id)}
+                title={board.name}
                 className={({ isActive }) => `${navRowClass(isActive)} min-w-0`}
               >
                 {({ isActive }) => (
                   <>
-                    <FolderOpen className={iconClass(isActive)} aria-hidden />
-                    <span className="truncate">{collection.name}</span>
+                    <Frame className={iconClass(isActive)} aria-hidden />
+                    <span className="truncate">{board.name}</span>
+                    {board.item_count > 0 && (
+                      <span className="ml-auto shrink-0 text-[10px] text-muted-foreground/70">
+                        {board.item_count}
+                      </span>
+                    )}
                   </>
                 )}
               </NavLink>
               <button
                 type="button"
-                aria-label={`重命名合集 ${collection.name}`}
+                aria-label={`重命名画布 ${board.name}`}
                 onClick={() => {
-                  setEditingId(collection.id);
-                  setDraftName(collection.name);
+                  setEditingId(board.id);
+                  setDraftName(board.name);
                   setError(null);
                 }}
                 className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-sidebar-accent hover:text-foreground group-hover:opacity-100"
@@ -219,8 +265,8 @@ export function LibrarySidebar() {
               </button>
               <button
                 type="button"
-                aria-label={`删除合集 ${collection.name}`}
-                onClick={() => setPendingDelete(collection)}
+                aria-label={`删除画布 ${board.name}`}
+                onClick={() => setPendingDelete(board)}
                 className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
               >
                 <Trash2 className="size-3" aria-hidden />
@@ -229,6 +275,43 @@ export function LibrarySidebar() {
           );
         })}
       </div>
+
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>新建画布</DialogTitle>
+            <DialogDescription>
+              画布是自由摆放的节点板：双击空白写卡片、把素材放上来、拖节点连线，让关系看得见。
+            </DialogDescription>
+          </DialogHeader>
+          <input
+            autoFocus
+            value={createName}
+            placeholder="画布名称"
+            aria-label="画布名称"
+            onChange={(event) => setCreateName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && createName.trim() && !createMutation.isPending) {
+                createMutation.mutate(createName.trim());
+              }
+            }}
+            className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
+          />
+          {error && <p className="text-[11px] text-destructive">{error}</p>}
+          <DialogFooter>
+            <Button variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              disabled={!createName.trim() || createMutation.isPending}
+              onClick={() => createMutation.mutate(createName.trim())}
+            >
+              创建
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog
         open={Boolean(pendingDelete)}
@@ -240,9 +323,9 @@ export function LibrarySidebar() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除合集「{pendingDelete?.name}」？</AlertDialogTitle>
+            <AlertDialogTitle>删除画布「{pendingDelete?.name}」？</AlertDialogTitle>
             <AlertDialogDescription>
-              只删除这个合集本身，合集里的素材不受影响。
+              只删除画布本身和上面的连线，画布里的素材不会从库里删除。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

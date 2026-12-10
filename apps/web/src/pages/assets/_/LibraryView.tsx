@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { BookmarkPlus, LayoutGrid, List, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { LayoutGrid, List, PanelRightClose, PanelRightOpen } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -17,7 +17,7 @@ import {
   ResizablePanelGroup,
   useDefaultLayout,
 } from "@hdm/ui/components/resizable";
-import { collectionsApi, searchApi } from "@/api/assets";
+import { searchApi } from "@/api/assets";
 import { ApiError } from "@/api/client";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import type { AssetDTO, SearchRequest } from "@/api/types";
@@ -29,22 +29,14 @@ import { AssetGrid } from "@/pages/assets/_/AssetGrid";
 import { AssetList } from "@/pages/assets/_/AssetList";
 import { SelectionBar } from "@/pages/assets/_/SelectionBar";
 import {
-  queryKeys,
-  useCollections,
   useLibraryAssets,
   useTags,
   useVirtualFolderTree,
   useWatchRoots,
   type LibrarySource,
 } from "@/pages/assets/_/hooks";
-import { CollectionRuleBar } from "@/pages/assets/_/CollectionRuleBar";
 import { joinFolderPrefix } from "@/pages/assets/_/folderPath";
-import {
-  collectionPath,
-  folderDisplayName,
-  folderPath,
-  virtualFolderPath,
-} from "@/pages/assets/_paths";
+import { folderDisplayName, folderPath, virtualFolderPath } from "@/pages/assets/_paths";
 import { virtualFolderBreadcrumb } from "@/pages/assets/_/virtualFolderTree";
 import { FilterChips } from "@/pages/assets/_/search/FilterChips";
 import { FilterPanel } from "@/pages/assets/_/search/FilterPanel";
@@ -56,10 +48,7 @@ import {
   SEMANTIC_ENGINES,
   SORT_OPTIONS,
   buildSearchRequest,
-  conditionToFilter,
-  filterToCondition,
   isFilterEmpty,
-  mergeFilter,
   readUrlState,
   urlStateToParams,
   type LibraryFilter,
@@ -67,13 +56,7 @@ import {
 import { describeError } from "@/lib/errors";
 import { toast } from "@hdm/ui/components/toast";
 
-export type LibraryScope =
-  | "all"
-  | "unused"
-  | "used"
-  | "collection"
-  | "folder"
-  | "virtualFolder";
+export type LibraryScope = "all" | "unused" | "used" | "folder" | "virtualFolder";
 
 interface LibraryViewProps {
   scope: LibraryScope;
@@ -82,8 +65,7 @@ interface LibraryViewProps {
 /**
  * 素材库内容区：工具条 + 条件条 + 虚拟网格 + 选择条 + 详情抽屉。
  *
- * 视图（全部/集合/文件夹）由**路由**决定，筛选条件由 URL 决定：
- * 集合条件来自集合定义，URL 里的条件是在其之上的附加条件；
+ * 视图（全部/未使用/已使用/文件夹/虚拟夹）由**路由**决定，筛选条件由 URL 决定。
  * 物理文件夹 path_prefix 由路由 id + `sub` 决定；虚拟夹用 virtual_folder_id。
  */
 export function LibraryView({ scope }: LibraryViewProps) {
@@ -91,23 +73,15 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ id?: string }>();
-  const queryClient = useQueryClient();
 
-  const collectionId = scope === "collection" ? params.id : undefined;
   const folderId = scope === "folder" ? params.id : undefined;
   const virtualFolderId = scope === "virtualFolder" ? params.id : undefined;
-  const collectionsQuery = useCollections();
   const watchRootsQuery = useWatchRoots();
   const virtualTreeQuery = useVirtualFolderTree();
   const tagsQuery = useTags();
-  const collections = useMemo(() => collectionsQuery.data ?? [], [collectionsQuery.data]);
   const watchRoots = useMemo(() => watchRootsQuery.data ?? [], [watchRootsQuery.data]);
   const virtualTree = useMemo(() => virtualTreeQuery.data ?? [], [virtualTreeQuery.data]);
   const tags = useMemo(() => tagsQuery.data ?? [], [tagsQuery.data]);
-  const collection = useMemo(
-    () => (collectionId ? collections.find((item) => item.id === collectionId) : undefined),
-    [collectionId, collections],
-  );
   const folderRoot = useMemo(
     () => (folderId ? watchRoots.find((item) => item.id === folderId) : undefined),
     [folderId, watchRoots],
@@ -164,51 +138,40 @@ export function LibraryView({ scope }: LibraryViewProps) {
     void navigate(`${location.pathname}${next}`, { replace: true });
   }, [folderSub, includeSubfolders, location.pathname, navigate, scope, urlState]);
 
-  const collectionFilter = useMemo(
-    () => (collection ? conditionToFilter(collection.filter) : null),
-    [collection],
-  );
-  const effectiveFilter = useMemo(
-    () => (collectionFilter ? mergeFilter(collectionFilter, urlState.filter) : urlState.filter),
-    [collectionFilter, urlState.filter],
-  );
+  /** 筛选状态的唯一事实源是 URL；这里只是取个别名，避免每处都写 `urlState.filter`。 */
+  const filter = urlState.filter;
 
   const forcedStatus = scope === "unused" ? 0 : scope === "used" ? 1 : undefined;
   const defaultSort =
     urlState.sort === DEFAULT_SORT.sort && urlState.order === DEFAULT_SORT.order;
 
   const source = useMemo<LibrarySource>(() => {
-    const collectionPathPrefix = collection?.filter.path_prefix;
-    const pathPrefix = folderPathPrefix ?? collectionPathPrefix;
     const needsSearch =
       scope === "folder" ||
       scope === "virtualFolder" ||
       forcedStatus !== undefined ||
-      !isFilterEmpty(effectiveFilter) ||
+      !isFilterEmpty(filter) ||
       !defaultSort ||
-      Boolean(pathPrefix);
+      Boolean(folderPathPrefix);
 
     if (!needsSearch) {
       return { kind: "all" };
     }
-    const request = buildSearchRequest(effectiveFilter, urlState.sort, urlState.order);
+    const request = buildSearchRequest(filter, urlState.sort, urlState.order);
     if (forcedStatus !== undefined) {
       request.usage_status = forcedStatus;
     }
-    if (pathPrefix) {
-      request.path_prefix = pathPrefix;
-      request.include_subfolders =
-        scope === "folder" ? includeSubfolders : (collection?.filter.include_subfolders ?? true);
+    if (folderPathPrefix) {
+      request.path_prefix = folderPathPrefix;
+      request.include_subfolders = includeSubfolders;
     }
     if (scope === "virtualFolder" && virtualFolderId) {
       request.virtual_folder_id = virtualFolderId;
     }
     return { kind: "search", request };
   }, [
-    collection?.filter.include_subfolders,
-    collection?.filter.path_prefix,
     defaultSort,
-    effectiveFilter,
+    filter,
     folderPathPrefix,
     forcedStatus,
     includeSubfolders,
@@ -234,9 +197,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
   );
   // 字幕命中带过来的时间点：token 保证「重复点同一条」也能再跳一次
   const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
-  const [saveOpen, setSaveOpen] = useState(false);
-  const [saveName, setSaveName] = useState("");
-  const [saveError, setSaveError] = useState<string | null>(null);
   const [selectAllOpen, setSelectAllOpen] = useState(false);
 
   // 窗口缩到 1180 以下时自动收起详情栏；放大回来不强行弹出，尊重用户当前选择。
@@ -352,25 +312,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
     setUrlState((previous) => ({ ...previous, sort: option.sort, order: option.order }));
   }, []);
 
-  const saveCollection = useMutation({
-    mutationFn: (name: string) => {
-      const filter = filterToCondition(effectiveFilter);
-      if (folderPathPrefix) {
-        filter.path_prefix = folderPathPrefix;
-        filter.include_subfolders = includeSubfolders;
-      }
-      return collectionsApi.create({ name, filter });
-    },
-    onSuccess: (created) => {
-      setSaveOpen(false);
-      setSaveName("");
-      setSaveError(null);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.collections() });
-      void navigate(collectionPath(created.id));
-    },
-    onError: (cause) => setSaveError(describeError(cause)),
-  });
-
   /** 全选当前筛选结果：取 id 后交给 SelectionBar 分批批量；选择由 500 分批逻辑兜底。 */
   const selectAllResults = useMutation({
     mutationFn: () => {
@@ -402,8 +343,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
   });
 
   const title =
-    collection?.name ??
-    (scope === "virtualFolder"
+    scope === "virtualFolder"
       ? (virtualFolder?.name ?? "虚拟文件夹")
       : scope === "folder"
         ? folderRoot
@@ -415,11 +355,10 @@ export function LibraryView({ scope }: LibraryViewProps) {
           ? "未使用"
           : scope === "used"
             ? "已使用"
-            : "全部素材");
+            : "全部素材";
   const filtered =
-    !isFilterEmpty(effectiveFilter) ||
+    !isFilterEmpty(filter) ||
     forcedStatus !== undefined ||
-    Boolean(collection) ||
     scope === "folder" ||
     scope === "virtualFolder";
   /** 语义检索固定按相似度排序，服务端不看 sort/order，所以不给可切换的排序下拉。 */
@@ -714,22 +653,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
             </select>
           )}
 
-          <Button
-            variant="outline"
-            size="sm"
-            className="shrink-0"
-            title={filtered ? "把当前条件存成集合" : "先设置筛选条件"}
-            disabled={!filtered}
-            onClick={() => {
-              setSaveName(collection?.name ?? "");
-              setSaveError(null);
-              setSaveOpen(true);
-            }}
-          >
-            <BookmarkPlus className="size-3.5" aria-hidden />
-            存为集合
-          </Button>
-
           <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
             {query.isFetching ? "查询中…" : filtered ? "已应用筛选" : ""}
           </span>
@@ -763,14 +686,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
           setSeekRequest({ assetId, ms: startMs, token: Date.now() });
         }}
       />
-
-      {collection && (
-        <CollectionRuleBar
-          collection={collection}
-          tags={tags}
-          tagsLoading={tagsQuery.isLoading}
-        />
-      )}
 
       <FilterChips
         filter={urlState.filter}
@@ -832,43 +747,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
           onDone={clearSelection}
         />
       )}
-
-      <Dialog open={saveOpen} onOpenChange={setSaveOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>把当前条件存为集合</DialogTitle>
-            <DialogDescription>
-              集合保存的是筛选条件，之后点它就能随时回到这批素材。
-            </DialogDescription>
-          </DialogHeader>
-          <input
-            autoFocus
-            value={saveName}
-            placeholder="集合名称"
-            aria-label="集合名称"
-            onChange={(event) => setSaveName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && saveName.trim() && !saveCollection.isPending) {
-                saveCollection.mutate(saveName.trim());
-              }
-            }}
-            className="h-8 w-full border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
-          />
-          {saveError && <p className="text-[11px] text-destructive">{saveError}</p>}
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setSaveOpen(false)}>
-              取消
-            </Button>
-            <Button
-              size="sm"
-              disabled={!saveName.trim() || saveCollection.isPending}
-              onClick={() => saveCollection.mutate(saveName.trim())}
-            >
-              保存
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <Dialog open={selectAllOpen} onOpenChange={setSelectAllOpen}>
         <DialogContent className="max-w-sm">

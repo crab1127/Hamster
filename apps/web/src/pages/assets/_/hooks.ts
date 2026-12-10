@@ -2,7 +2,7 @@ import { ApiError } from "@/api/client";
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   assetsApi,
-  collectionsApi,
+  boardsApi,
   searchApi,
   tagsApi,
   trashApi,
@@ -12,7 +12,7 @@ import {
 import type {
   AssetListResponse,
   AssetDTO,
-  CollectionDTO,
+  BoardDTO,
   DuplicateListResponse,
   SearchRequest,
   TagDTO,
@@ -37,7 +37,8 @@ export const queryKeys = {
   library: (source: LibrarySource) => ["assets", "library", source] as const,
   asset: (id: string) => ["assets", "detail", id] as const,
   tags: () => ["tags"] as const,
-  collections: () => ["collections"] as const,
+  boards: () => ["boards"] as const,
+  boardDetail: (id: string) => ["boards", "detail", id] as const,
   duplicates: (page: number, pageSize: number) => ["assets", "duplicates", page, pageSize] as const,
   trash: (page: number, pageSize: number) => ["assets", "trash", page, pageSize] as const,
   watchRoots: () => ["watch-roots"] as const,
@@ -87,10 +88,10 @@ export function useTags() {
   });
 }
 
-export function useCollections() {
-  return useQuery<CollectionDTO[]>({
-    queryKey: queryKeys.collections(),
-    queryFn: collectionsApi.list,
+export function useBoards() {
+  return useQuery<BoardDTO[]>({
+    queryKey: queryKeys.boards(),
+    queryFn: boardsApi.list,
     staleTime: 30_000,
   });
 }

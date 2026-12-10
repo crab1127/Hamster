@@ -98,11 +98,10 @@ mod tests {
         http::{Request, StatusCode},
     };
     use hdm_api_contract::{
-        AssetKind, AssetListResponse, CaptureKind, CollectionDTO, DuplicateListResponse,
+        AssetKind, AssetListResponse, CaptureKind, DuplicateListResponse,
         ErrorResponse, ScreenshotCreateResponse, SearchIdsResponse, TagDTO, ASSETS_BATCH_PATH,
-        ASSETS_DUPLICATES_PATH, ASSET_BY_ID_PATH, ASSET_SCREENSHOTS_PATH, COLLECTIONS_PATH,
-        COLLECTION_ASSETS_PATH, HEALTH_PATH, IMPORT_URL_PATH, SCAN_PATH, SEARCH_IDS_PATH,
-        SEARCH_PATH, TAGS_PATH,
+        ASSETS_DUPLICATES_PATH, ASSET_BY_ID_PATH, ASSET_SCREENSHOTS_PATH, HEALTH_PATH,
+        IMPORT_URL_PATH, SCAN_PATH, SEARCH_IDS_PATH, SEARCH_PATH, TAGS_PATH,
     };
     use tower::ServiceExt;
 
@@ -342,63 +341,6 @@ mod tests {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let error: ErrorResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(error.error.code, "INVALID_FILTER");
-    }
-
-    #[tokio::test]
-    async fn collection_flow_over_http() {
-        let (state, _dir) = test_state().await;
-        let router = build_router(&ServerConfig::default(), state).expect("router");
-
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(COLLECTIONS_PATH)
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"name":"所有 PNG","filter":{"extensions":["png"]}}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::CREATED);
-
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let collection: CollectionDTO = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(collection.name, "所有 PNG");
-
-        let response = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(COLLECTIONS_PATH)
-                    .header("content-type", "application/json")
-                    // 类型不对的筛选条件 → 400 INVALID_FILTER，而不是 INVALID_REQUEST。
-                    .body(Body::from(
-                        r#"{"name":"坏条件","filter":{"min_width":"abc"}}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let error: ErrorResponse = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(error.error.code, "INVALID_FILTER");
-
-        // 集合求值走搜索管线，空库 → 0 条。
-        let uri = COLLECTION_ASSETS_PATH.replace("{id}", &collection.id);
-        let response = router
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let page: AssetListResponse = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(page.total, 0);
     }
 
     #[tokio::test]

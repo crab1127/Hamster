@@ -15,8 +15,10 @@ pub enum ApiError {
     TagNotFound,
     #[error("scan not found")]
     ScanNotFound,
-    #[error("collection not found")]
-    CollectionNotFound,
+    #[error("board not found")]
+    BoardNotFound,
+    #[error("board node not found")]
+    BoardNodeNotFound,
     #[error("invalid path: {0}")]
     InvalidPath(String),
     #[error("invalid filter")]
@@ -95,7 +97,8 @@ impl ApiError {
             Self::AssetNotFound
             | Self::TagNotFound
             | Self::ScanNotFound
-            | Self::CollectionNotFound
+            | Self::BoardNotFound
+            | Self::BoardNodeNotFound
             | Self::DownloadTaskNotFound
             | Self::SubtitleNotFound
             | Self::ThumbnailNotReady => StatusCode::NOT_FOUND,
@@ -120,7 +123,8 @@ impl ApiError {
             Self::AssetNotFound => "ASSET_NOT_FOUND",
             Self::TagNotFound => "TAG_NOT_FOUND",
             Self::ScanNotFound => "SCAN_NOT_FOUND",
-            Self::CollectionNotFound => "COLLECTION_NOT_FOUND",
+            Self::BoardNotFound => "BOARD_NOT_FOUND",
+            Self::BoardNodeNotFound => "BOARD_NODE_NOT_FOUND",
             Self::InvalidPath(_) => "INVALID_PATH",
             Self::InvalidFilter => "INVALID_FILTER",
             Self::InvalidTagName(_) => "INVALID_TAG_NAME",

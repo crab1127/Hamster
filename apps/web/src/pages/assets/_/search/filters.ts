@@ -127,10 +127,6 @@ function parsePositive(raw: string): number | undefined {
   return Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-function numberToInput(value: number | undefined): string {
-  return value === undefined ? "" : String(value);
-}
-
 /** 只保留 `#` + 最多 6 位十六进制；无效输入直接清空，不把 400 送到服务端。 */
 export function sanitizeHex(raw: string): string {
   const digits = raw
@@ -228,7 +224,7 @@ export function filterToCondition(filter: LibraryFilter): FilterCondition {
     condition.color_dominant = color;
   }
 
-  // path_prefix / include_subfolders 由文件夹导航注入，不在面板编辑；集合回填时见 conditionToFilter。
+  // path_prefix / include_subfolders 由文件夹导航注入，不在面板编辑。
 
   return condition;
 }
@@ -244,45 +240,6 @@ export function buildSearchRequest(
     request.semantic_engine = filter.engine;
   }
   return request;
-}
-
-/** 集合里存的条件回填到面板（扩展名无法完整还原成大类时会被丢掉）。 */
-export function conditionToFilter(condition: FilterCondition): LibraryFilter {
-  const extensions = condition.extensions ?? [];
-  const kinds = (Object.keys(MEDIA_KIND_EXTENSIONS) as MediaKind[]).filter((kind) =>
-    extensions.some((extension) => MEDIA_KIND_EXTENSIONS[kind].includes(extension.toLowerCase())),
-  );
-
-  return {
-    query: condition.semantic_query ?? condition.query ?? "",
-    semantic: Boolean(condition.semantic_query),
-    // 集合只存 FilterCondition，不存引擎；回填一律按默认的视觉引擎。
-    engine: DEFAULT_SEMANTIC_ENGINE,
-    similarTo: condition.similar_to_asset_id ?? "",
-    kinds,
-    minWidth: numberToInput(condition.min_width),
-    maxWidth: numberToInput(condition.max_width),
-    minDuration:
-      condition.min_duration_ms === undefined
-        ? ""
-        : numberToInput(condition.min_duration_ms / 1000),
-    maxDuration:
-      condition.max_duration_ms === undefined
-        ? ""
-        : numberToInput(condition.max_duration_ms / 1000),
-    minSize:
-      condition.min_file_size === undefined
-        ? ""
-        : numberToInput(condition.min_file_size / BYTES_PER_MB),
-    maxSize:
-      condition.max_file_size === undefined
-        ? ""
-        : numberToInput(condition.max_file_size / BYTES_PER_MB),
-    usageStatus: condition.usage_status === undefined ? "" : String(condition.usage_status),
-    platformSource: condition.platform_source ?? "",
-    tags: condition.tags ?? [],
-    color: condition.color_dominant ?? "",
-  };
 }
 
 // ============ URL ============
@@ -339,31 +296,6 @@ export function readUrlState(search: string): LibraryUrlState {
     ...readSort(params),
     view: params.get("view") === "list" ? "list" : "grid",
   };
-}
-
-/**
- * 集合条件 + 附加条件：附加条件里**非空**的字段覆盖集合定义，空值视为“不叠加”。
- * 筛选面板编辑的是附加条件，所以清空输入框就是回到集合定义，不会“清不掉”。
- */
-export function mergeFilter(base: LibraryFilter, overlay: LibraryFilter): LibraryFilter {
-  const merged: LibraryFilter = { ...base, tags: [...base.tags] };
-  if (overlay.query.trim()) merged.query = overlay.query;
-  if (overlay.semantic) merged.semantic = true;
-  // 引擎是模式不是条件：集合里没有这个概念，URL（overlay）永远说了算。
-  merged.engine = overlay.engine;
-  if (overlay.similarTo.trim()) merged.similarTo = overlay.similarTo;
-  if (overlay.kinds.length > 0) merged.kinds = overlay.kinds;
-  if (overlay.minWidth.trim()) merged.minWidth = overlay.minWidth;
-  if (overlay.maxWidth.trim()) merged.maxWidth = overlay.maxWidth;
-  if (overlay.minDuration.trim()) merged.minDuration = overlay.minDuration;
-  if (overlay.maxDuration.trim()) merged.maxDuration = overlay.maxDuration;
-  if (overlay.minSize.trim()) merged.minSize = overlay.minSize;
-  if (overlay.maxSize.trim()) merged.maxSize = overlay.maxSize;
-  if (overlay.usageStatus !== "") merged.usageStatus = overlay.usageStatus;
-  if (overlay.platformSource.trim()) merged.platformSource = overlay.platformSource;
-  if (overlay.tags.length > 0) merged.tags = [...overlay.tags];
-  if (overlay.color) merged.color = overlay.color;
-  return merged;
 }
 
 export function urlStateToParams(state: LibraryUrlState): URLSearchParams {

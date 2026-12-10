@@ -4,8 +4,8 @@
 //! 字段一律 `snake_case`，时间一律 RFC3339 字符串，数值对齐 SQLite 的 `i32/i64`。
 
 mod asset;
+mod board;
 mod collect;
-mod collection;
 mod common;
 mod error;
 mod import;
@@ -21,8 +21,8 @@ mod virtual_folder;
 mod watch;
 
 pub use asset::*;
+pub use board::*;
 pub use collect::*;
-pub use collection::*;
 pub use common::*;
 pub use error::*;
 pub use import::*;

@@ -1,11 +1,12 @@
 # 项目记忆（hdm-assets / MediaForge）
 
-> 功能与实现细节看 `docs/iterations/`（20/23 扩展、27 UI、28 任务中心）、`docs/DECISIONS.md`（D-072~084）。本文件只记「不看就会踩坑」的约束。
+> 功能与实现细节看 `docs/iterations/`（20/23 扩展、27 UI、28 任务中心、31 画板）、`docs/DECISIONS.md`（D-072~087）。本文件只记「不看就会踩坑」的约束。
 
 ## 流程与结构
 - 任务书 `docs/iterations/`（00 基线 + 01~28）；开工读基线 + 当前迭代。进度 `PROGRESS.md`，取舍 `DECISIONS.md`（ADR 递增不翻案）；实现与文档冲突先改文档。
 - 契约唯一源 `crates/api-contract/src/`（路径 `paths.rs`），web 手写 snake_case 镜像；表只加 `000N_*.sql`。
 - 现状 01–28 全完成。表演进 `0011`~`0014`（asset_kind / content / capture_kind / attachment_of）均已应用到真实库，不可改。
+- **智能合集已整体删除（D-087）**：`smart_collections` 由 `0004_drop_smart_collections.sql` drop（真实库删前 0 行）；`/api/collections*`、`COLLECTION_*_PATH`、`CollectionDTO`、`collectionsApi`、`useCollections`、`CollectionRuleBar`、`describeFilter`、`conditionToFilter`/`mergeFilter`、`pages/assets/collections/`、「存为集合」入口全部不存在。素材容器只有**画布**（`boards` / `board_nodes` / `board_edges`）。`FilterCondition` 属于 `/api/search`，**不要**跟着删。
 - 链接与摘录并入 `assets`：路径唯一索引只约束 file，链接按 `source_url` 唯一，摘录正文进 `description`；无收集箱、无已读状态。
 - 剪藏配图：`assets.attachment_of` 标内联附件，**可见性只在 `db::VISIBLE_FILTER` 定义一处**（列表 / `search::push_where` / `duplicate.rs` 共用）。只标 `deduped=false` 的新图；启动 `backfill_attachment_marks` 补旧数据；彻底删主素材连带清孤儿附件（宿主行彻底不存在 + 无活素材正文引用，防共用图裂图），软删不动。
 - 截图**不新增 AssetKind**，就是 `file` 素材进 `imports_dir()/yyyyMM/`，`capture_kind` 只标来源（新 kind 会丢 `/content`、缩略图、抽色、FTS）。按内容 hash 判重、**不按 source_url**（同页可截多张）。列表 `has_content` 现算（`ASSET_COLUMNS` 一条 CASE，四处共用）。
@@ -36,6 +37,16 @@
 - **桌面端 dev 白屏两条必查**：① `tauri.conf.json` 的 `devUrl` 必须是 `127.0.0.1:5173`（Vite 只绑 127.0.0.1，写 `localhost` 会解析到 `::1` → `ERR_CONNECTION_REFUSED`）；② 想用 CDP 调试必须**同时**把 `LOCALAPPDATA` 指到临时目录，WebView2 的 UDF 在 `%LOCALAPPDATA%`，只改 `APPDATA` 会复用已有浏览器进程、`--remote-debugging-port` 被忽略。数据隔离用 `APPDATA`（服务端 `default_data_dir()` 读它）。
 - UI 骨架（D-082）：三栏 = 左导航 248 / 中网格 / 右详情 360（`AssetDetailDrawer` 是常驻 `aside`，非 `Sheet`；未选中空态，`inspectorOpen` 可折叠，<1180px 自动收起）。设计令牌单点 `packages/ui/src/styles/globals.css`，圆角靠 `button.tsx` 基类。双主题 `theme.ts`(纯函数)+`ThemeProvider.tsx`；卡片 `selected`(批量) 与 `active`(详情预览) 两种描边别混。
 - 桌面窗口（D-083）：`decorations: false` + `shadow: true`，tao 自己处理 `WM_NCCALCSIZE`/`WM_NCHITTEST`，**不要自写缩放边框**；`TitleBar.tsx` 36px、`bg-sidebar`、`data-tauri-drag-region="deep"`；写操作权限要显式加到 `capabilities/default.json`（`core:default` 只有读状态）。**Tauri CSP 拦内联脚本** → 主题靠 `main.tsx` 调 `applyStoredTheme()`。**debug 的 `cargo build` 是 dev 构建，webview 走 devUrl 5173，验证前必须先 `pnpm --filter web dev`**；本机沙箱 WebView2 renderer 起不来（白屏 + CDP 超时）→ 加 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--single-process --no-sandbox --disable-gpu"`。
+
+## 画布（迭代 31-32 / D-086~088）
+- 节点模型对齐 JSON Canvas：`type` 只四值 `text|file|link|group`，`x/y/width/height` 必存，**不做自动布局**（所以它叫画布，不叫思维导图）。`0005_canvas_nodes.sql` 把 `board_items` 搬迁后 drop。
+- `text` 节点**不建素材**（画布独占，避免污染库）；`file|link` 用 `asset_id`；`group` 用 `text` 当标签且 `asset_id` 为 NULL（靠 partial unique index 允许多个 group）。素材软删 → 节点在 SQL 层就被过滤（`LEFT JOIN ... AND a.id IS NOT NULL`）。
+- 契约 `BoardNodeDTO.type` 是 `#[serde(rename = "type")]`（对齐 JSON Canvas），本项目唯一用 rename 的字段；改它要同步前端 `BoardNodeDTO.type`。
+- **React Flow 13.0.3**：无 `applyNodeChanges`，用 `useNodesState`/`useEdgesState`；四边锚点靠 `ConnectionMode.Loose` + 每边一个 `Handle id=side`（handle id 直接映射 `from_side/to_side`）；尺寸用 `NodeResizer`，只在 `onResizeEnd` 落库。
+- **写操作一律不回读详情**：新建走 `addNode`、连线走 `addEdge`、批量导入走 `replaceGraph`（imperative handle）。一旦 invalidate 详情，`fitView` 会把用户摆好的视口重置。只有删节点才重取一次（同步列表视图）。
+- 双击空白是自己在 `onPaneClick` 算间隔（React Flow 没有 pane double-click）：`<320ms` + 位移 `<6px`，`screenToFlowPosition` 转画布坐标。新节点带 `data.autoEdit` 直接进编辑态。
+- `update_node` 用 `COALESCE(?, col)`：`text=""` 真的清空，NULL 才是不改（PATCH 语义靠这个区分）。
+- 画布页 `role="group"` 与内部按钮**不能同名 aria-label**（曾导致 CDP 点不中、屏幕阅读器重复播报）。
 
 ## 任务中心（迭代 28 / D-084）
 - 五类后台任务（下载/扫描/分析/模型/工具）状态源异构，**服务端聚合**成 `GET /api/tasks`（`assets/tasks.rs`），页面与侧栏角标共用 `["tasks"]` query。**只返回运行中+排队+失败**，已完成留在各业务页。
