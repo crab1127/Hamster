@@ -57,6 +57,10 @@ pub struct FilterCondition {
     /// 虚拟文件夹直接成员（不含子夹递归）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub virtual_folder_id: Option<String>,
+    /// 只看未分类素材：无标签、无虚拟文件夹，且不在任何真实文件夹（watch_roots）下。
+    /// `Some(true)` 生效，与 `tags` / `virtual_folder_id` 条件互斥；`path_prefix` 可叠加。
+    #[serde(alias = "untagged", skip_serializing_if = "Option::is_none")]
+    pub unclassified: Option<bool>,
 }
 
 /// 语义检索用哪个模型空间（D-059）。
@@ -92,6 +96,10 @@ pub struct SearchRequest {
     pub path_prefix: Option<String>,
     pub include_subfolders: Option<bool>,
     pub virtual_folder_id: Option<String>,
+    /// 只看未分类素材：无标签、无虚拟文件夹，且不在任何真实文件夹（watch_roots）下。
+    /// 与 `tags` / `virtual_folder_id` 同时传时结果为空；`path_prefix` 可叠加。
+    #[serde(alias = "untagged")]
+    pub unclassified: Option<bool>,
     /// 自然语言语义检索（D-057）。与 `query` 同时传时优先语义，忽略 FTS。
     pub semantic_query: Option<String>,
     /// 以库内素材为 query 找相似图；与 `semantic_query` 同时传时优先 `semantic_query`。
@@ -178,6 +186,7 @@ impl From<FilterCondition> for SearchRequest {
             path_prefix: filter.path_prefix,
             include_subfolders: filter.include_subfolders,
             virtual_folder_id: filter.virtual_folder_id,
+            unclassified: filter.unclassified,
             semantic_query: None,
             similar_to_asset_id: None,
             semantic_engine: None,

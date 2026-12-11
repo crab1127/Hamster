@@ -27,6 +27,7 @@ import { virtualFoldersApi, watchRootsApi } from "@/api/assets";
 import type { VirtualFolderNodeDTO, WatchRootDTO, WatchSubfolderDTO } from "@/api/types";
 import { useScanContext } from "@/pages/assets/_/ScanProvider";
 import { queryKeys, useVirtualFolderTree, useWatchRoots } from "@/pages/assets/_/hooks";
+import { useAssetsUiStore } from "@/pages/assets/_/selectionStore";
 import { isDesktop, pickAssets } from "@/lib/desktop";
 import { describeError } from "@/lib/errors";
 import {
@@ -114,6 +115,7 @@ function SubfolderNode(props: {
         <NavLink
           to={to}
           title={props.item.path_prefix}
+          onClick={() => useAssetsUiStore.getState().clearTarget()}
           className={({ isActive }) =>
             "flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors " +
             (isActive
@@ -158,6 +160,7 @@ function RootNode(props: {
           to={to}
           end
           title={props.root.path}
+          onClick={() => useAssetsUiStore.getState().clearTarget()}
           className={({ isActive }) =>
             "flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors " +
             (isActive
@@ -256,6 +259,7 @@ function VirtualNode(props: {
         <NavLink
           to={to}
           title="虚拟文件夹 · 拖入素材可加入（不改磁盘路径）"
+          onClick={() => useAssetsUiStore.getState().clearTarget()}
           className={({ isActive }) =>
             "flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors " +
             (isActive

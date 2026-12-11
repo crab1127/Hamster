@@ -11,6 +11,8 @@ pub const EVENTS_PATH: &str = "/api/events";
 pub const SCAN_PATH: &str = "/api/assets/scan";
 pub const SCAN_STATUS_PATH: &str = "/api/assets/scan/{scan_id}/status";
 pub const SCAN_CANCEL_PATH: &str = "/api/assets/scan/{scan_id}/cancel";
+/// 导入过滤规则（迭代 34）：GET 读、PUT 写，`.gitignore` 语法。
+pub const SCAN_FILTER_PATH: &str = "/api/scan-filter";
 
 // ============ 素材 ============
 pub const ASSETS_PATH: &str = "/api/assets";

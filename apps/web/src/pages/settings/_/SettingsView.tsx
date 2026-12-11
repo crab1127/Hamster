@@ -2,9 +2,11 @@ import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { DuplicatesView } from "./DuplicatesView";
 import { ModelsSettings } from "./ModelsSettings";
+import { ScanFilterSettings } from "./ScanFilterSettings";
 import { ToolsSettings } from "./ToolsSettings";
 import {
   SETTINGS_DUPLICATES_HASH,
+  SETTINGS_IMPORT_HASH,
   SETTINGS_MODELS_HASH,
   SETTINGS_TOOLS_HASH,
 } from "@/pages/settings/_paths";
@@ -21,7 +23,8 @@ export function SettingsView() {
     if (
       hash !== SETTINGS_DUPLICATES_HASH &&
       hash !== SETTINGS_MODELS_HASH &&
-      hash !== SETTINGS_TOOLS_HASH
+      hash !== SETTINGS_TOOLS_HASH &&
+      hash !== SETTINGS_IMPORT_HASH
     ) {
       return;
     }
@@ -64,6 +67,16 @@ export function SettingsView() {
             </p>
           </div>
           <ToolsSettings />
+        </section>
+
+        <section id={SETTINGS_IMPORT_HASH} className="scroll-mt-2 border-b border-border">
+          <div className="border-b border-border/70 px-5 py-4">
+            <h2 className="text-[13px] font-semibold tracking-tight">导入过滤规则</h2>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              唯一的导入准入控制：没被这里排除的文件都会入库，命中的目录整棵跳过。
+            </p>
+          </div>
+          <ScanFilterSettings />
         </section>
 
         <section id={SETTINGS_DUPLICATES_HASH} className="scroll-mt-2">

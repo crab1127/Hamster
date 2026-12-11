@@ -11,6 +11,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@hdm/preview": "workspace:*",
     "@hdm/shared": "workspace:*",
     "@hdm/ui": "workspace:*",
     "@tanstack/react-query": "^5.108.4",

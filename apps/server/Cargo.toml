@@ -36,6 +36,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 blake3 = "1"
 walkdir = "2"
+# 导入过滤规则（迭代 34）。只要 gitignore 解析与匹配，不要它自带的 walker。
+ignore = { version = "0.4", default-features = false }
 # 远程 URL 导入（迭代 20）。只要 rustls + stream：no native openssl，
 # `chunk()` 流式读响应体用来卡 100MB 上限。
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }

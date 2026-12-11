@@ -35,7 +35,9 @@ use super::{
     color,
     embed::{self, JOB_EMBED},
     events::{ScanDonePayload, ScanProgressPayload, SseEvent},
-    hash, search, thumbnail,
+    hash,
+    scan_filter::{CompiledFilter, ScanFilter},
+    search, thumbnail,
 };
 
 /// 单文件上限 4GB：超过直接跳过并告警，不中断整次扫描。
@@ -80,6 +82,11 @@ pub struct ScanEntry {
     pub updated: AtomicU64,
     pub duplicates: AtomicU64,
     pub skipped: AtomicU64,
+    /// 被过滤规则（用户规则或内置规则）挡掉的文件数，与 `skipped` 分开计。
+    ///
+    /// 分开的理由是给用户可操作的反馈：`skipped` 是「我们判不了/太大/无扩展名」，
+    /// `filtered` 是「你的规则拦的」，后者能直接去设置页改。
+    pub filtered: AtomicU64,
     pub failed: AtomicU64,
     state: Mutex<ScanState>,
     error: Mutex<Option<String>>,
@@ -98,6 +105,7 @@ impl ScanEntry {
             updated: AtomicU64::new(0),
             duplicates: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
+            filtered: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             state: Mutex::new(ScanState::Running),
             error: Mutex::new(None),
@@ -132,6 +140,9 @@ impl ScanEntry {
             scan_id: scan_id.to_string(),
             scanned: self.scanned.load(Ordering::Relaxed),
             total: self.total.load(Ordering::Relaxed),
+            inserted: self.inserted.load(Ordering::Relaxed),
+            skipped: self.skipped.load(Ordering::Relaxed),
+            filtered: self.filtered.load(Ordering::Relaxed),
             state: self.state(),
             error: self.error.lock().expect("扫描错误锁被污染").clone(),
         }
@@ -251,6 +262,7 @@ pub fn start_scan(
     registry: &ScanRegistry,
     db: Db,
     events: broadcast::Sender<SseEvent>,
+    filter: Arc<ScanFilter>,
     request: &ScanRequest,
 ) -> Result<String, ApiError> {
     if request.paths.is_empty() {
@@ -278,7 +290,7 @@ pub fn start_scan(
     let project_id = request.project_id.clone();
     let task_scan_id = scan_id.clone();
     tokio::spawn(async move {
-        run_scan(db, events, entry, task_scan_id, roots, project_id).await;
+        run_scan(db, events, entry, task_scan_id, roots, filter, project_id).await;
     });
 
     Ok(scan_id)
@@ -290,12 +302,16 @@ async fn run_scan(
     entry: Arc<ScanEntry>,
     scan_id: String,
     roots: Vec<PathBuf>,
+    filter: Arc<ScanFilter>,
     project_id: Option<String>,
 ) {
     // 枚举文件可能涉及大量 stat，放 blocking 线程池，别占着 async worker。
     let collect_cancel = entry.cancel.clone();
+    // 过滤规则按本次扫描的根编译一次：规则语义是「相对每个根」，
+    // 所以必须在拿到 roots 之后才能建匹配器。
+    let compiled = filter.compile(&roots);
     let collected =
-        tokio::task::spawn_blocking(move || collect_files(&roots, &collect_cancel)).await;
+        tokio::task::spawn_blocking(move || collect_files(&roots, &collect_cancel, &compiled)).await;
 
     let collected = match collected {
         Ok(collected) => collected,
@@ -314,6 +330,9 @@ async fn run_scan(
     entry
         .skipped
         .fetch_add(collected.skipped, Ordering::Relaxed);
+    entry
+        .filtered
+        .fetch_add(collected.filtered, Ordering::Relaxed);
     entry
         .total
         .store(collected.files.len() as u64, Ordering::Relaxed);
@@ -382,18 +401,29 @@ fn done_payload(entry: &ScanEntry, scan_id: &str, state: ScanState) -> ScanDoneP
         updated: entry.updated.load(Ordering::Relaxed),
         duplicates: entry.duplicates.load(Ordering::Relaxed),
         skipped: entry.skipped.load(Ordering::Relaxed),
+        filtered: entry.filtered.load(Ordering::Relaxed),
         failed: entry.failed.load(Ordering::Relaxed),
     }
 }
 
 struct Collected {
     files: Vec<PathBuf>,
+    /// 规则挡掉的个数（用户规则 + 内置规则）。
+    filtered: u64,
+    /// 其余跳过原因：无扩展名、超过 4GB、读取失败。
     skipped: u64,
 }
 
 /// 先遍历出完整文件列表：这样 `total` 一开始就是准的，进度条不会跳。
-fn collect_files(roots: &[PathBuf], cancel: &CancellationToken) -> Collected {
+///
+/// **准入只由过滤规则决定（default-allow）**：这里不再有扩展名白名单。
+/// 扩展名清单降级为能力声明，只影响缩略图/embedding/预览怎么处理，不影响能否入库。
+///
+/// `filter` 在**目录层就剪枝**，所以 `node_modules/` 这类规则能真正省掉整棵子树的
+/// 遍历，而不是逐个文件判定。
+fn collect_files(roots: &[PathBuf], cancel: &CancellationToken, filter: &CompiledFilter) -> Collected {
     let mut files = Vec::new();
+    let mut filtered = 0u64;
     let mut skipped = 0u64;
 
     for root in roots {
@@ -403,11 +433,17 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken) -> Collected {
 
         match std::fs::metadata(root) {
             Ok(metadata) if metadata.is_file() => {
-                if is_supported_extension(extension_of(root).as_deref()) {
-                    files.push(root.clone());
-                } else {
-                    skipped += 1;
+                // 单文件入口同样过规则：用户可能直接选了 node_modules 里的文件。
+                // 准入只有一套语义，手动选择不是后门。
+                if is_builtin_ignored(root) || filter.is_ignored(root, false) {
+                    filtered += 1;
+                    continue;
                 }
+                if !is_admissible(root) || metadata.len() > MAX_FILE_SIZE {
+                    skipped += 1;
+                    continue;
+                }
+                files.push(root.clone());
                 continue;
             }
             Ok(_) => {}
@@ -420,9 +456,33 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken) -> Collected {
 
         let walker = WalkDir::new(root).follow_links(false).into_iter();
         // 根目录本身不参与忽略判断：用户显式指定 `.hidden` 目录时应该照扫。
-        for entry in walker.filter_entry(|entry| entry.depth() == 0 || !is_ignored(entry.path())) {
+        // 目录命中规则时 `filter_entry` 直接跳过整棵子树（不进入）。
+        //
+        // `Cell` 用来在 `filter_entry` 的闭包里给「被规则挡掉的文件」计数：
+        // 闭包是 FnMut 但活得比循环体长，直接借用 `filtered` 会和后面的
+        // `filtered +=` 打架。被剪掉的目录不计数（单位是目录，会误导成文件数）。
+        let pruned_files = std::cell::Cell::new(0u64);
+        let pruned = &pruned_files;
+        for entry in walker.filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if is_builtin_ignored(entry.path())
+                || filter.is_ignored(entry.path(), entry.file_type().is_dir())
+            {
+                if entry.file_type().is_file() {
+                    pruned.set(pruned.get() + 1);
+                }
+                return false;
+            }
+            true
+        }) {
             if cancel.is_cancelled() {
-                return Collected { files, skipped };
+                return Collected {
+                    files,
+                    filtered: filtered + pruned.get(),
+                    skipped,
+                };
             }
 
             let entry = match entry {
@@ -439,7 +499,7 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken) -> Collected {
             }
 
             let path = entry.path();
-            if !is_supported_extension(extension_of(path).as_deref()) {
+            if !is_admissible(path) {
                 skipped += 1;
                 continue;
             }
@@ -454,9 +514,15 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken) -> Collected {
 
             files.push(path.to_path_buf());
         }
+
+        filtered += pruned.get();
     }
 
-    Collected { files, skipped }
+    Collected {
+        files,
+        filtered,
+        skipped,
+    }
 }
 
 /// 扩展名小写化。文件夹监控与扫描共用同一条判断链。
@@ -465,17 +531,20 @@ pub(crate) fn extension_of(path: &Path) -> Option<String> {
         .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
 }
 
-pub(crate) fn is_supported_extension(extension: Option<&str>) -> bool {
-    match thumbnail::media_kind(extension) {
-        thumbnail::MediaKind::Image | thumbnail::MediaKind::Video | thumbnail::MediaKind::Audio => {
-            true
-        }
-        // psd 暂时只入占位图，等后续解析器。
-        thumbnail::MediaKind::Other => extension == Some("psd"),
-    }
+/// 准入的最后一道：没有扩展名的文件一律跳过。
+///
+/// 准入本身只看过滤规则（default-allow），但「无扩展名」表达不出来：
+/// gitignore 没法写「这个名字没有扩展名」。这类文件在 Windows 上基本都是
+/// 可执行体、临时产物或工具缓存，直接拒掉，比让用户去写规则现实。
+pub(crate) fn is_admissible(path: &Path) -> bool {
+    extension_of(path).is_some()
 }
 
-pub(crate) fn is_ignored(path: &Path) -> bool {
+/// 内置忽略规则：与用户配置无关，始终生效。
+///
+/// 用户规则见 [`super::scan_filter`]；两者叠加，用户既不能关掉这里，
+/// 也不能用 `!` 把这里排除的东西加回来。
+pub(crate) fn is_builtin_ignored(path: &Path) -> bool {
     let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
         return false;
     };
@@ -778,6 +847,8 @@ async fn attach_project(
 
 /// 入队本轮需要的分析任务。
 ///
+/// `thumbnail` 只给**有缩略图来源**的格式入队（图片/视频/音频 + psd/文档类的占位图）；
+/// 准入放开后出现的未知格式（`.sql` 等）不建缩略图，前端用图标兜底。
 /// `color` 只对图片入队：视频/音频进队列只会被 worker 立刻跳过，白占调度。
 /// `embed` 对图片/视频入队；未启用 CLIP 时任务会 skip，启用后启动回填会补。
 async fn enqueue_default_jobs(
@@ -786,7 +857,10 @@ async fn enqueue_default_jobs(
     extension: Option<&str>,
     now: &str,
 ) -> Result<(), sqlx::Error> {
-    let mut jobs: Vec<(&str, i32)> = vec![(JOB_THUMBNAIL, 10), (JOB_HASH_FULL, 5)];
+    let mut jobs: Vec<(&str, i32)> = vec![(JOB_HASH_FULL, 5)];
+    if thumbnail::has_thumbnail_source(extension) {
+        jobs.push((JOB_THUMBNAIL, 10));
+    }
     if color::is_supported_extension(extension) {
         jobs.push((JOB_COLOR, 3));
     }
@@ -1071,17 +1145,23 @@ mod tests {
     }
 
     #[test]
-    fn ignored_files_are_filtered() {
+    fn builtin_ignored_files_are_filtered_but_unknown_formats_are_admitted() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(".DS_Store"), b"x").unwrap();
         std::fs::write(dir.path().join("Thumbs.db"), b"x").unwrap();
         std::fs::write(dir.path().join("a.png"), b"x").unwrap();
         std::fs::write(dir.path().join("download.tmp"), b"x").unwrap();
-        std::fs::write(dir.path().join("note.txt"), b"x").unwrap();
+        // 准入是 default-allow：未知扩展名不再由代码拦，只由过滤规则决定。
+        std::fs::write(dir.path().join("tool.exe"), b"x").unwrap();
+        std::fs::write(dir.path().join("dump.sql"), b"x").unwrap();
         std::fs::create_dir_all(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub/b.mp4"), b"x").unwrap();
 
-        let collected = collect_files(&[dir.path().to_path_buf()], &CancellationToken::new());
+        let collected = collect_files(
+            &[dir.path().to_path_buf()],
+            &CancellationToken::new(),
+            &CompiledFilter::empty(),
+        );
         let names: Vec<String> = collected
             .files
             .iter()
@@ -1094,32 +1174,138 @@ mod tests {
         assert!(!names.contains(&"Thumbs.db".to_string()));
         assert!(!names.contains(&"download.tmp".to_string()));
         assert!(
-            !names.contains(&"note.txt".to_string()),
-            "非白名单扩展名应跳过"
+            names.contains(&"tool.exe".to_string()),
+            "未知扩展名应放行，收不收由过滤规则决定"
         );
+        assert!(names.contains(&"dump.sql".to_string()));
+        // 内置规则挡掉的三个文件要计入 filtered，界面才能解释「为什么没东西入库」。
+        assert_eq!(collected.filtered, 3);
+        assert_eq!(collected.skipped, 0);
     }
 
     #[test]
-    fn psd_is_supported_but_other_unknown_is_not() {
-        assert!(is_supported_extension(Some("psd")));
-        assert!(is_supported_extension(Some("jpg")));
-        assert!(!is_supported_extension(Some("txt")));
-        assert!(!is_supported_extension(None));
+    fn extensionless_files_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("no_extension"), b"x").unwrap();
+        std::fs::write(dir.path().join("keep.png"), b"x").unwrap();
+
+        let collected = collect_files(
+            &[dir.path().to_path_buf()],
+            &CancellationToken::new(),
+            &CompiledFilter::empty(),
+        );
+        let names: Vec<String> = collected
+            .files
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+
+        assert_eq!(names, vec!["keep.png".to_string()]);
+        assert_eq!(collected.skipped, 1);
+    }
+
+    /// 未知格式能入库，但不该建缩略图（占位图纯浪费）。
+    #[tokio::test]
+    async fn unknown_format_is_admitted_without_thumbnail_job() {
+        let (db, dir) = test_db().await;
+        let file = dir.path().join("dump.sql");
+        std::fs::write(&file, b"-- dump").unwrap();
+
+        let collected = collect_files(
+            &[file.clone()],
+            &CancellationToken::new(),
+            &CompiledFilter::empty(),
+        );
+        assert_eq!(collected.files.len(), 1, "单文件准入不再看扩展名");
+
+        assert_eq!(
+            process_file(&db, &file, &None).await.unwrap(),
+            ProcessOutcome::Inserted
+        );
+
+        let thumbnail_jobs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'thumbnail'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(thumbnail_jobs, 0, "未知格式不该生成占位图");
+
+        let hash_jobs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'hash_full'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(hash_jobs, 1, "完整哈希仍然要算");
+    }
+
+    /// 用户规则要在**目录层**剪枝：`node_modules` 整棵子树都不进入遍历。
+    #[test]
+    fn filter_rules_prune_directories_during_collect() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
+        std::fs::write(dir.path().join("node_modules/pkg/a.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("node_modules/b.png"), b"x").unwrap();
+        std::fs::create_dir_all(dir.path().join("photos")).unwrap();
+        std::fs::write(dir.path().join("photos/keep.png"), b"x").unwrap();
+
+        let filter = CompiledFilter::compile("node_modules/\n", &[dir.path().to_path_buf()]);
+        let collected = collect_files(
+            &[dir.path().to_path_buf()],
+            &CancellationToken::new(),
+            &filter,
+        );
+        let names: Vec<String> = collected
+            .files
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+
+        assert_eq!(names, vec!["keep.png".to_string()]);
+    }
+
+    /// 单文件入口也要过规则：直接选了被排除目录里的文件同样跳过。
+    ///
+    /// 计入 `filtered` 而不是 `skipped`：这是「规则拦的」，用户能去设置页改。
+    #[test]
+    fn filter_rules_apply_to_single_file_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("node_modules")).unwrap();
+        let file = dir.path().join("node_modules/a.png");
+        std::fs::write(&file, b"x").unwrap();
+
+        // 规则必须相对**目录根**编译：扫描根自身是豁免的（用户显式指定就该照扫），
+        // 把文件本身当根会让 `node_modules/` 失效。
+        let filter = CompiledFilter::compile("node_modules/\n", &[dir.path().to_path_buf()]);
+        let collected = collect_files(&[file], &CancellationToken::new(), &filter);
+
+        assert!(collected.files.is_empty());
+        assert_eq!(collected.filtered, 1);
+        assert_eq!(collected.skipped, 0);
     }
 
     #[tokio::test]
     async fn scan_registry_tracks_state_and_cancel() {
         let (db, dir) = test_db().await;
-        let file = dir.path().join("f.png");
+        // 扫描根必须是独立子目录：库文件 `scan.db(-wal/-shm)` 就在 tempdir 里，
+        // 准入放开后它们也是「有扩展名的文件」，扫到同一个目录会污染计数。
+        let input = dir.path().join("input");
+        std::fs::create_dir_all(&input).unwrap();
+        let file = input.join("f.png");
         std::fs::write(&file, b"scan").unwrap();
 
         let registry = ScanRegistry::default();
         let request = ScanRequest {
-            paths: vec![dir.path().to_string_lossy().to_string()],
+            paths: vec![input.to_string_lossy().to_string()],
             project_id: None,
         };
-        let scan_id =
-            start_scan(&registry, db.clone(), analysis::event_channel(), &request).unwrap();
+        let scan_id = start_scan(
+            &registry,
+            db.clone(),
+            analysis::event_channel(),
+            Arc::new(ScanFilter::new(dir.path())),
+            &request,
+        )
+        .unwrap();
 
         // 等扫描结束。
         for _ in 0..100 {

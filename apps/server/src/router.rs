@@ -30,6 +30,8 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
         .allow_methods([
             Method::GET,
             Method::POST,
+            // PUT：导入过滤规则（/api/scan-filter）等整体替换式写接口。
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,

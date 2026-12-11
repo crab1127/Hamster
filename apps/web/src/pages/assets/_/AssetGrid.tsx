@@ -32,6 +32,8 @@ interface AssetGridProps {
   /** 详情栏正在预览的素材 id（可选，用于卡片描边提示）。 */
   activeId?: string | null;
   onSelect: (id: string, event: MouseEvent) => void;
+  /** 双击卡片 → 打开预览。 */
+  onOpen?: (id: string) => void;
   /** 空库时展示的操作（通常是“添加素材”）。 */
   emptyAction?: ReactNode;
   /** 是否处于“筛选中”：决定空态是“没有素材”还是“筛不出来”。 */
@@ -52,6 +54,7 @@ export function AssetGrid({
   selectedIds,
   activeId,
   onSelect,
+  onOpen,
   emptyAction,
   filtered = false,
   onClearFilter,
@@ -191,6 +194,7 @@ export function AssetGrid({
                         active={asset.id === activeId}
                         dragIds={dragIds}
                         onSelect={onSelect}
+                        onOpen={onOpen}
                       />
                     );
                   })}

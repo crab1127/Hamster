@@ -70,6 +70,7 @@ pub fn run() {
             get_server_url,
             commands::pick_assets,
             commands::reveal_path,
+            commands::open_path,
             commands::notify,
             commands::webview_cmd::eval_in_webview,
             commands::capture_cmd::capture_webview_png,

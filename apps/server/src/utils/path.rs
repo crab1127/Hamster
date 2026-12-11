@@ -89,6 +89,19 @@ pub fn guess_mime(extension: &str) -> Option<&'static str> {
         "ogg" => "audio/ogg",
         "opus" => "audio/opus",
         "psd" => "image/vnd.adobe.photoshop",
+        "svg" => "image/svg+xml",
+        // 文档类：前端有预览器，服务端只负责给对 Content-Type。
+        "pdf" => "application/pdf",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" | "xlsm" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "md" | "markdown" => "text/markdown",
+        "txt" => "text/plain",
         _ => return None,
     })
 }
@@ -246,6 +259,10 @@ mod tests {
         assert_eq!(guess_mime("JPG"), Some("image/jpeg"));
         assert_eq!(guess_mime(".mp4"), Some("video/mp4"));
         assert_eq!(guess_mime("mp3"), Some("audio/mpeg"));
-        assert_eq!(guess_mime("txt"), None);
+        // 文档类（迭代 33）已入库，MIME 必须能猜出来，否则预览拿不到类型。
+        assert_eq!(guess_mime("txt"), Some("text/plain"));
+        assert_eq!(guess_mime("pdf"), Some("application/pdf"));
+        // 白名单之外的格式仍然返回 None。
+        assert_eq!(guess_mime("exe"), None);
     }
 }

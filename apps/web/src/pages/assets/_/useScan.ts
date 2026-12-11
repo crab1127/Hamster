@@ -71,7 +71,15 @@ export function useScan(): UseScanResult {
             scanIdRef.current = null;
             await queryClient.invalidateQueries({ queryKey: ["assets"] });
             if (next.state === "done") {
-              void notify("扫描完成", `共入库 ${next.scanned} 个素材`);
+              // `scanned` 是「处理过」不是「入库」，曾经把两者混用（全重复时会报入库 N 个）。
+              const parts = [`入库 ${next.inserted} 个`];
+              if (next.filtered > 0) {
+                parts.push(`被规则过滤 ${next.filtered} 个`);
+              }
+              if (next.skipped > 0) {
+                parts.push(`跳过 ${next.skipped} 个`);
+              }
+              void notify("扫描完成", parts.join("，"));
             } else if (next.state === "failed") {
               setError(next.error ?? "扫描失败");
             }
@@ -106,7 +114,7 @@ export function useScan(): UseScanResult {
         // 立刻让任务中心的角标亮起来，不必等下一次慢轮询。
         void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
         scanIdRef.current = scan_id;
-        setStatus({ scan_id, scanned: 0, total: 0, state: "running" });
+        setStatus({ scan_id, scanned: 0, total: 0, inserted: 0, filtered: 0, skipped: 0, state: "running" });
         void poll(scan_id);
       } catch (cause) {
         setError(describeError(cause));

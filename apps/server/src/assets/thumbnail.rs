@@ -39,6 +39,42 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
 ];
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"];
 
+/// 文档类扩展名（迭代 33）。
+///
+/// 这些格式有预览器（PDF/Office 在前端按需加载），但服务端既不抽帧也不解码：
+/// `media_kind` 仍归到 `MediaKind::Other`，因此缩略图走占位图、embedding 跳过。
+/// 单独列出来是为了让**扫描白名单**能放行它们，而不用把 `Other` 整体放开
+/// （放开 `Other` 会让 `.exe`、`.zip` 之类全进库）。
+pub const DOCUMENT_EXTENSIONS: &[&str] = &[
+    "pdf", "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "csv", "tsv", "md", "markdown",
+    "txt", "svg",
+];
+
+/// 是否属于「可入库的文档类格式」。大小写不敏感。
+pub fn is_document_extension(extension: Option<&str>) -> bool {
+    extension
+        .map(|value| value.to_ascii_lowercase())
+        .is_some_and(|value| DOCUMENT_EXTENSIONS.contains(&value.as_str()))
+}
+
+/// 这个扩展名**值得生成缩略图**吗。
+///
+/// 注意语义：这不是准入判断。准入只看导入过滤规则（default-allow），
+/// 这里只决定「入库后要不要建缩略图任务」——图片/视频/音频有真实缩略图，
+/// psd 与文档类给纯色占位图，其余未知格式（`.sql`、`.zip`…）**不入队**，
+/// 前端对无缩略图已有图标兜底。准入放开之后这类文件可能成批出现，
+/// 每个都出三张占位 WebP 纯属浪费磁盘。
+pub fn has_thumbnail_source(extension: Option<&str>) -> bool {
+    match media_kind(extension) {
+        MediaKind::Image | MediaKind::Video | MediaKind::Audio => true,
+        MediaKind::Other => {
+            let extension = extension.map(str::to_ascii_lowercase);
+            matches!(extension.as_deref(), Some("psd"))
+                || is_document_extension(extension.as_deref())
+        }
+    }
+}
+
 /// 视频 + 音频扩展名，拼成 SQL 的 `IN (...)` 字面量列表（值来自常量，无注入面）。
 ///
 /// 历史素材元数据回填用它挑候选：图片不走 ffmpeg 探测，不该混进来。
@@ -462,6 +498,23 @@ pub async fn remove_asset_thumbnails(db: &Db, asset_id: &str) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 缩略图来源是**能力判断**，不是准入判断：未知格式能入库，但不出占位图。
+    #[test]
+    fn thumbnail_source_covers_known_formats_only() {
+        assert!(has_thumbnail_source(Some("jpg")));
+        assert!(has_thumbnail_source(Some("mp4")));
+        assert!(has_thumbnail_source(Some("mp3")));
+        // psd 与文档类给纯色占位图。
+        assert!(has_thumbnail_source(Some("psd")));
+        assert!(has_thumbnail_source(Some("pdf")));
+        assert!(has_thumbnail_source(Some("docx")));
+        // 准入放开后这类文件可能成批出现，逐个出三张占位 WebP 纯浪费。
+        assert!(!has_thumbnail_source(Some("sql")));
+        assert!(!has_thumbnail_source(Some("zip")));
+        assert!(!has_thumbnail_source(Some("exe")));
+        assert!(!has_thumbnail_source(None));
+    }
 
     #[test]
     fn fit_dimensions_keeps_aspect_ratio() {

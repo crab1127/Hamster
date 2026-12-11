@@ -25,7 +25,7 @@ use crate::{
     utils::{path as path_utils, sanitize::sanitize_fts_query},
 };
 
-use super::db::{order_clause, ASSET_COLUMNS};
+use super::db::{ASSET_COLUMNS, order_clause};
 use super::embed::ClipService;
 use super::text_embed::TextEmbedService;
 
@@ -63,6 +63,10 @@ pub struct SearchFilter {
     pub include_subfolders: bool,
     /// 虚拟文件夹直接成员。
     pub virtual_folder_id: Option<String>,
+    /// 只看未分类素材：无标签 + 无虚拟文件夹 + 不在真实文件夹下。
+    pub unclassified: bool,
+    /// `unclassified` 为真时，从 watch_roots 归一化出的 LIKE 前缀（已转义）。
+    pub physical_root_prefixes: Vec<String>,
     pub sort: SortField,
     pub order: SortOrder,
     pub page: i64,
@@ -161,6 +165,8 @@ impl SearchFilter {
                 .virtual_folder_id
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
+            unclassified: request.unclassified.unwrap_or(false),
+            physical_root_prefixes: Vec::new(),
             // 非法排序值静默回落默认值：前端切排序不应整页报错。
             sort: request.sort.unwrap_or(SortField::CreatedAt),
             order: request.order.unwrap_or(SortOrder::Desc),
@@ -176,6 +182,34 @@ impl SearchFilter {
     fn offset(&self) -> i64 {
         (self.page - 1) * self.page_size
     }
+}
+
+/// 从请求构造筛选条件；`unclassified` 为真时顺带读取真实文件夹（watch_roots）前缀。
+///
+/// watch_roots 是唯一数据源：素材只要位于任意监控根及其子目录下，就不算未分类。
+/// 这里只查根目录，不逐条比对素材，避免大库 N+1。
+async fn prepare_filter(db: &Db, request: SearchRequest) -> Result<SearchFilter, ApiError> {
+    let mut filter = SearchFilter::from_request(request)?;
+    if !filter.unclassified {
+        return Ok(filter);
+    }
+
+    let roots: Vec<String> = sqlx::query_scalar("SELECT path FROM watch_roots ORDER BY path")
+        .fetch_all(db.pool())
+        .await
+        .map_err(anyhow::Error::from)?;
+    filter.physical_root_prefixes = roots
+        .into_iter()
+        .map(|path| {
+            let normalized = path_utils::normalize_for_db(Path::new(&path));
+            format!(
+                "{}%",
+                escape_like_literal(&with_trailing_separator(&normalized))
+            )
+        })
+        .collect();
+
+    Ok(filter)
 }
 
 fn check_range<T: PartialOrd>(name: &str, min: Option<T>, max: Option<T>) -> Result<(), ApiError> {
@@ -245,6 +279,21 @@ fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
         query.push(")");
     }
 
+    // 未分类 = 无标签 + 无虚拟文件夹 + 不在任何真实文件夹（watch_roots）下。
+    // 用 NOT EXISTS 而不是 LEFT JOIN + IS NULL：后者在多条件叠加时容易写错关联条件。
+    // 与 tags / virtual_folder_id 同时传时结果为空；path_prefix 只是额外的路径限制。
+    if filter.unclassified {
+        query.push(" AND NOT EXISTS (SELECT 1 FROM asset_tags at WHERE at.asset_id = a.id)");
+        query.push(
+            " AND NOT EXISTS (SELECT 1 FROM asset_folder_members afm WHERE afm.asset_id = a.id)",
+        );
+        for prefix in &filter.physical_root_prefixes {
+            query.push(" AND a.file_path NOT LIKE ");
+            query.push_bind(prefix.clone());
+            query.push(" ESCAPE '\\'");
+        }
+    }
+
     if !filter.extensions.is_empty() {
         query.push(" AND a.extension IN (");
         let mut separated = query.separated(", ");
@@ -307,9 +356,7 @@ fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
     }
 
     if let Some(folder_id) = &filter.virtual_folder_id {
-        query.push(
-            " AND a.id IN (SELECT asset_id FROM asset_folder_members WHERE folder_id = ",
-        );
+        query.push(" AND a.id IN (SELECT asset_id FROM asset_folder_members WHERE folder_id = ");
         query.push_bind(folder_id.clone());
         query.push(")");
     }
@@ -337,11 +384,7 @@ fn with_trailing_separator(path: &str) -> String {
 }
 
 fn path_separator(path: &str) -> char {
-    if path.contains('\\') {
-        '\\'
-    } else {
-        '/'
-    }
+    if path.contains('\\') { '\\' } else { '/' }
 }
 
 /// LIKE 字面量转义：路径里偶发的 `%` `_` `\` 不能当通配符。
@@ -400,7 +443,7 @@ pub async fn execute_search_with_engines(
     clip: Option<Arc<ClipService>>,
     text: Option<Arc<TextEmbedService>>,
 ) -> Result<AssetListResponse, ApiError> {
-    let filter = SearchFilter::from_request(request)?;
+    let filter = prepare_filter(db, request).await?;
     if filter.is_semantic() {
         return execute_semantic_search(db, &filter, clip, text).await;
     }
@@ -452,7 +495,10 @@ async fn execute_semantic_search(
 
 /// 把「id → 相似度」贴到本页 DTO 上；找不到对应行的 id 保持 `None`（理论上不会发生）。
 fn attach_scores(items: &mut [hdm_api_contract::AssetDTO], page: &[(String, f32)]) {
-    let scores: HashMap<&str, f32> = page.iter().map(|(id, score)| (id.as_str(), *score)).collect();
+    let scores: HashMap<&str, f32> = page
+        .iter()
+        .map(|(id, score)| (id.as_str(), *score))
+        .collect();
     for item in items {
         item.score = scores.get(item.id.as_str()).copied();
     }
@@ -523,7 +569,9 @@ async fn semantic_rank(
                 let clip = Arc::clone(&clip);
                 tokio::task::spawn_blocking(move || clip.encode_text(&text))
                     .await
-                    .map_err(|error| ApiError::Internal(anyhow::anyhow!("语义编码 panic: {error}")))?
+                    .map_err(|error| {
+                        ApiError::Internal(anyhow::anyhow!("语义编码 panic: {error}"))
+                    })?
                     .map_err(|_| ApiError::ModelNotReady)?
             } else if let Some(asset_id) = &filter.similar_to_asset_id {
                 super::embed::load_embedding(db, asset_id, &model_id)
@@ -614,7 +662,9 @@ async fn load_assets_by_ids_ordered(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut query = QueryBuilder::new(format!("SELECT {ASSET_COLUMNS} FROM assets a WHERE a.id IN ("));
+    let mut query = QueryBuilder::new(format!(
+        "SELECT {ASSET_COLUMNS} FROM assets a WHERE a.id IN ("
+    ));
     {
         let mut separated = query.separated(", ");
         for id in ids {
@@ -628,10 +678,7 @@ async fn load_assets_by_ids_ordered(
         .await?;
     let mut by_id: std::collections::HashMap<String, super::models::AssetRow> =
         rows.into_iter().map(|row| (row.id.clone(), row)).collect();
-    Ok(ids
-        .iter()
-        .filter_map(|id| by_id.remove(id))
-        .collect())
+    Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
 /// “按筛选全选”：只取命中素材的 id，不拉 DTO、不分页。
@@ -666,7 +713,7 @@ pub async fn execute_search_ids_with_engines(
     clip: Option<Arc<ClipService>>,
     text: Option<Arc<TextEmbedService>>,
 ) -> Result<SearchIdsResponse, ApiError> {
-    let filter = SearchFilter::from_request(request)?;
+    let filter = prepare_filter(db, request).await?;
     if filter.is_semantic() {
         let ranked = semantic_rank(db, &filter, clip, text).await?;
         let ids: Vec<String> = ranked.into_iter().map(|(id, _)| id).collect();
@@ -824,6 +871,27 @@ mod tests {
         file_size: i64,
         duration_ms: Option<i64>,
     ) -> String {
+        insert_asset_with_path(
+            db,
+            name,
+            &format!("C:/media/{name}"),
+            extension,
+            width,
+            file_size,
+            duration_ms,
+        )
+        .await
+    }
+
+    async fn insert_asset_with_path(
+        db: &Db,
+        name: &str,
+        file_path: &str,
+        extension: &str,
+        width: i32,
+        file_size: i64,
+        duration_ms: Option<i64>,
+    ) -> String {
         let id = Uuid::now_v7().to_string();
         let now = now_rfc3339();
         sqlx::query(
@@ -832,7 +900,7 @@ mod tests {
              VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
         )
         .bind(&id)
-        .bind(format!("C:/media/{name}"))
+        .bind(path_utils::normalize_for_db(Path::new(file_path)))
         .bind(name)
         .bind(extension)
         .bind(file_size)
@@ -845,6 +913,43 @@ mod tests {
         .unwrap();
         reindex_asset(db, &id).await.unwrap();
         id
+    }
+
+    async fn insert_watch_root(db: &Db, path: &str) {
+        sqlx::query(
+            "INSERT INTO watch_roots (id, path, recursive, created_at) VALUES (?, ?, 1, ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(path)
+        .bind(now_rfc3339())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn insert_virtual_folder(db: &Db, name: &str) -> String {
+        let id = Uuid::now_v7().to_string();
+        let now = now_rfc3339();
+        sqlx::query(
+            "INSERT INTO virtual_folders (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(name)
+        .bind(&now)
+        .bind(&now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        id
+    }
+
+    async fn join_virtual_folder(db: &Db, asset_id: &str, folder_id: &str) {
+        sqlx::query("INSERT INTO asset_folder_members (asset_id, folder_id) VALUES (?, ?)")
+            .bind(asset_id)
+            .bind(folder_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
     }
 
     async fn insert_tag(db: &Db, name: &str) -> String {
@@ -933,6 +1038,142 @@ mod tests {
 
         let response = search(&fx.db, r#"{"tags":["美食"]}"#).await;
         assert_eq!(response.total, 2);
+    }
+
+    #[tokio::test]
+    async fn unclassified_excludes_tagged_virtual_and_physical_folder_assets() {
+        let fx = fixture().await;
+        // 真实文件夹：watch_roots 根及其子目录都不算未分类。
+        insert_watch_root(&fx.db, "C:/media").await;
+        insert_asset_with_path(
+            &fx.db,
+            "in-root.png",
+            "C:/media/in-root.png",
+            "png",
+            100,
+            10,
+            None,
+        )
+        .await;
+        insert_asset_with_path(
+            &fx.db,
+            "nested.png",
+            "C:/media/sub/nested.png",
+            "png",
+            100,
+            10,
+            None,
+        )
+        .await;
+        // 边界：前缀相似但不是同一目录，仍应算未分类。
+        insert_asset_with_path(
+            &fx.db,
+            "similar-prefix.png",
+            "C:/media-other/similar-prefix.png",
+            "png",
+            100,
+            10,
+            None,
+        )
+        .await;
+
+        // 虚拟文件夹归属。
+        let folder = insert_virtual_folder(&fx.db, "参考资料").await;
+        let in_virtual = insert_asset_with_path(
+            &fx.db,
+            "in-virtual.png",
+            "D:/loose/in-virtual.png",
+            "png",
+            100,
+            10,
+            None,
+        )
+        .await;
+        join_virtual_folder(&fx.db, &in_virtual, &folder).await;
+
+        // 标签归属。
+        let tagged = insert_asset_with_path(
+            &fx.db,
+            "tagged.png",
+            "D:/loose/tagged.png",
+            "png",
+            100,
+            10,
+            None,
+        )
+        .await;
+        let food = insert_tag(&fx.db, "美食").await;
+        attach(&fx.db, &tagged, &food).await;
+
+        // 三者都没有，才是未分类。
+        insert_asset_with_path(
+            &fx.db,
+            "clean.png",
+            "D:/loose/clean.png",
+            "png",
+            100,
+            10,
+            None,
+        )
+        .await;
+
+        let response = search(
+            &fx.db,
+            r#"{"unclassified":true,"sort":"file_name","order":"asc"}"#,
+        )
+        .await;
+        assert_eq!(names(&response), vec!["clean.png", "similar-prefix.png"]);
+        assert_eq!(response.total, 2);
+
+        // 旧字段名别名也按新语义工作。
+        let response = search(&fx.db, r#"{"untagged":true}"#).await;
+        assert_eq!(response.total, 2);
+
+        // 缺省 / false 不生效；与 tags / virtual_folder_id 互斥，path_prefix 可叠加。
+        assert_eq!(search(&fx.db, "{}").await.total, 6);
+        assert_eq!(search(&fx.db, r#"{"unclassified":false}"#).await.total, 6);
+        assert_eq!(
+            search(&fx.db, r#"{"unclassified":true,"tags":["美食"]}"#)
+                .await
+                .total,
+            0
+        );
+        assert_eq!(
+            search(
+                &fx.db,
+                &format!(r#"{{"unclassified":true,"virtual_folder_id":"{folder}"}}"#),
+            )
+            .await
+            .total,
+            0
+        );
+        assert_eq!(
+            search(&fx.db, r#"{"unclassified":true,"path_prefix":"D:/loose"}"#)
+                .await
+                .total,
+            1
+        );
+
+        // ids 与 search 共用 WHERE，全选数量必须一致。
+        let request: SearchRequest = serde_json::from_str(r#"{"unclassified":true}"#).unwrap();
+        let ids = execute_search_ids(&fx.db, request).await.unwrap();
+        assert_eq!(ids.total, 2);
+        let mut actual = ids.ids.clone();
+        actual.sort();
+        let mut expected = vec![
+            response_file_id(&fx.db, "similar-prefix.png").await,
+            response_file_id(&fx.db, "clean.png").await,
+        ];
+        expected.sort();
+        assert_eq!(actual, expected);
+    }
+
+    async fn response_file_id(db: &Db, name: &str) -> String {
+        sqlx::query_scalar::<_, String>("SELECT id FROM assets WHERE file_name = ?")
+            .bind(name)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -1274,10 +1515,7 @@ mod tests {
             .await
             .unwrap();
         let mut items = dto::load_asset_dtos(&fx.db, &rows).await.unwrap();
-        attach_scores(
-            &mut items,
-            &[(second.clone(), 0.91), (first.clone(), 0.42)],
-        );
+        attach_scores(&mut items, &[(second.clone(), 0.91), (first.clone(), 0.42)]);
 
         assert_eq!(items[0].file_name, "portrait.png");
         assert_eq!(items[0].score, Some(0.42));

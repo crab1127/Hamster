@@ -34,6 +34,7 @@ use crate::{
 use super::{
     db as asset_db,
     events::{SseEvent, WatchChangedPayload},
+    scan_filter::{CompiledFilter, ScanFilter},
     scanner,
 };
 
@@ -132,17 +133,25 @@ pub struct WatchService {
     db: Db,
     config: Arc<ServerConfig>,
     events: broadcast::Sender<SseEvent>,
+    /// 导入过滤规则：监控事件与目录扫描共用同一份配置。
+    filter: Arc<ScanFilter>,
     handle: Mutex<Option<WatcherHandle>>,
     /// 串行化 restart：并发增删目录时不能出现两个 watcher。
     reload: Mutex<()>,
 }
 
 impl WatchService {
-    pub fn new(db: Db, config: Arc<ServerConfig>, events: broadcast::Sender<SseEvent>) -> Self {
+    pub fn new(
+        db: Db,
+        config: Arc<ServerConfig>,
+        events: broadcast::Sender<SseEvent>,
+        filter: Arc<ScanFilter>,
+    ) -> Self {
         Self {
             db,
             config,
             events,
+            filter,
             handle: Mutex::new(None),
             reload: Mutex::new(()),
         }
@@ -192,11 +201,17 @@ impl WatchService {
             }
         }
 
+        // 规则按监控根编译：与目录扫描同一套语义（相对每个根）。
+        // 规则改动会在下次 restart / 重启后生效，与 watch_roots 变更保持一致。
+        let roots_for_filter: Vec<PathBuf> = roots.iter().map(|spec| PathBuf::from(&spec.path)).collect();
+        let filter = Arc::new(self.filter.compile(&roots_for_filter));
+
         let stop = CancellationToken::new();
         let join = tokio::spawn(run_consumer(
             self.db.clone(),
             self.config.clone(),
             self.events.clone(),
+            filter,
             rx,
             stop.clone(),
         ));
@@ -265,6 +280,7 @@ async fn run_consumer(
     db: Db,
     config: Arc<ServerConfig>,
     events: broadcast::Sender<SseEvent>,
+    filter: Arc<CompiledFilter>,
     mut rx: mpsc::Receiver<PathBuf>,
     stop: CancellationToken,
 ) {
@@ -291,7 +307,9 @@ async fn run_consumer(
         }
 
         for (path, attempts) in debouncer.take_due(Instant::now()) {
-            if let Some(next_attempt) = handle_path(&db, &config, &events, &path, attempts).await {
+            if let Some(next_attempt) =
+                handle_path(&db, &config, &events, &filter, &path, attempts).await
+            {
                 debouncer.retry(path, Instant::now(), next_attempt);
             }
         }
@@ -305,10 +323,11 @@ async fn handle_path(
     db: &Db,
     config: &ServerConfig,
     events: &broadcast::Sender<SseEvent>,
+    filter: &CompiledFilter,
     path: &Path,
     attempts: u32,
 ) -> Option<u32> {
-    if !is_watchable(path, config) {
+    if !is_watchable(path, config, filter) {
         return None;
     }
 
@@ -383,15 +402,22 @@ fn is_interesting(kind: &EventKind) -> bool {
     )
 }
 
-/// 事件过滤：数据目录自激、隐藏文件、不支持的扩展名都在这里挡掉。
-fn is_watchable(path: &Path, config: &ServerConfig) -> bool {
+/// 事件过滤：数据目录自激、内置忽略、导入规则、无扩展名都在这里挡掉。
+///
+/// 准入是 default-allow，与扫描共用同一套规则；唯一还在代码里的硬判定是
+/// 「没有扩展名」。
+fn is_watchable(path: &Path, config: &ServerConfig, filter: &CompiledFilter) -> bool {
     if path_utils::is_within_root(path, &config.data_dir) {
         return false;
     }
-    if scanner::is_ignored(path) {
+    if scanner::is_builtin_ignored(path) {
         return false;
     }
-    scanner::is_supported_extension(scanner::extension_of(path).as_deref())
+    // 监控事件都是文件路径；目录事件会在后续 `metadata.is_file()` 处被丢掉。
+    if filter.is_ignored(path, false) {
+        return false;
+    }
+    scanner::is_admissible(path)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -697,6 +723,7 @@ mod tests {
             fixture.db.clone(),
             fixture.config.clone(),
             fixture.events.clone(),
+            Arc::new(ScanFilter::new(&fixture.config.data_dir)),
         ))
     }
 
@@ -824,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn data_dir_and_unsupported_files_are_filtered() {
+    fn data_dir_and_extensionless_files_are_filtered() {
         let dir = tempfile::tempdir().unwrap();
         let config = ServerConfig {
             data_dir: dir.path().join("data"),
@@ -835,11 +862,54 @@ mod tests {
 
         assert!(!is_watchable(
             &config.data_dir.join("thumbnails/a_small.webp"),
-            &config
+            &config,
+            &CompiledFilter::empty()
         ));
-        assert!(!is_watchable(&dir.path().join("note.txt"), &config));
-        assert!(!is_watchable(&dir.path().join(".hidden.png"), &config));
-        assert!(is_watchable(&dir.path().join("IMG_0001.png"), &config));
+        // 准入是 default-allow：`.exe` 在代码层不拦，收不收由默认规则文件决定
+        // （这里用的是空过滤器，等价于用户清空了规则）。
+        assert!(is_watchable(
+            &dir.path().join("tool.exe"),
+            &config,
+            &CompiledFilter::empty()
+        ));
+        // 没有扩展名的文件在代码层直接拒：gitignore 语法表达不了这个条件。
+        assert!(!is_watchable(
+            &dir.path().join("no_extension"),
+            &config,
+            &CompiledFilter::empty()
+        ));
+        assert!(!is_watchable(
+            &dir.path().join(".hidden.png"),
+            &config,
+            &CompiledFilter::empty()
+        ));
+        assert!(is_watchable(
+            &dir.path().join("IMG_0001.png"),
+            &config,
+            &CompiledFilter::empty()
+        ));
+    }
+
+    /// 用户规则同样作用于监控事件：被排除目录里的文件不该入库。
+    #[test]
+    fn user_rule_filters_watch_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ServerConfig {
+            data_dir: dir.path().join("data"),
+            ..ServerConfig::default()
+        };
+        let filter = CompiledFilter::compile("node_modules/\n", &[dir.path().to_path_buf()]);
+
+        assert!(!is_watchable(
+            &dir.path().join("node_modules/pkg/logo.png"),
+            &config,
+            &filter
+        ));
+        assert!(is_watchable(
+            &dir.path().join("photos/logo.png"),
+            &config,
+            &filter
+        ));
     }
 
     #[tokio::test]
@@ -882,7 +952,8 @@ mod tests {
 
         // 磁盘上删掉，模拟 watcher 收到的删除事件。
         std::fs::remove_file(&file).unwrap();
-        let outcome = handle_path(&fx.db, &fx.config, &fx.events, &file, 0).await;
+        let outcome =
+            handle_path(&fx.db, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
         assert!(outcome.is_none());
 
         let deleted_at: Option<String> =
@@ -907,7 +978,8 @@ mod tests {
     async fn duplicate_remove_event_is_noop() {
         let fx = fixture().await;
         let file = fx.dir.path().join("never-inserted.png");
-        let outcome = handle_path(&fx.db, &fx.config, &fx.events, &file, 0).await;
+        let outcome =
+            handle_path(&fx.db, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
         assert!(outcome.is_none());
         assert_eq!(count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await, 0);
     }
@@ -919,7 +991,8 @@ mod tests {
         std::fs::create_dir_all(fx.config.thumbnails_dir()).unwrap();
         std::fs::write(&file, b"png").unwrap();
 
-        let outcome = handle_path(&fx.db, &fx.config, &fx.events, &file, 0).await;
+        let outcome =
+            handle_path(&fx.db, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
         assert!(outcome.is_none());
         assert_eq!(
             count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await,
@@ -935,7 +1008,8 @@ mod tests {
         let file = fx.dir.path().join("fresh.png");
         std::fs::write(&file, b"png-bytes").unwrap();
 
-        let outcome = handle_path(&fx.db, &fx.config, &fx.events, &file, 0).await;
+        let outcome =
+            handle_path(&fx.db, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
         assert!(outcome.is_none());
         assert_eq!(
             count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await,

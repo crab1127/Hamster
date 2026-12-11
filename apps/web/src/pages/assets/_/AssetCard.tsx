@@ -29,6 +29,8 @@ interface AssetCardProps {
   /** 拖到虚拟夹时带上的 id 列表（通常为当前多选，否则仅自身）。 */
   dragIds?: string[];
   onSelect: (id: string, event: MouseEvent) => void;
+  /** 双击 → 主区进入预览。 */
+  onOpen?: (id: string) => void;
 }
 
 /** 链接素材的域名：卡片上比整条 URL 更好认。 */
@@ -82,7 +84,15 @@ function renderFallbackIcon(asset: AssetDTO) {
   return <File className={className} aria-hidden />;
 }
 
-export function AssetCard({ asset, baseUrl, selected, active, dragIds, onSelect }: AssetCardProps) {
+export function AssetCard({
+  asset,
+  baseUrl,
+  selected,
+  active,
+  dragIds,
+  onSelect,
+  onOpen,
+}: AssetCardProps) {
   // 缩略图 404（还没生成）与加载失败都退化成占位；SSE 刷新后组件重挂会重新尝试。
   const [broken, setBroken] = useState(false);
   const kind = asset.kind ?? "file";
@@ -107,6 +117,7 @@ export function AssetCard({ asset, baseUrl, selected, active, dragIds, onSelect 
       data-active={active ? "true" : undefined}
       aria-label={`${asset.file_name}${selected ? "（已选中）" : ""}`}
       onClick={(event) => onSelect(asset.id, event)}
+      onDoubleClick={() => onOpen?.(asset.id)}
       onDragStart={onDragStart}
       className={
         "group relative flex h-full flex-col overflow-hidden rounded-xl border bg-card text-left shadow-card transition-[box-shadow,transform,border-color] duration-200 " +

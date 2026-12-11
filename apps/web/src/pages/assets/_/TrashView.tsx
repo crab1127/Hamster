@@ -17,6 +17,7 @@ import { assetsApi, trashApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import { useTrash } from "@/pages/assets/_/hooks";
+import { useAssetsUiStore } from "@/pages/assets/_/selectionStore";
 import { describeError } from "@/lib/errors";
 import { formatBytes, formatDate } from "@/lib/format";
 
@@ -33,6 +34,10 @@ type PendingAction =
 export function TrashView() {
   const baseUrl = useApiBaseUrl();
   const queryClient = useQueryClient();
+  const setTarget = useAssetsUiStore((state) => state.setTarget);
+  const setInspectorOpen = useAssetsUiStore((state) => state.setInspectorOpen);
+  const target = useAssetsUiStore((state) => state.target);
+  const activeTrashId = target.kind === "trash" ? target.asset.id : null;
   const [page, setPage] = useState(1);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [deleteFile, setDeleteFile] = useState(false);
@@ -169,7 +174,26 @@ export function TrashView() {
         {items.map((asset) => (
           <article
             key={asset.id}
-            className="flex items-center gap-3 border border-border px-3 py-2"
+            role="button"
+            tabIndex={0}
+            aria-pressed={activeTrashId === asset.id}
+            onClick={() => {
+              setTarget({ kind: "trash", asset });
+              setInspectorOpen(true);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                setTarget({ kind: "trash", asset });
+                setInspectorOpen(true);
+              }
+            }}
+            className={
+              "flex cursor-pointer items-center gap-3 border px-3 py-2 transition-colors " +
+              (activeTrashId === asset.id
+                ? "border-primary/40 bg-primary/5"
+                : "border-border hover:bg-muted/40")
+            }
           >
             {asset.has_thumbnail && baseUrl ? (
               <img
@@ -190,7 +214,10 @@ export function TrashView() {
                 {asset.deleted_at ? ` · 删除于 ${formatDate(asset.deleted_at)}` : ""}
               </p>
             </div>
-            <div className="flex shrink-0 gap-1.5">
+            <div
+              className="flex shrink-0 gap-1.5"
+              onClick={(event) => event.stopPropagation()}
+            >
               <Button
                 variant="outline"
                 size="sm"

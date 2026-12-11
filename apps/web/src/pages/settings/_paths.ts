@@ -3,6 +3,7 @@
 export const SETTINGS_PATH = "/settings";
 
 export const SETTINGS_DUPLICATES_HASH = "duplicates";
+export const SETTINGS_IMPORT_HASH = "import";
 export const SETTINGS_MODELS_HASH = "models";
 export const SETTINGS_TOOLS_HASH = "tools";
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
-import { LayoutGrid, List, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { LayoutGrid, List } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -11,20 +11,16 @@ import {
   DialogTitle,
 } from "@hdm/ui/components/dialog";
 import { Button } from "@hdm/ui/components/button";
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-  useDefaultLayout,
-} from "@hdm/ui/components/resizable";
+import { PreviewHost } from "@hdm/preview";
 import { searchApi } from "@/api/assets";
 import { ApiError } from "@/api/client";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import type { AssetDTO, SearchRequest } from "@/api/types";
 import { AddAssetsButton } from "@/pages/assets/_/AddAssetsButton";
-import { AssetDetailDrawer } from "@/pages/assets/_/AssetDetailDrawer";
-import type { SeekRequest } from "@/pages/assets/_/AssetPlayer";
 import { SubtitleHits } from "@/pages/assets/_/SubtitleHits";
+import { toPreviewAsset } from "@/pages/assets/_/previewAsset";
+import { openPath } from "@/lib/desktop";
+import { useAssetsUiStore } from "@/pages/assets/_/selectionStore";
 import { AssetGrid } from "@/pages/assets/_/AssetGrid";
 import { AssetList } from "@/pages/assets/_/AssetList";
 import { SelectionBar } from "@/pages/assets/_/SelectionBar";
@@ -56,7 +52,13 @@ import {
 import { describeError } from "@/lib/errors";
 import { toast } from "@hdm/ui/components/toast";
 
-export type LibraryScope = "all" | "unused" | "used" | "folder" | "virtualFolder";
+export type LibraryScope =
+  | "all"
+  | "unclassified"
+  | "unused"
+  | "used"
+  | "folder"
+  | "virtualFolder";
 
 interface LibraryViewProps {
   scope: LibraryScope;
@@ -142,6 +144,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const filter = urlState.filter;
 
   const forcedStatus = scope === "unused" ? 0 : scope === "used" ? 1 : undefined;
+  const forcedUnclassified = scope === "unclassified";
   const defaultSort =
     urlState.sort === DEFAULT_SORT.sort && urlState.order === DEFAULT_SORT.order;
 
@@ -150,6 +153,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
       scope === "folder" ||
       scope === "virtualFolder" ||
       forcedStatus !== undefined ||
+      forcedUnclassified ||
       !isFilterEmpty(filter) ||
       !defaultSort ||
       Boolean(folderPathPrefix);
@@ -160,6 +164,9 @@ export function LibraryView({ scope }: LibraryViewProps) {
     const request = buildSearchRequest(filter, urlState.sort, urlState.order);
     if (forcedStatus !== undefined) {
       request.usage_status = forcedStatus;
+    }
+    if (forcedUnclassified) {
+      request.unclassified = true;
     }
     if (folderPathPrefix) {
       request.path_prefix = folderPathPrefix;
@@ -174,6 +181,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
     filter,
     folderPathPrefix,
     forcedStatus,
+    forcedUnclassified,
     includeSubfolders,
     scope,
     urlState.order,
@@ -187,29 +195,30 @@ export function LibraryView({ scope }: LibraryViewProps) {
     [query.data],
   );
   const total = query.data?.pages[0]?.total ?? 0;
-  const orderedIds = useMemo(() => assets.map((asset) => asset.id), [assets]);
 
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [detailId, setDetailId] = useState<string | null>(null);
-  /** 右侧详情栏（第三栏）是否展开；折叠后网格自动占满。窄窗口默认收起，避免把网格挤成一条。 */
-  const [inspectorOpen, setInspectorOpen] = useState(
-    () => typeof window === "undefined" || window.innerWidth >= 1180,
+  const setTarget = useAssetsUiStore((state) => state.setTarget);
+  const setSeek = useAssetsUiStore((state) => state.setSeek);
+  const target = useAssetsUiStore((state) => state.target);
+  const setInspectorOpen = useAssetsUiStore((state) => state.setInspectorOpen);
+
+  /** 统一选中态：ids=批量选中集合，primary=详情聚焦项。两者都从 store 派生，切视图不丢。 */
+  const selectedIds = useMemo<ReadonlySet<string>>(
+    () => (target.kind === "assets" ? new Set(target.ids) : new Set<string>()),
+    [target],
   );
-  // 字幕命中带过来的时间点：token 保证「重复点同一条」也能再跳一次
-  const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
+  const detailId = target.kind === "assets" ? target.primary : null;
   const [selectAllOpen, setSelectAllOpen] = useState(false);
+  /**
+   * 双击打开的主区预览。刻意放**局部**而不是统一 store：
+   * 预览是「当前页面的临时模式」，切到标签/回收站时随 LibraryView 一起卸载才对。
+   */
+  const [previewId, setPreviewId] = useState<string | null>(null);
 
-  // 窗口缩到 1180 以下时自动收起详情栏；放大回来不强行弹出，尊重用户当前选择。
-  useEffect(() => {
-    const media = window.matchMedia("(max-width: 1179px)");
-    const onChange = (event: MediaQueryListEvent) => {
-      if (event.matches) {
-        setInspectorOpen(false);
-      }
-    };
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
-  }, []);
+  const previewIndex = previewId ? assets.findIndex((asset) => asset.id === previewId) : -1;
+  const previewAssets = useMemo(
+    () => (baseUrl ? assets.map((asset) => toPreviewAsset(asset, baseUrl)) : []),
+    [assets, baseUrl],
+  );
 
   const anchorRef = useRef<string | null>(null);
   const assetsRef = useRef<AssetDTO[]>(assets);
@@ -217,71 +226,99 @@ export function LibraryView({ scope }: LibraryViewProps) {
     assetsRef.current = assets;
   }, [assets]);
 
+  /** 把一组选中 id + 聚焦项写回统一 store；orderedIds 用当前列表顺序。 */
+  const commitSelection = useCallback(
+    (ids: Iterable<string>, primary: string | null) => {
+      const nextIds = [...ids];
+      setTarget({
+        kind: "assets",
+        ids: nextIds,
+        primary,
+        orderedIds: assetsRef.current.map((asset) => asset.id),
+      });
+    },
+    [setTarget],
+  );
+
   const clearSelection = useCallback(() => {
     anchorRef.current = null;
-    setSelectedIds(new Set());
-  }, []);
+    setTarget({ kind: "none" });
+  }, [setTarget]);
 
   /** 单击 = 开详情；Ctrl/Cmd = 切换选中；Shift = 区间选中。 */
-  const handleSelect = useCallback((id: string, event: MouseEvent) => {
-    if (event.shiftKey) {
-      const ids = assetsRef.current.map((asset) => asset.id);
-      setSelectedIds((previous) => {
-        const next = new Set(previous);
+  const handleSelect = useCallback(
+    (id: string, event: MouseEvent) => {
+      const current = target.kind === "assets" ? new Set(target.ids) : new Set<string>();
+      if (event.shiftKey) {
+        const ids = assetsRef.current.map((asset) => asset.id);
         const anchor = anchorRef.current ?? id;
         const from = ids.indexOf(anchor);
         const to = ids.indexOf(id);
         if (from >= 0 && to >= 0) {
           for (let index = Math.min(from, to); index <= Math.max(from, to); index += 1) {
-            next.add(ids[index]);
+            current.add(ids[index]);
           }
         } else {
-          next.add(id);
+          current.add(id);
         }
-        return next;
-      });
-      return;
-    }
+        // 区间选完后若只剩一条则聚焦它，否则显示多选汇总。
+        commitSelection(current, current.size === 1 ? id : null);
+        return;
+      }
 
-    if (event.metaKey || event.ctrlKey) {
-      setSelectedIds((previous) => {
-        const next = new Set(previous);
-        if (next.has(id)) {
-          next.delete(id);
+      if (event.metaKey || event.ctrlKey) {
+        if (current.has(id)) {
+          current.delete(id);
         } else {
-          next.add(id);
+          current.add(id);
         }
-        return next;
-      });
-      anchorRef.current = id;
-      return;
-    }
+        anchorRef.current = id;
+        const primary = current.size === 1 ? [...current][0] : null;
+        commitSelection(current, primary);
+        return;
+      }
 
-    setDetailId(id);
-    setInspectorOpen(true);
-  }, []);
+      anchorRef.current = id;
+      // 单击只开详情，不进入批量选中：ids 留空，避免每点一张就弹出批量条。
+      setTarget({
+        kind: "assets",
+        ids: [],
+        primary: id,
+        orderedIds: assetsRef.current.map((asset) => asset.id),
+      });
+      setInspectorOpen(true);
+    },
+    [commitSelection, setInspectorOpen, setTarget, target],
+  );
 
   /** 列表复选框：只切选中，不动 anchor，也不开详情。 */
-  const handleToggle = useCallback((id: string) => {
-    setSelectedIds((previous) => {
-      const next = new Set(previous);
-      if (next.has(id)) {
-        next.delete(id);
+  const handleToggle = useCallback(
+    (id: string) => {
+      const current = target.kind === "assets" ? new Set(target.ids) : new Set<string>();
+      if (current.has(id)) {
+        current.delete(id);
       } else {
-        next.add(id);
+        current.add(id);
       }
-      return next;
-    });
-  }, []);
+      const primary = current.size === 1 ? [...current][0] : null;
+      commitSelection(current, primary);
+    },
+    [commitSelection, target],
+  );
 
   const selectAllLoaded = useCallback(() => {
-    setSelectedIds(new Set(assetsRef.current.map((asset) => asset.id)));
-  }, []);
+    const ids = assetsRef.current.map((asset) => asset.id);
+    commitSelection(ids, null);
+  }, [commitSelection]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      const target = event.target as HTMLElement | null;
-      const typing = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA";
+      // 预览打开时键盘归预览器管：Esc 只关预览，不清选中。
+      if (previewId) {
+        return;
+      }
+      const el = event.target as HTMLElement | null;
+      const typing = el?.tagName === "INPUT" || el?.tagName === "TEXTAREA";
       if (event.key === "Escape") {
         clearSelection();
       }
@@ -292,13 +329,16 @@ export function LibraryView({ scope }: LibraryViewProps) {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clearSelection, selectAllLoaded]);
+  }, [clearSelection, previewId, selectAllLoaded]);
 
-  const updateFilter = useCallback((patch: Partial<LibraryFilter>) => {
-    anchorRef.current = null;
-    setSelectedIds(new Set());
-    setUrlState((previous) => ({ ...previous, filter: { ...previous.filter, ...patch } }));
-  }, []);
+  const updateFilter = useCallback(
+    (patch: Partial<LibraryFilter>) => {
+      anchorRef.current = null;
+      setTarget({ kind: "none" });
+      setUrlState((previous) => ({ ...previous, filter: { ...previous.filter, ...patch } }));
+    },
+    [setTarget],
+  );
 
   const resetFilter = useCallback(() => {
     setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }));
@@ -319,6 +359,9 @@ export function LibraryView({ scope }: LibraryViewProps) {
       if (forcedStatus !== undefined) {
         request.usage_status = forcedStatus;
       }
+      if (forcedUnclassified) {
+        request.unclassified = true;
+      }
       // 排序/分页对“选哪些”无影响，去掉以免和 ids 接口的稳定顺序混淆。
       delete request.sort;
       delete request.order;
@@ -328,7 +371,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
     },
     onSuccess: (response) => {
       anchorRef.current = null;
-      setSelectedIds(new Set(response.ids));
+      commitSelection(response.ids, null);
       setSelectAllOpen(false);
       toast.add({
         title: "已选择全部结果",
@@ -351,14 +394,17 @@ export function LibraryView({ scope }: LibraryViewProps) {
             ? folderSub.split(/[\\/]/).filter(Boolean).slice(-1)[0]
             : folderDisplayName(folderRoot.path)
           : "文件夹"
-        : scope === "unused"
-          ? "未使用"
-          : scope === "used"
-            ? "已使用"
-            : "全部素材";
+        : scope === "unclassified"
+          ? "未分类"
+          : scope === "unused"
+            ? "未使用"
+            : scope === "used"
+              ? "已使用"
+              : "全部素材";
   const filtered =
     !isFilterEmpty(filter) ||
     forcedStatus !== undefined ||
+    forcedUnclassified ||
     scope === "folder" ||
     scope === "virtualFolder";
   /** 语义检索固定按相似度排序，服务端不看 sort/order，所以不给可切换的排序下拉。 */
@@ -381,30 +427,14 @@ export function LibraryView({ scope }: LibraryViewProps) {
         ? `${queryError}。到「设置 → 模型」安装并启用 bge-small-zh-v1.5，或切到「视觉」引擎。`
         : `${queryError}。到「设置 → 模型」安装并启用 Chinese-CLIP，或切到「描述」引擎。`
       : queryError;
-  const emptyText = textEngine
-    ? "描述文本语义只搜「描述」字段：没有命中说明素材没写描述，或描述里没有相近的说法"
-    : "没有符合条件的素材";
-
-  // 详情栏开关会改 panel 集合；用 panelIds 分别记住「展开 / 收起」两套比例。
-  const libraryPanelIds = inspectorOpen
-    ? ["assets-library-main", "assets-library-detail"]
-    : ["assets-library-main"];
-  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
-    id: "hdm-assets-library",
-    panelIds: libraryPanelIds,
-    onlySaveAfterUserInteractions: true,
-  });
+  const emptyText = forcedUnclassified
+    ? "所有素材都已有标签或文件夹归属，没有未分类的素材"
+    : textEngine
+      ? "描述文本语义只搜「描述」字段：没有命中说明素材没写描述，或描述里没有相近的说法"
+      : "没有符合条件的素材";
 
   return (
-    <ResizablePanelGroup
-      key={libraryPanelIds.join(":")}
-      orientation="horizontal"
-      className="min-h-0 flex-1 overflow-hidden"
-      defaultLayout={defaultLayout}
-      onLayoutChanged={onLayoutChanged}
-    >
-      <ResizablePanel id="assets-library-main" minSize={360} className="min-h-0">
-      <main className="relative flex h-full min-h-0 min-w-0 flex-col">
+    <main className="relative flex h-full min-h-0 min-w-0 flex-col">
       <header className="flex shrink-0 flex-col gap-2.5 bg-background/85 px-5 py-3">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div className="min-w-[180px] flex-1">
@@ -553,21 +583,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
               {selectAllResults.isPending ? "选择中…" : `选择全部结果（${total}）`}
             </Button>
             <AddAssetsButton />
-            <span className="mx-1 h-5 w-px bg-border" aria-hidden />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={inspectorOpen ? "收起详情栏" : "展开详情栏"}
-              aria-pressed={inspectorOpen}
-              title={inspectorOpen ? "收起详情栏" : "展开详情栏"}
-              onClick={() => setInspectorOpen((value) => !value)}
-            >
-              {inspectorOpen ? (
-                <PanelRightClose className="size-4" aria-hidden />
-              ) : (
-                <PanelRightOpen className="size-4" aria-hidden />
-              )}
-            </Button>
           </div>
         </div>
 
@@ -682,8 +697,9 @@ export function LibraryView({ scope }: LibraryViewProps) {
       <SubtitleHits
         query={urlState.filter.query}
         onPick={(assetId, startMs) => {
-          setDetailId(assetId);
-          setSeekRequest({ assetId, ms: startMs, token: Date.now() });
+          commitSelection([assetId], assetId);
+          setSeek({ assetId, ms: startMs, token: Date.now() });
+          setInspectorOpen(true);
         }}
       />
 
@@ -692,7 +708,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
         onChange={updateFilter}
         onClearAll={() => {
           anchorRef.current = null;
-          setSelectedIds(new Set());
+          setTarget({ kind: "none" });
           setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }));
         }}
       />
@@ -712,6 +728,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             selectedIds={selectedIds}
             onSelect={handleSelect}
             onToggle={handleToggle}
+            onOpen={setPreviewId}
             emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
             filtered={filtered}
             onClearFilter={() => setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }))}
@@ -730,6 +747,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             selectedIds={selectedIds}
             activeId={detailId}
             onSelect={handleSelect}
+            onOpen={setPreviewId}
             emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
             filtered={filtered}
             onClearFilter={() => setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }))}
@@ -770,36 +788,37 @@ export function LibraryView({ scope }: LibraryViewProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      </main>
-      </ResizablePanel>
 
-      {inspectorOpen && (
-        <>
-          <ResizableHandle withHandle />
-          <ResizablePanel
-            id="assets-library-detail"
-            defaultSize={360}
-            minSize={280}
-            maxSize={520}
-            groupResizeBehavior="preserve-pixel-size"
-            className="min-h-0"
-          >
-            <AssetDetailDrawer
-              assetId={detailId}
-              orderedIds={orderedIds}
-              onNavigate={setDetailId}
-              onClose={() => setDetailId(null)}
-              baseUrl={baseUrl}
-              tags={tags}
-              seek={seekRequest}
-              onFindSimilar={(id) => {
-                setDetailId(null);
-                updateFilter({ similarTo: id, query: "", semantic: false });
-              }}
-            />
-          </ResizablePanel>
-        </>
+      {/*
+        预览是主区上的一层覆盖，不是替换：网格保持在下面继续挂载，
+        关掉预览后滚动位置、虚拟滚动窗口都还在。
+      */}
+      {baseUrl && previewIndex >= 0 && (
+        <div className="absolute inset-0 z-20">
+          <PreviewHost
+            assets={previewAssets}
+            index={previewIndex}
+            onIndexChange={(next) => setPreviewId(assets[next]?.id ?? null)}
+            onClose={() => setPreviewId(null)}
+            onOpenExternal={(preview) => {
+              const found = assetsRef.current.find((item) => item.id === preview.id);
+              if (!found) {
+                return;
+              }
+              // 链接素材没有本地文件，直接开原页。
+              if ((found.kind ?? "file") === "link") {
+                window.open(found.file_path, "_blank", "noreferrer");
+                return;
+              }
+              void openPath(found.file_path).then((opened) => {
+                if (!opened) {
+                  window.open(preview.url, "_blank", "noreferrer");
+                }
+              });
+            }}
+          />
+        </div>
       )}
-    </ResizablePanelGroup>
+    </main>
   );
 }

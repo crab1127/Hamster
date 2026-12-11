@@ -37,7 +37,7 @@ export function getApiBaseUrl(): Promise<string> {
 export type QueryValue = string | number | boolean | null | undefined;
 
 export interface ApiRequestOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** 对象会被 JSON.stringify；DELETE 一般不传。 */
   body?: unknown;
   /** undefined / null / 空串会被跳过，数字与布尔照原样转字符串。 */

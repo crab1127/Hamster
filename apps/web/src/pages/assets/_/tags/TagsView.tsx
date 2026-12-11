@@ -25,6 +25,7 @@ import { ApiError } from "@/api/client";
 import { tagsApi } from "@/api/assets";
 import type { TagDTO } from "@/api/types";
 import { queryKeys, useTags } from "@/pages/assets/_/hooks";
+import { useAssetsUiStore } from "@/pages/assets/_/selectionStore";
 import { ASSETS_PATH } from "@/pages/assets/_paths";
 import { describeError } from "@/lib/errors";
 
@@ -121,6 +122,8 @@ export function TagsView() {
   const queryClient = useQueryClient();
   const tagsQuery = useTags();
   const tags = tagsQuery.data ?? [];
+  const setTarget = useAssetsUiStore((state) => state.setTarget);
+  const setInspectorOpen = useAssetsUiStore((state) => state.setInspectorOpen);
 
   const [addOpen, setAddOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -257,6 +260,9 @@ export function TagsView() {
       toggleSelect(tag.id);
       return;
     }
+    // 单击选中标签：Inspector 显示标签详情（与改名浮层并存）。
+    setTarget({ kind: "tag", tagId: tag.id });
+    setInspectorOpen(true);
     scheduleEdit(tag, el);
   };
 

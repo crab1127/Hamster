@@ -24,6 +24,7 @@ use assets::{
     analysis::AnalysisWorker,
     embed::ClipService,
     events::SseEvent,
+    scan_filter::ScanFilter,
     scanner::ScanRegistry,
     text_embed::TextEmbedService,
     watcher::WatchService,
@@ -40,6 +41,8 @@ pub struct AppState {
     pub scans: ScanRegistry,
     /// SSE 广播通道，容量 256，落后客户端丢事件不断流。
     pub events: broadcast::Sender<SseEvent>,
+    /// 导入过滤规则（迭代 34）：目录扫描与文件夹监控共用同一份配置。
+    pub scan_filter: Arc<ScanFilter>,
     /// 文件夹监控。构造时不挂任何目录，由 `start()` 读 `watch_roots` 挂载。
     pub watch: Arc<WatchService>,
     /// 本地模型管理（D-056）。
@@ -58,10 +61,17 @@ impl AppState {
     pub fn new(db: Db, config: ServerConfig, models: Arc<ModelManager>) -> Self {
         let (events, _) = broadcast::channel(256);
         let config = Arc::new(config);
+        let scan_filter = Arc::new(ScanFilter::new(&config.data_dir));
+        // 准入门槛只有这套规则（default-allow），首次启动必须把默认规则落盘，
+        // 否则「空规则」等于全放行，扫一次系统盘就会灌进几万个程序文件。
+        if let Err(error) = scan_filter.ensure_defaults() {
+            tracing::warn!(%error, "播种默认导入过滤规则失败，本次按空规则（全放行）启动");
+        }
         let watch = Arc::new(WatchService::new(
             db.clone(),
             config.clone(),
             events.clone(),
+            Arc::clone(&scan_filter),
         ));
         let clip = Arc::new(ClipService::new(Arc::clone(&models)));
         let text = Arc::new(TextEmbedService::new(Arc::clone(&models)));
@@ -77,6 +87,7 @@ impl AppState {
             config,
             scans: ScanRegistry::default(),
             events,
+            scan_filter,
             watch,
             models,
             clip,

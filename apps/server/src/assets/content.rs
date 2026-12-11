@@ -121,6 +121,21 @@ pub fn content_type_for(extension: Option<&str>, stored_mime: Option<&str>) -> &
         Some("tif") | Some("tiff") => "image/tiff",
         Some("vtt") => "text/vtt",
         Some("srt") => "application/x-subrip",
+        // 文档类：pdf.js / SheetJS 拿到正确类型才肯解析，也给浏览器内置 PDF 阅读器留了退路。
+        Some("pdf") => "application/pdf",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") | Some("xlsm") => {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        }
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("csv") => "text/csv",
+        Some("tsv") => "text/tab-separated-values",
+        Some("md") | Some("markdown") => "text/markdown",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("svg") => "image/svg+xml",
         _ => match stored_mime {
             Some(mime) if mime.contains('/') => Box::leak(mime.to_string().into_boxed_str()),
             _ => "application/octet-stream",

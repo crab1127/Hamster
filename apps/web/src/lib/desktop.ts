@@ -44,6 +44,24 @@ export async function revealPath(path: string): Promise<void> {
   }
 }
 
+/**
+ * 用系统默认程序打开文件。
+ *
+ * 返回是否成功：浏览器端恒为 `false`，调用方据此退回「在浏览器打开」。
+ */
+export async function openPath(path: string): Promise<boolean> {
+  if (!isDesktop() || !path) {
+    return false;
+  }
+  try {
+    await invoke("open_path", { path });
+    return true;
+  } catch (error) {
+    console.warn("打开文件失败", error);
+    return false;
+  }
+}
+
 /** 发一条系统通知；系统未授权时静默失败。 */
 export async function notify(title: string, body: string): Promise<void> {
   if (!isDesktop()) {

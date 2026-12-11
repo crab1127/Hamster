@@ -33,8 +33,31 @@ export interface ScanStatusResponse {
   scan_id: string;
   scanned: number;
   total: number;
+  /** 真正新入库的个数（`scanned` 是处理数，两者不同）。 */
+  inserted: number;
+  /** 被导入过滤规则挡掉的个数。 */
+  filtered: number;
+  /** 其它跳过原因：无扩展名、超过 4GB、读取失败。 */
+  skipped: number;
   state: ScanState;
   error?: string;
+}
+
+/** 导入过滤规则（迭代 34）：gitignore 语法，全局一套、相对每个扫描根生效。 */
+export interface ScanFilterResponse {
+  content: string;
+  defaults: string;
+  warnings: ScanFilterWarning[];
+}
+
+export interface ScanFilterWarning {
+  /** 行号，从 1 开始。 */
+  line: number;
+  message: string;
+}
+
+export interface UpdateScanFilterRequest {
+  content: string;
 }
 
 // ============ 标签 ============
@@ -225,6 +248,8 @@ export interface FilterCondition {
   include_subfolders?: boolean;
   /** 虚拟文件夹直接成员（不含子夹递归）。 */
   virtual_folder_id?: string;
+  /** 只看未分类素材：无标签、无虚拟文件夹且不在真实文件夹下；与其它归属条件互斥。 */
+  unclassified?: boolean;
   /** 自然语言语义检索；与 query 同时存在时服务端优先语义。 */
   semantic_query?: string;
   /** 以库内素材找相似。 */

@@ -34,6 +34,8 @@ interface AssetListProps {
   onSelect: (id: string, event: MouseEvent) => void;
   /** 复选框只切选中，不开详情。 */
   onToggle: (id: string) => void;
+  /** 双击行 → 打开预览。 */
+  onOpen?: (id: string) => void;
   emptyAction?: ReactNode;
   filtered?: boolean;
   onClearFilter?: () => void;
@@ -56,6 +58,7 @@ export function AssetList({
   selectedIds,
   onSelect,
   onToggle,
+  onOpen,
   emptyAction,
   filtered = false,
   onClearFilter,
@@ -179,6 +182,7 @@ export function AssetList({
                   draggable
                   aria-selected={selected}
                   onClick={(event) => onSelect(asset.id, event)}
+                  onDoubleClick={() => onOpen?.(asset.id)}
                   onDragStart={(event) => {
                     event.dataTransfer.setData(HDM_ASSET_IDS_MIME, JSON.stringify(dragIds));
                     event.dataTransfer.effectAllowed = "copy";
@@ -197,6 +201,7 @@ export function AssetList({
                     aria-label={`选择 ${asset.file_name}`}
                     checked={selected}
                     onClick={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
                     onChange={() => onToggle(asset.id)}
                     className="size-3.5"
                   />

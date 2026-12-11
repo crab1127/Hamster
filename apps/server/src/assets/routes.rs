@@ -30,11 +30,13 @@ use hdm_api_contract::{
     CreateTextRequest, CreateVirtualFolderRequest, CreateWatchRootRequest, CreateWebAssetResponse,
     MergeTagsRequest, MergeTagsResponse,
     DuplicateListResponse, FetchSubtitleResponse, ImportUrlRequest,
-    ImportUrlResponse, ScanRequest, ScanResponse, ScanStatusResponse, ScreenshotCreateResponse,
+    ImportUrlResponse, ScanFilterResponse, ScanFilterWarning, ScanRequest, ScanResponse,
+    ScanStatusResponse, ScreenshotCreateResponse,
     ScreenshotQuery, SearchIdsResponse,
     SearchRequest, SortField, SortOrder, SubtitleSearchRequest, SubtitleSearchResponse,
     SubtitleSegmentsDTO, SubtitleTrackDTO, TagDTO, ThumbnailSize, TranscribeStartResponse,
     TranscribeStatusDTO, UpdateAssetRequest,
+    UpdateScanFilterRequest,
     UpdateTagRequest,
     UpdateVirtualFolderRequest, VirtualFolderDTO, VirtualFolderMembersRequest,
     VirtualFolderMembersResponse, VirtualFolderNodeDTO, WatchRootDTO, WatchSubfolderDTO,
@@ -46,7 +48,7 @@ use hdm_api_contract::{
     EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH,
     BOARDS_PATH, BOARD_BY_ID_PATH, BOARD_NODES_PATH, BOARD_NODE_PATH, BOARD_NODES_IMPORT_PATH,
     BOARD_EDGES_PATH, BOARD_EDGE_BY_ID_PATH,
-    SCAN_PATH, SCAN_STATUS_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
+    SCAN_PATH, SCAN_STATUS_PATH, SCAN_FILTER_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
     SUBTITLES_SEARCH_PATH, TAGS_MERGE_PATH, TAGS_PATH,
     TAG_ASSOCIATIONS_PATH, TAG_BY_ID_PATH,
     TASK_CANCEL_PATH, TASK_RETRY_PATH, TASKS_PATH,
@@ -62,8 +64,8 @@ use crate::{
         batch, board,
         db::{self, AssetListParams},
         dto::{load_asset_dtos, Pagination},
-        analysis, asr, content, duplicate, import, scanner, screenshot, search, subtitle, tags,
-        tasks, text_embed, thumbnail, trash, virtual_folder, watcher, web,
+        analysis, asr, content, duplicate, import, scan_filter, scanner, screenshot, search,
+        subtitle, tags, tasks, text_embed, thumbnail, trash, virtual_folder, watcher, web,
     },
     error::ApiError,
     AppState,
@@ -88,6 +90,8 @@ pub fn router() -> Router<AppState> {
         .route(SCAN_PATH, post(start_scan))
         .route(SCAN_STATUS_PATH, get(scan_status))
         .route(SCAN_CANCEL_PATH, post(cancel_scan))
+        // ============ 导入过滤规则（迭代 34） ============
+        .route(SCAN_FILTER_PATH, get(get_scan_filter).put(put_scan_filter))
         // ============ 素材 ============
         .route(ASSETS_PATH, get(list_assets))
         .route(ASSETS_BATCH_PATH, post(batch_assets))
@@ -201,6 +205,7 @@ async fn start_scan(
         &state.scans,
         state.db.clone(),
         state.events.clone(),
+        Arc::clone(&state.scan_filter),
         &request,
     )?;
     Ok((StatusCode::ACCEPTED, Json(ScanResponse { scan_id })))
@@ -224,6 +229,64 @@ async fn cancel_scan(
 ) -> Result<StatusCode, ApiError> {
     state.scans.cancel(&scan_id).ok_or(ApiError::ScanNotFound)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 读导入过滤规则。文件不存在时返回空内容 + 预置规则文本。
+///
+/// 顺带把当前文本的语法错误算出来：设置页重新打开也要能看见「第 N 行有问题」，
+/// 而不是只在保存那一刻提示一次。
+async fn get_scan_filter(State(state): State<AppState>) -> Json<ScanFilterResponse> {
+    let content = state.scan_filter.read();
+    Json(ScanFilterResponse {
+        warnings: validate_rules(&content),
+        content,
+        defaults: scan_filter::default_rules_text(),
+    })
+}
+
+/// 行级语法校验，转成契约里的 warning 列表。
+fn validate_rules(content: &str) -> Vec<ScanFilterWarning> {
+    scan_filter::ScanFilter::validate(content)
+        .into_iter()
+        .map(|error| ScanFilterWarning {
+            line: error.line,
+            message: error.message,
+        })
+        .collect()
+}
+
+/// 写导入过滤规则。
+///
+/// 语法错误的**单行会被跳过**，其余规则照常生效，所以这里不因为校验失败而拒绝保存，
+/// 只在响应里带回行号让设置页提示（否则用户没法先粘贴再逐行修）。
+/// 保存后重启 watcher 让监控侧立刻用上新规则；已入库的素材不受影响。
+async fn put_scan_filter(
+    State(state): State<AppState>,
+    payload: Result<Json<UpdateScanFilterRequest>, JsonRejection>,
+) -> Result<Json<ScanFilterResponse>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let warnings = validate_rules(&request.content);
+
+    state
+        .scan_filter
+        .write(&request.content)
+        .map_err(|error| {
+            ApiError::Internal(anyhow::anyhow!(
+                "写入导入过滤规则失败 {}: {error}",
+                state.scan_filter.path().display()
+            ))
+        })?;
+
+    if let Err(error) = state.watch.restart().await {
+        // 规则已落盘，只是监控侧要等下次重启才生效，不该让保存失败。
+        tracing::warn!(error = %format!("{error:#}"), "保存过滤规则后重启监控失败");
+    }
+
+    Ok(Json(ScanFilterResponse {
+        content: request.content,
+        defaults: scan_filter::default_rules_text(),
+        warnings,
+    }))
 }
 
 async fn list_assets(

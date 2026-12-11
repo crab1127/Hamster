@@ -26,6 +26,7 @@ import type {
   MergeTagsResponse,
   DuplicateListResponse,
   HealthResponse,
+  ScanFilterResponse,
   ScanRequest,
   ScanResponse,
   ScanStatusResponse,
@@ -34,6 +35,7 @@ import type {
   TagDTO,
   ThumbnailSize,
   UpdateAssetRequest,
+  UpdateScanFilterRequest,
   UpdateTagRequest,
   UpdateVirtualFolderRequest,
   VirtualFolderDTO,
@@ -170,6 +172,8 @@ const PATHS = {
   scanStatus: (scanId: string) =>
     `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/status`,
   scanCancel: (scanId: string) => `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/cancel`,
+  // 导入过滤规则（迭代 34）：gitignore 语法，全局一套、相对每个扫描根生效。
+  scanFilter: `${PREFIX}/scan-filter`,
 } as const;
 
 export interface AssetListParams extends AssetListQuery {
@@ -199,6 +203,16 @@ export const assetsApi = {
   scanStatus: (scanId: string) => apiFetch<ScanStatusResponse>(PATHS.scanStatus(scanId)),
 
   cancelScan: (scanId: string) => apiFetch<void>(PATHS.scanCancel(scanId), { method: "POST" }),
+
+  /** 读导入过滤规则：`content` 为当前文本，`defaults` 是预置规则。 */
+  scanFilter: () => apiFetch<ScanFilterResponse>(PATHS.scanFilter),
+
+  /** 写导入过滤规则：语法错误的行只回报 warning，不阻断保存。 */
+  updateScanFilter: (content: string) =>
+    apiFetch<ScanFilterResponse>(PATHS.scanFilter, {
+      method: "PUT",
+      body: { content } satisfies UpdateScanFilterRequest,
+    }),
 
   list: (params: AssetListParams = {}, signal?: AbortSignal) =>
     apiFetch<AssetListResponse>(PATHS.assets, { query: listQuery(params), signal }),

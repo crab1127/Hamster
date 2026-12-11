@@ -512,3 +512,45 @@
 - [x] 文案「画板」→「画布」；修 `role="group"` 与按钮同名 aria-label
 - [x] 验证：`0005` 在真实库副本平移 2 节点 1 边成功；API（建/改/连线/级联删/400/404）全通；CDP 双击建卡→自动编辑→输入→失焦保存、拖动 607→647、尺寸 240×120→329×179、视图切换 3 节点、控制台 0 错误
 - [ ] 未做：撤销重做、group 拖动时的包含关系重算、连线 label/颜色编辑 UI、`.canvas` 导入导出
+
+## 迭代 33 — 双击预览与 `@hdm/preview` 子包
+
+- [x] 诉求：双击素材要能「看清楚」；格式覆盖 PDF / Word / Excel / Markdown / 纯文本；预览器独立成包
+- [x] 新包 `packages/preview`：`types` / `resolve`（格式判定唯一事实源）/ `PreviewHost` / `Toolbar` / 8 个 viewer；重依赖全部 `React.lazy`
+- [x] 交互：双击=主区覆盖层预览，侧栏与 Inspector 保留；网格不卸载 → 关预览后滚动位置保留；底部悬浮条含翻页/缩放/1:1/旋转/全屏
+- [x] 键盘：`Esc` 关、`←/→` 翻页、`+/-` 缩放、`0` 适应、`1` 实际像素、`R` 旋转、`F` 全屏
+- [x] 服务端：`DOCUMENT_EXTENSIONS` + `is_document_extension`（文档继续走 `MediaKind::Other`，不动既有 match 分支）；scanner 白名单、`guess_mime`、`content_type_for` 补齐
+- [x] 桌面端：新增 `open_path` 命令；CSP 增加 `worker-src 'self' blob:`（pdf.js worker 降级会被拦）
+- [x] 修 Tailwind 扫描：`globals.css` 增加 `@source "../../../preview/src/**/*.{ts,tsx}"`（少写对路径的表现是预览区完全透明）
+- [x] 门禁：`cargo check -p server -p desktop`、`tsc -b`、`pnpm lint` 0 error、`web build` 通过；主包 415 kB，PDF/Sheet/Docx/worker 均为按需 chunk
+- [x] CDP 实测（临时库 4 素材）：图片 / PDF / Markdown / CSV 双击均可预览，控制台 0 错误；缩放 156%、旋转 90°、`0` 回 100%、`→` 翻页、`Esc` 关闭全部通过
+- [ ] 明确未做：色彩空间（用户明确永不做）、pdf cMaps（未内嵌字体的中文 PDF 可能方框）、GBK 文本、pptx 渲染器、代码高亮
+
+## 迭代 34 — 导入过滤规则（gitignore 语法）
+
+- [x] 诉求：白名单决定「什么格式能进库」，还需要决定「哪些路径根本不该扫」；设置页统一维护，全局一套
+- [x] 新模块 `assets/scan_filter.rs`：读 `{data_dir}/scan-filter.txt`（无 migration）、按 root 编译 `ignore::gitignore`、行号级校验
+- [x] 语义按 git 而非 `ignore` 的 `matched_path_or_any_parents`：从根往下逐段判定，目录命中即整棵子树跳过，`!` 救不回
+- [x] 生效四处：单文件入口、`WalkDir::filter_entry` 目录剪枝、watcher 事件、编译缓存；内置规则（`.`/`~`、Thumbs.db）单独保留
+- [x] 契约 `GET/PUT /api/scan-filter`：`{content, defaults, warnings[]}`；语法错误只告警不阻断保存；PUT 后重启 watcher
+- [x] 设置页「导入过滤规则」：等宽编辑器、行号警告、插入默认规则、导入 .gitignore、重新扫描监控目录
+- [x] 修 CORS：`allow_methods` 补 `Method::PUT`（浏览器预检拦下 PUT，表现为点保存没反应）
+- [x] 修迭代 33 遗留断言：`txt` 已入库，`scanner` 与 `path` 两条测试仍按「不支持」断言，改为 `exe`/`zip`
+- [x] 验证：`cargo test -p server --lib` 294 passed / 11 failed（仅 `assets::analysis` 已知基线）；`cargo check -p desktop`、`tsc -b`、`lint` 0 error、web build 通过
+- [x] 端到端（临时库）：设 `node_modules/` 后只入库 `keep.png`，清空规则再扫两者都进；PUT 带 `{a,b` 回 `line:2` 且照常保存
+- [x] CDP 实测：设置页读出规则与行号警告 → 修好保存 → 服务端更新、警告消失、滚动位置保持（1693→1651，仅警告框高度差）
+- [ ] 未做：局部 `.mediaforgeignore`（二期）、按规则批量清理已入库素材（目前只提示不受影响）
+
+## 迭代 35 — 准入改为 default-allow（删掉扩展名白名单）
+
+- [x] 触发：导入 8.65 MB 的 `.sql` 失败，界面只说「处理 0 个文件」——真实原因是被扩展名白名单拦掉，黑名单没参与
+- [x] 定案：准入的唯一控制是导入过滤规则；扩展名清单降级为「能力声明」，只决定怎么处理，不决定能不能进
+- [x] 代码里只剩三条硬判定：内置忽略、4 GB 上限、无扩展名（gitignore 表达不了）
+- [x] 默认规则重写并按组覆盖系统目录/程序文件/编译产物/日志与库文件；刻意不含 `*.sql`/`*.json`/`*.yaml`/`*.md`
+- [x] `ScanFilter::ensure_defaults`：文件缺失播种；内容逐字等于迭代 34 旧默认值时升级；用户改过的一律不动
+- [x] 计数拆开：`ScanStatusResponse` 新增 `inserted`/`filtered`/`skipped`；浮层按四项说话，全被挡时不再 4 秒自动收起
+- [x] 缩略图成本控制：`has_thumbnail_source` 只给图片/视频/音频 + psd/文档类入队，未知格式不入队
+- [x] 验证：`cargo test -p server --lib` 300 passed / 11 已知基线；`cargo check -p desktop`、`tsc -b`、lint 0 error、web build 通过
+- [x] 端到端：`.sql` 入库（mime null、无缩略图）；`app.log`+`keep.png`+无扩展名 → `{inserted:1, filtered:1, skipped:1}`；旧默认值 297→907 字节自动升级
+- [x] CDP 截图确认设置页文案与默认规则填充正常
+- [ ] 未做：局部 `.mediaforgeignore`、被剪目录计数、`.sql` 等文本格式的应用内预览（需补 `guess_mime` 走 `TextViewer`）

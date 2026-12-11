@@ -92,6 +92,21 @@ pub async fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {
         .map_err(|error| format!("打开所在目录失败：{error}"))
 }
 
+/// 用系统默认程序打开文件（素材预览对「浏览器解不了的格式」的兜底路径）。
+#[tauri::command]
+pub async fn open_path(app: AppHandle, path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if target.as_os_str().is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    if !target.exists() {
+        return Err(format!("路径不存在：{path}"));
+    }
+    app.opener()
+        .open_path(target.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|error| format!("打开文件失败：{error}"))
+}
+
 /// 发系统通知。Windows 开发模式下可能不弹，失败只回报错误，不影响主流程。
 #[tauri::command]
 pub async fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {

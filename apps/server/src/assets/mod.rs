@@ -17,6 +17,7 @@ pub mod import;
 pub mod models;
 pub mod probe;
 pub mod routes;
+pub mod scan_filter;
 pub mod scanner;
 pub mod screenshot;
 pub mod search;

@@ -24,6 +24,8 @@ pub struct ScanDonePayload {
     pub updated: u64,
     pub duplicates: u64,
     pub skipped: u64,
+    /// 被过滤规则挡掉的个数（用户规则 + 内置规则），与 `skipped` 分开。
+    pub filtered: u64,
     pub failed: u64,
 }
 
@@ -101,6 +103,7 @@ mod tests {
             updated: 0,
             duplicates: 0,
             skipped: 0,
+            filtered: 0,
             failed: 0,
         });
         assert_eq!(event.name(), "scan://done");
