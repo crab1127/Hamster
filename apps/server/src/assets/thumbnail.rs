@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::Context;
 use hdm_api_contract::ThumbnailSize;
-use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+use image::{DynamicImage, ImageFormat};
 use tokio::process::Command;
 
 use crate::{db::Db, utils::now_rfc3339};
@@ -39,40 +39,17 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
 ];
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"];
 
-/// 文档类扩展名（迭代 33）。
-///
-/// 这些格式有预览器（PDF/Office 在前端按需加载），但服务端既不抽帧也不解码：
-/// `media_kind` 仍归到 `MediaKind::Other`，因此缩略图走占位图、embedding 跳过。
-/// 单独列出来是为了让**扫描白名单**能放行它们，而不用把 `Other` 整体放开
-/// （放开 `Other` 会让 `.exe`、`.zip` 之类全进库）。
-pub const DOCUMENT_EXTENSIONS: &[&str] = &[
-    "pdf", "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "csv", "tsv", "md", "markdown",
-    "txt", "svg",
-];
-
-/// 是否属于「可入库的文档类格式」。大小写不敏感。
-pub fn is_document_extension(extension: Option<&str>) -> bool {
-    extension
-        .map(|value| value.to_ascii_lowercase())
-        .is_some_and(|value| DOCUMENT_EXTENSIONS.contains(&value.as_str()))
-}
-
-/// 这个扩展名**值得生成缩略图**吗。
+/// 这个扩展名**有真实缩略图来源**吗。
 ///
 /// 注意语义：这不是准入判断。准入只看导入过滤规则（default-allow），
-/// 这里只决定「入库后要不要建缩略图任务」——图片/视频/音频有真实缩略图，
-/// psd 与文档类给纯色占位图，其余未知格式（`.sql`、`.zip`…）**不入队**，
-/// 前端对无缩略图已有图标兜底。准入放开之后这类文件可能成批出现，
-/// 每个都出三张占位 WebP 纯属浪费磁盘。
+/// 这里只决定「入库后要不要建缩略图任务」。只有图片/视频/音频会被解码：
+/// 图片缩放、视频抽帧、音频画波形。文档类、psd 与未知格式（`.sql`、`.zip`…）
+/// 没有真实画面，入库后按扩展名显示文件类型图标（迭代 36），不入缩略图队列。
 pub fn has_thumbnail_source(extension: Option<&str>) -> bool {
-    match media_kind(extension) {
-        MediaKind::Image | MediaKind::Video | MediaKind::Audio => true,
-        MediaKind::Other => {
-            let extension = extension.map(str::to_ascii_lowercase);
-            matches!(extension.as_deref(), Some("psd"))
-                || is_document_extension(extension.as_deref())
-        }
-    }
+    matches!(
+        media_kind(extension),
+        MediaKind::Image | MediaKind::Video | MediaKind::Audio
+    )
 }
 
 /// 视频 + 音频扩展名，拼成 SQL 的 `IN (...)` 字面量列表（值来自常量，无注入面）。
@@ -87,7 +64,7 @@ pub fn av_extension_sql_list() -> String {
         .join(", ")
 }
 
-/// 按扩展名分类。白名单之外的格式在扫描阶段就被跳过，`Other` 只用于 psd 之类“占位”素材。
+/// 按扩展名分类。`Other` 是「没有真实缩略图来源」的格式：文档、psd 与各类未知扩展名。
 pub fn media_kind(extension: Option<&str>) -> MediaKind {
     let extension = extension.unwrap_or("").to_ascii_lowercase();
     if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
@@ -229,56 +206,6 @@ fn from_still_image(
     })
 }
 
-/// 非图片/视频/音频格式（本轮主要是 psd）生成纯色占位图，不画文字。
-fn placeholder(
-    asset_id: &str,
-    extension: Option<&str>,
-    thumbnails_dir: &Path,
-) -> Result<ThumbnailSet, ThumbnailError> {
-    let color = placeholder_color(extension);
-    let (source_width, source_height) = (800u32, 600u32);
-    let canvas = DynamicImage::ImageRgb8(RgbImage::from_pixel(
-        source_width,
-        source_height,
-        Rgb([color.0, color.1, color.2]),
-    ));
-
-    let mut items = Vec::with_capacity(3);
-    for size in ThumbnailSize::all() {
-        let (target_width, target_height) =
-            fit_dimensions(source_width, source_height, size.max_edge());
-        let target = thumbnail_path(thumbnails_dir, asset_id, size);
-        if !is_reusable(&target) {
-            let resized = canvas.resize_exact(
-                target_width,
-                target_height,
-                image::imageops::FilterType::Lanczos3,
-            );
-            save_webp(&resized, &target)?;
-        }
-        items.push(GeneratedThumbnail {
-            size,
-            width: target_width,
-            height: target_height,
-            path: target,
-        });
-    }
-
-    Ok(ThumbnailSet {
-        items,
-        source_width: None,
-        source_height: None,
-    })
-}
-
-fn placeholder_color(extension: Option<&str>) -> (u8, u8, u8) {
-    match extension.unwrap_or("").to_ascii_lowercase().as_str() {
-        "psd" => (32, 78, 173),
-        "ai" => (255, 143, 0),
-        _ => (110, 118, 129),
-    }
-}
-
 /// 视频抽一帧、音频画波形，产出临时 PNG 路径。
 async fn extract_still(
     ffmpeg: &Path,
@@ -396,16 +323,9 @@ pub async fn generate_all(
             set.source_height = None;
             Ok(set)
         }
-        MediaKind::Other => {
-            let extension = extension.map(ToString::to_string);
-            tokio::task::spawn_blocking(move || {
-                placeholder(&asset_id, extension.as_deref(), &thumbnails_dir)
-            })
-            .await
-            .map_err(|error| {
-                ThumbnailError::Internal(anyhow::anyhow!("占位图任务 panic: {error}"))
-            })?
-        }
+        // 历史队列里可能残留文档/psd 的 thumbnail job（占位图时代入队）。
+        // 这类格式没有真实画面，直接判 fatal 丢弃，不再生成占位图。
+        MediaKind::Other => return Err(ThumbnailError::UnsupportedFormat),
     }
 }
 
@@ -498,18 +418,18 @@ pub async fn remove_asset_thumbnails(db: &Db, asset_id: &str) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::{Rgb, RgbImage};
 
-    /// 缩略图来源是**能力判断**，不是准入判断：未知格式能入库，但不出占位图。
+    /// 缩略图来源是**能力判断**，不是准入判断：未知格式能入库，但不生成任何图。
     #[test]
     fn thumbnail_source_covers_known_formats_only() {
         assert!(has_thumbnail_source(Some("jpg")));
         assert!(has_thumbnail_source(Some("mp4")));
         assert!(has_thumbnail_source(Some("mp3")));
-        // psd 与文档类给纯色占位图。
-        assert!(has_thumbnail_source(Some("psd")));
-        assert!(has_thumbnail_source(Some("pdf")));
-        assert!(has_thumbnail_source(Some("docx")));
-        // 准入放开后这类文件可能成批出现，逐个出三张占位 WebP 纯浪费。
+        // 迭代 36：文档类/psd 的纯色占位图没有信息量，前端改用文件类型图标。
+        assert!(!has_thumbnail_source(Some("psd")));
+        assert!(!has_thumbnail_source(Some("pdf")));
+        assert!(!has_thumbnail_source(Some("docx")));
         assert!(!has_thumbnail_source(Some("sql")));
         assert!(!has_thumbnail_source(Some("zip")));
         assert!(!has_thumbnail_source(Some("exe")));
@@ -567,14 +487,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unknown_extension_falls_back_to_placeholder() {
-        let dir = tempfile::tempdir().unwrap();
-        let set = placeholder("asset2", Some("psd"), dir.path()).unwrap();
-        assert_eq!(set.items.len(), 3);
-        assert!(set.source_width.is_none());
-        for item in &set.items {
-            assert!(item.path.exists(), "{}", item.path.display());
-        }
-    }
 }

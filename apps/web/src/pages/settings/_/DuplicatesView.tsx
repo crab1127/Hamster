@@ -15,6 +15,7 @@ import { toast } from "@hdm/ui/components/toast";
 import type { AssetDTO, DuplicateGroup } from "@/api/types";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import { assetsApi } from "@/api/assets";
+import { FileIcon } from "@/components/FileIcon";
 import { useDuplicateGroups } from "@/pages/assets/_/hooks";
 import { chunkIds } from "@/lib/batch";
 import { describeError } from "@/lib/errors";
@@ -246,7 +247,7 @@ function DuplicateRow({
           className="size-10 shrink-0 border border-border object-cover"
         />
       ) : (
-        <span className="size-10 shrink-0 border border-border bg-muted" />
+        <FileIcon asset={item} className="size-10 shrink-0 border border-border" />
       )}
       <div className="min-w-0 flex-1">
         <p className="truncate text-xs font-medium">{item.file_name}</p>

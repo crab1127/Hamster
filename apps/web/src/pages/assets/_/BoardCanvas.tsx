@@ -28,6 +28,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { File, Globe2, Image as ImageIcon } from "lucide-react";
 import { assetsApi } from "@/api/assets";
+import { FileIcon } from "@/components/FileIcon";
 import type { BoardEdgeDTO, BoardEdgeSide, BoardNodeDTO } from "@/api/types";
 
 /** 节点渲染需要的全部数据；回调由父组件注入，节点不直接碰查询层。 */
@@ -187,7 +188,9 @@ function TextCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
 function FileCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
   const asset = data.node.asset;
   const [broken, setBroken] = useState(false);
-  const showThumbnail = Boolean(data.baseUrl && asset?.has_thumbnail && !broken);
+  const showThumbnail = Boolean(
+    data.baseUrl && asset?.has_thumbnail && !broken,
+  );
 
   return (
     <>
@@ -209,6 +212,8 @@ function FileCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
               className="h-full w-full object-cover"
               onError={() => setBroken(true)}
             />
+          ) : asset && (asset.kind ?? "file") === "file" ? (
+            <FileIcon asset={asset} className="size-9" />
           ) : (
             fileGlyph(asset?.kind ?? "file")
           )}

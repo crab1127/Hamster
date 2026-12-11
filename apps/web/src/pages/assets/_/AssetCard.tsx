@@ -1,15 +1,8 @@
 import { useState, type DragEvent, type MouseEvent } from "react";
-import {
-  AudioLines,
-  Check,
-  File,
-  Film,
-  Globe2,
-  Image as ImageIcon,
-  ImageOff,
-} from "lucide-react";
+import { Check, Globe2, ImageOff } from "lucide-react";
 import { assetsApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
+import { FileIcon } from "@/components/FileIcon";
 import { HDM_ASSET_IDS_MIME } from "@/pages/assets/_/virtualFolderTree";
 import { formatBytes, formatDuration, formatScore } from "@/lib/format";
 
@@ -63,25 +56,6 @@ function sourceBadge(asset: AssetDTO): string | null {
     return "摘录";
   }
   return null;
-}
-
-/** 直接返回 JSX，不在渲染期“造组件”（React Compiler 不允许）。 */
-function renderFallbackIcon(asset: AssetDTO) {
-  const className = "size-8 opacity-70";
-  const extension = asset.extension?.toLowerCase() ?? "";
-  if (asset.mime_type?.startsWith("video/")) {
-    return <Film className={className} aria-hidden />;
-  }
-  if (asset.mime_type?.startsWith("audio/")) {
-    return <AudioLines className={className} aria-hidden />;
-  }
-  if (
-    asset.mime_type?.startsWith("image/") ||
-    ["png", "jpg", "jpeg", "webp", "gif"].includes(extension)
-  ) {
-    return <ImageIcon className={className} aria-hidden />;
-  }
-  return <File className={className} aria-hidden />;
 }
 
 export function AssetCard({
@@ -159,7 +133,7 @@ export function AssetCard({
             {asset.has_thumbnail && broken ? (
               <ImageOff className="size-8 opacity-70" aria-hidden />
             ) : (
-              renderFallbackIcon(asset)
+              <FileIcon asset={asset} className="size-14" />
             )}
           </div>
         )}

@@ -1116,6 +1116,21 @@ where
 
 ---
 
+## D-090 清理一次性兼容逻辑：启动路径只保留仍在产生价值的回填（迭代 37）
+
+- **日期**：2026-12-11
+- **背景**：迭代 36b 为「文档类不再显示灰块」临时加了前端 `hasRealThumbnail` 能力判断，历史占位图还留在库里；启动路径同时堆着三处一次性历史回填（FTS 空库重建、剪藏配图补标、颜色任务入队）。用户要求「旧逻辑、兼容代码都删除掉，净化启动」，并确认 B2 逐项按需保留。
+- **决策**：
+  1. **删 A（迭代 34 默认值升级）**：`LEGACY_DEFAULT_RULES_34` / `legacy_default_rules_text()` 连同升级分支与测试一起删；`ensure_defaults()` 只在 `scan-filter.txt` 不存在时播种，文件一旦存在（包括用户主动清空的空文件）一律不动。
+  2. **删 B1（前端能力兼容 + 服务端占位图）**：删 `hasRealThumbnail` 及所有 `has_thumbnail` 能力判断，恢复直接用素材字段；服务端删 `DOCUMENT_EXTENSIONS` / `is_document_extension` / `placeholder` / `placeholder_color`，`MediaKind::Other` 在 `generate_all` 里直接判 `UnsupportedFormat` fatal。`has_thumbnail_source` 只认图片/视频/音频。
+  3. **B2 逐项评估后删三处**：`ensure_fts_backfill`、`backfill_attachment_marks` + `extract_asset_refs`、`enqueue_color_backfill` 都是「老版本遗留数据一次性迁移」，新库不会产生这类数据，旧库也已跑过；连同启动调用与单测一起删除。
+  4. **B2 保留三处**：embed / embed_text / 媒体元数据回填不是历史包袱，而是模型启用或 ffmpeg 就绪后才生效的持续能力——用户后续启用模型、补装 ffmpeg 仍需要它们补齐索引/时长，因此保留。
+  5. **历史占位图数据**：备份数据库与缩略图后，删除文档/psd/未知格式素材的 `thumbnails` 记录与 WebP 文件；`*.db` 本体保留（用户明确要求）。执行状态：2026-12-11 复核发现真实库有 6 个素材 / 18 条记录 / 18 个 WebP，用户选择**暂不清理**，未删除任何数据；此前备份 `D:\tmp-cleanup-backup\` 保留。
+- **后果**：启动不再扫一遍全库做迁移；前端不再维护与服务端重复的格式清单。代价是若从极老版本库直接升级，FTS/颜色/附件标记不再自动补——由本次一次性数据清理覆盖，之后不再有兼容分支。
+- **验证**：`cargo check -p server --lib` 通过；`cargo test -p server --lib` 除 11 条已知基线失败外全过；`tsc -b`、oxlint、web build 通过；真实库副本端到端确认无缩略图素材显示文件类型图标。
+
+---
+
 ## 待办决策（尚未定）
 
 | 编号 | 问题 | 触发条件 |

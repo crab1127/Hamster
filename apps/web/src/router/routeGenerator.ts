@@ -183,26 +183,8 @@ export function generateRoutes(
     }
   }
 
-  const has404PageRoute = routes.some((route) => route.path === "/404");
-  const hasWildcardRoute = routes.some((route) => route.path === "*");
-
-  if (!has404PageRoute && !hasWildcardRoute) {
-    routes.push({
-      path: "*",
-      element: "navigate:/404",
-    });
-  }
-
-  // 404 页面本身挂在 * 上。再挂一条 /404，空的 [...slug] 跳过来时不会被根上的 /* 抢走。
-  const notFound = routes.find(
-    (route) => route.path === "*" && typeof route.element !== "string",
-  );
-  if (notFound && !routes.some((route) => route.path === "/404")) {
-    routes.push({
-      path: "/404",
-      element: notFound.element,
-    });
-  }
+  // 404/403 不作为页面注册：未知地址与权限不足由 AppRouter / ProtectedRoute
+  // 就地渲染 NotFound / Forbidden 组件，因此这里不再注入 navigate:/404 或 /404 路由。
 
   return routes.sort(
     (a, b) => getPathDepth(b.path) - getPathDepth(a.path),
@@ -337,14 +319,6 @@ function routeFromParsed(
 ): PageRoute | null {
   if (!parsed) return null;
 
-  if (parsed.path === "/404" && !parsed.splat) {
-    return {
-      path: "*",
-      element: componentImporter,
-      skipLayouts: parsed.skipLayouts,
-    };
-  }
-
   const route: PageRoute = {
     path: parsed.path,
     element: componentImporter,
@@ -368,13 +342,6 @@ function createLayoutRouteFromPath(
 ): AppRoute | null {
   const parsed = parseRoutePath(filePath, { layout: true });
   if (!parsed) return null;
-  if (parsed.path === "/404" && !parsed.splat) {
-    return {
-      path: "*",
-      element: componentImporter,
-      children: [],
-    };
-  }
   return {
     path: parsed.path,
     element: componentImporter,

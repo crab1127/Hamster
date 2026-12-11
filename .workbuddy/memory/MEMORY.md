@@ -30,15 +30,22 @@
 - **已知失败**：`cargo test -p server` 中 `assets::analysis::tests` 11 条挂（job 停 pending），干净基线 `4d966f0` 复现，非改动引入。
 
 ## 预览
-- `packages/preview` 独立包：`resolve.ts` 是**唯一格式判定源**（mime 优先、扩展名兜底），viewer 全 `React.lazy`；web 只经 `previewAsset.ts` 转换 + `<PreviewHost>`。双击预览是**主区覆盖层**，左右栏保留；`previewId` 独立于 `target`。色彩空间永久不做。
-- 准入与能力已解耦（迭代 35）：任何有扩展名的文件都能入库（只受导入过滤规则限制），但「有没有缩略图/能不能预览」仍看扩展名清单。新增格式支持要同时改 `thumbnail.rs`（`media_kind` 或 `DOCUMENT_EXTENSIONS`）/`path.rs::guess_mime`/`content.rs::content_type_for`/`packages/preview/src/resolve.ts`，漏一处就只是「入库了但看不了」。
+- `packages/preview` 独立包：`resolve.ts` 是**唯一格式判定源**（mime 优先、扩展名兜底），viewer 全 `React.lazy`；web 只经 `previewAsset.ts` 转换。`<PreviewHost>` 是双击后的**主区覆盖层**（左右栏保留，`previewId` 独立于 `target`）；`<PreviewBody>` 是抽出来的纯内容层，右侧 Inspector 顶部复用同一批 viewer，不带工具栏/快捷键/全屏壳。色彩空间永久不做。
+- 准入与能力已解耦（迭代 35）：任何有扩展名的文件都能入库（只受导入过滤规则限制），但「有没有缩略图/能不能预览」仍看扩展名清单。新增格式支持要同时改 `thumbnail.rs` 的 `media_kind` / `path.rs::guess_mime` / `content.rs::content_type_for` / `packages/preview/src/resolve.ts`，漏一处就只是「入库了但看不了」。`DOCUMENT_EXTENSIONS` 已在迭代 37 删除。
 - **`packages/ui/src/styles/globals.css` 的 `@source` 是相对该文件**：到 `packages/` 只需 `../../../<pkg>/src`，别写 `../../../packages/...`（扫空 → 新包 utility 类全丢，界面无深色底）。
 - pdf.js worker 用 `?url` 引入；Tauri CSP 必须放 `worker-src 'self' blob:`（dev/prod 都改），否则降级路径碰 eval 直接崩。
 
+## 文件类型图标（迭代 36）
+- 图标集在 `apps/web/public/file-icon/`（freedesktop 命名，`mimetypes/` 134 个 SVG + `aliases.json`）。`scripts/gen-file-icon-map.mjs` 生成 `src/lib/fileIconMap.generated.ts`（134 名 / 71 别名 / 146 扩展名），换图标包重跑；手工表写错图标名生成期就抛错。图标在 public 下不进 bundle，CSP 的 `img-src 'self'` 已放行。
+- `lib/fileIcon.ts` 查找顺序：**扩展名优先** → mime 直转 → alias → `application-x-generic`。扩展名优先是因为迭代 35 后未知格式 `mime_type=null`，且服务端 mime 与 freedesktop 命名不一致（`audio/wav` 要 `audio-vnd.wave`）。
+- `components/FileIcon.tsx` 无 state：onError 直接改 `img.src` 兜底，`key` 随 URL 变化重挂（换素材时重新尝试）。接了 7 处无缩略图占位；link/text 的 Globe2/摘录、缩略图坏了的 ImageOff、画布节点类型图标、回收站 Inspector 的 Trash2 都保持不动。
+- 迭代 37 已删 `hasRealThumbnail`：真实缩略图只认图片/视频/音频，前端直接用 `asset.has_thumbnail`；服务端 `MediaKind::Other` 直接 fatal，不再写占位 WebP。启动只保留 embed/text/metadata 三项持续回填，FTS/附件/颜色一次性回填已删。
+- **Edit 工具在 Windows 会写 CRLF**：大批量改源码后先跑 `git diff --stat`，若出现整文件 diff 就把改动文件归一回 LF（本项目源码/文档统一 LF；migrations 有 `.gitattributes` 强制 LF，SHA-384 校验绝不能改行尾）。
+
 ## 导入过滤 / 准入（迭代 34–35）
 - 规则在 `{data_dir}/scan-filter.txt`（gitignore 语法、无 migration、一套规则相对每个扫描根各自生效）。`scan_filter.rs` 提供 `ScanFilter`（读写/校验/播种）+ `CompiledFilter`（按 root 编译并缓存）。
-- **准入是 default-allow（迭代 35，D-089）**：唯一的准入控制就是这份规则。扩展名白名单**已删除**（`scanner::is_supported_extension` 不存在），`thumbnail::*_EXTENSIONS`/`DOCUMENT_EXTENSIONS` 降级为能力声明，只决定缩略图/色彩/embed/预览，不决定能否入库。代码里只剩三条硬判定：内置忽略、4GB 上限、**无扩展名**（`scanner::is_admissible`，gitignore 表达不了）。
-- **`ensure_defaults` 不可省**：文件缺失必须播种，否则空规则=全放行；且和 `LEGACY_DEFAULT_RULES_34` 逐字比对时升级（用户改过一个字就不动）。默认规则是安全网，改它等于改准入面。
+- **准入是 default-allow（迭代 35，D-089）**：唯一的准入控制就是这份规则。扩展名白名单**已删除**（`scanner::is_supported_extension` 不存在），`thumbnail::*_EXTENSIONS` 降级为能力声明，只决定缩略图/色彩/embed/预览，不决定能否入库；`DOCUMENT_EXTENSIONS`/`is_document_extension` 与 `placeholder()` 已在迭代 37 删除。代码里只剩三条硬判定：内置忽略、4GB 上限、**无扩展名**（`scanner::is_admissible`，gitignore 表达不了）。
+- **`ensure_defaults` 不可省**：只在规则文件缺失时播种，否则空规则=全放行；文件一旦存在（含用户主动清空的空文件）一律不动。`LEGACY_DEFAULT_RULES_34` 升级路径已在迭代 37 删除。默认规则是安全网，改它等于改准入面。
 - **别用 `matched_path_or_any_parents`**：它会让 `!` 救回被排除目录内的文件（与 git 相反）。必须从根往下逐段 `matched`，目录命中即整棵子树判负。
 - 生效四处：单文件入口、`WalkDir::filter_entry` 剪枝、`watcher::is_watchable`、编译缓存；内置 `.`/`~`/Thumbs.db 走 `is_builtin_ignored` 不可关闭。
 - 计数拆开：`ScanStatusResponse` 的 `inserted`/`filtered`（规则拦）/`skipped`（无扩展名·超限·读失败）必须分别报；`scanned` 是处理数，别当入库数用。`filter_entry` 里被剪的**文件**用 `Cell` 计数（闭包比循环体活得长，直接借用会打架），目录不计数。

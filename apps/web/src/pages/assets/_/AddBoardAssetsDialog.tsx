@@ -11,6 +11,7 @@ import {
 } from "@hdm/ui/components/dialog";
 import { Button } from "@hdm/ui/components/button";
 import { assetsApi, boardsApi } from "@/api/assets";
+import { FileIcon } from "@/components/FileIcon";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import type { BoardDetailDTO } from "@/api/types";
 import { queryKeys } from "./hooks";
@@ -119,7 +120,7 @@ export function AddBoardAssetsDialog({
                           loading="lazy"
                         />
                       ) : (
-                        <span className="text-[10px] text-muted-foreground">无预览</span>
+                        <FileIcon asset={asset} className="size-12" />
                       )}
                     </div>
                     <div className="truncate px-1.5 py-1 text-[10px]" title={asset.file_name}>

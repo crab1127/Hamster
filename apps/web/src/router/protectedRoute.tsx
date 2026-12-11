@@ -1,7 +1,8 @@
 import { useEffect, useState, type ComponentType } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 // import { redirectToLogin } from "@/lib/redirect-to-login";
 // import { useAuthStore } from "@/store/auth-store";
+import Forbidden from "@/components/Forbidden";
 import { LazyLoading } from "./lazy-loading";
 import { useKeepAliveActive, useKeepAliveReport } from "./keepAlive";
 
@@ -19,16 +20,9 @@ type PageModule = {
   meta?: PageMeta;
 };
 
-type DefaultPage = {
-  login?: string;
-  "403"?: string;
-  "404"?: string;
-};
-
 type ProtectedRouteProps = {
   componentImporter: () => Promise<unknown>;
   path?: string;
-  defaultPage?: DefaultPage;
 };
 
 type LoadedPage = {
@@ -58,7 +52,6 @@ function currentUser(): CurrentUser | null {
 export default function ProtectedRoute({
   componentImporter,
   path = "",
-  defaultPage,
 }: ProtectedRouteProps) {
   const user = currentUser();
   const loaded = true;
@@ -133,13 +126,7 @@ export default function ProtectedRoute({
     const reason = missingRole
       ? `需要角色: ${current.meta.role?.join(", ")}`
       : `需要权限: ${current.meta.permissions?.join(", ")}`;
-    return (
-      <Navigate
-        to={defaultPage?.["403"] || "/403"}
-        state={{ reason }}
-        replace
-      />
-    );
+    return <Forbidden reason={reason} />;
   }
 
   const Page = current.component;

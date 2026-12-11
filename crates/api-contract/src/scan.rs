@@ -29,16 +29,13 @@ pub struct ScanStatusResponse {
     pub total: u64,
     /// 本次真正新入库的个数。`scanned` 是「处理过的文件数」，两者不能混用：
     /// 全部命中重复素材时 `scanned` 很大而 `inserted` 为 0。
-    #[serde(default)]
     pub inserted: u64,
     /// 被规则挡掉的个数（用户导入规则 + 内置忽略）。
     ///
     /// 准入是 default-allow，规则是唯一的准入控制，所以这个数字必须回给前端：
     /// 否则「0 个文件入库」在界面上无法与「路径写错」区分。
-    #[serde(default)]
     pub filtered: u64,
     /// 其它原因跳过的个数：无扩展名、超过 4GB、读取失败。
-    #[serde(default)]
     pub skipped: u64,
     pub state: ScanState,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,12 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   FolderOpen,
-  Globe2,
-  ImageOff,
   Loader2,
   MousePointerClick,
   Star,
@@ -24,13 +22,16 @@ import {
   AlertDialogTitle,
 } from "@hdm/ui/components/alert-dialog";
 import { Button } from "@hdm/ui/components/button";
+import { PreviewBody, resolvePreview, type PreviewAsset } from "@hdm/preview";
 import { assetsApi, tagsApi } from "@/api/assets";
 import type { AssetDTO, TagDTO } from "@/api/types";
+import { FileIcon } from "@/components/FileIcon";
 import { AssetPlayer, type SeekRequest } from "@/pages/assets/_/AssetPlayer";
 import { ClipMarkdown } from "@/pages/assets/_/ClipMarkdown";
 import { useAsset } from "@/pages/assets/_/hooks";
+import { toPreviewAsset } from "@/pages/assets/_/previewAsset";
 import { TagPicker } from "@/pages/assets/_/tags/TagPicker";
-import { isDesktop, revealPath } from "@/lib/desktop";
+import { isDesktop, openPath, revealPath } from "@/lib/desktop";
 import { describeError } from "@/lib/errors";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 
@@ -145,7 +146,7 @@ export function AssetDetailDrawer({
 }: AssetDetailDrawerProps) {
   const queryClient = useQueryClient();
   const asset = useAsset(assetId);
-  const [broken, setBroken] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [sourceDraft, setSourceDraft] = useState("");
   const [sourceUrlDraft, setSourceUrlDraft] = useState("");
   const [descriptionDraft, setDescriptionDraft] = useState("");
@@ -180,7 +181,7 @@ export function AssetDetailDrawer({
   const [loadedId, setLoadedId] = useState(assetId);
   if (loadedId !== assetId) {
     setLoadedId(assetId);
-    setBroken(false);
+    setPreviewFailed(false);
     setError(null);
     setConfirmDelete(false);
     setTranscribeHint(null);
@@ -303,8 +304,35 @@ export function AssetDetailDrawer({
   const kind = current?.kind ?? "file";
   // 剪藏 = 有正文的链接素材：预览区直接渲染 markdown，而不是只显示网址。
   const isClip = kind === "link" && Boolean(current?.content);
-  const isImage = current?.mime_type?.startsWith("image/") ?? false;
   const extension = (current?.extension ?? "").toLowerCase();
+
+  // 侧栏预览复用双击预览的判定与 viewer：同一份格式清单，不再各写一套。
+  const previewAsset = useMemo(
+    () => (current && baseUrl ? toPreviewAsset(current, baseUrl) : null),
+    [current, baseUrl],
+  );
+  const previewDescriptor = useMemo(
+    () => (previewAsset ? resolvePreview(previewAsset) : null),
+    [previewAsset],
+  );
+  const openPreviewExternal = useCallback(
+    (preview: PreviewAsset) => {
+      if (!current) {
+        return;
+      }
+      if ((current.kind ?? "file") === "link") {
+        window.open(current.file_path, "_blank", "noreferrer");
+        return;
+      }
+      void openPath(current.file_path).then((opened) => {
+        if (!opened) {
+          window.open(preview.url, "_blank", "noreferrer");
+        }
+      });
+    },
+    [current],
+  );
+
   const playable =
     Boolean(current?.mime_type?.startsWith("video/") || current?.mime_type?.startsWith("audio/")) ||
     ["mp4", "webm", "mkv", "mov", "avi", "m4v", "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"].includes(
@@ -383,50 +411,30 @@ export function AssetDetailDrawer({
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="px-3.5 pt-3.5">
                 <div
-                  className={`relative flex items-center justify-center overflow-hidden rounded-xl border border-border/70 bg-muted/50 ${
-                    isClip ? "h-72" : "h-52"
-                  }`}
+                  className={`relative flex items-center justify-center overflow-hidden rounded-xl border border-border/70 ${
+                    previewAsset && !isClip ? "bg-neutral-950" : "bg-muted/50"
+                  } ${isClip ? "h-72" : "h-52"}`}
                 >
-              {current && isClip ? (
-                <div className="h-full w-full overflow-y-auto p-4 text-left">
-                  <ClipMarkdown markdown={current.content ?? ""} baseUrl={baseUrl ?? null} />
-                </div>
-              ) : current && kind === "link" ? (
-                <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center">
-                  <Globe2 className="size-8 text-muted-foreground" aria-hidden />
-                  <p className="line-clamp-3 break-all text-[11px] text-muted-foreground">
-                    {current.file_path}
-                  </p>
-                  <Button
-                    size="sm"
-                    onClick={() => window.open(current.file_path, "_blank", "noreferrer")}
-                  >
-                    打开原页
-                  </Button>
-                </div>
-              ) : current && kind === "text" ? (
-                <div className="h-full w-full overflow-y-auto p-4">
-                  <p className="whitespace-pre-wrap break-all text-xs leading-5">
-                    {current.description}
-                  </p>
-                </div>
-              ) : current && baseUrl && playable ? (
-                <AssetPlayer asset={current} baseUrl={baseUrl} seek={seek ?? null} />
-              ) : current && baseUrl && current.has_thumbnail && !broken ? (
-                <img
-                  src={assetsApi.thumbnailUrl(baseUrl, current.id, "large")}
-                  alt={current.file_name}
-                  className="h-full w-full object-contain"
-                  onError={() => setBroken(true)}
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-1 text-muted-foreground">
-                  <ImageOff className="size-6" aria-hidden />
-                  <span className="text-[11px]">
-                    {current?.has_thumbnail ? "预览加载失败" : isImage ? "暂无预览" : "没有可预览的画面"}
-                  </span>
-                </div>
-              )}
+                  {current && isClip ? (
+                    <div className="h-full w-full overflow-y-auto p-4 text-left">
+                      <ClipMarkdown markdown={current.content ?? ""} baseUrl={baseUrl ?? null} />
+                    </div>
+                  ) : current && baseUrl && playable ? (
+                    <AssetPlayer asset={current} baseUrl={baseUrl} seek={seek ?? null} />
+                  ) : previewAsset ? (
+                    <PreviewBody
+                      asset={previewAsset}
+                      descriptor={previewDescriptor}
+                      failed={previewFailed}
+                      onFail={() => setPreviewFailed(true)}
+                      onOpenExternal={openPreviewExternal}
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center gap-1 text-muted-foreground">
+                      <FileIcon asset={current} className="size-12" />
+                      <span className="text-[11px]">没有可预览的画面</span>
+                    </div>
+                  )}
                 </div>
               </div>
 

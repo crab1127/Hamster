@@ -183,27 +183,6 @@ pub async fn start(
         .await
         .map_err(|error| io::Error::other(format!("恢复中断任务失败: {error:#}")))?;
 
-    // FTS 存量回填：迭代 02 的旧库里没有索引行，不补的话搜索永远为空。
-    // 失败只告警不阻断启动——搜索退化，但素材库仍可用。
-    if let Err(error) = assets::search::ensure_fts_backfill(&db).await {
-        tracing::warn!(error = %format!("{error:#}"), "FTS 索引回填失败，搜索结果可能不完整");
-    }
-
-    // 剪藏配图补标内联附件（迭代 26）：旧库里它们还是独立素材，会挤在列表里。
-    // 幂等，且只影响旧数据，失败不阻断启动。
-    if let Err(error) = assets::web::backfill_attachment_marks(&db).await {
-        tracing::warn!(
-            error = %format!("{error:#}"),
-            "剪藏附件标记回填失败，旧剪藏图片可能仍显示在列表里"
-        );
-    }
-
-    // 颜色存量回填：迭代 03 之前的库里 color_dominant 全是 NULL，不补就没法按颜色筛。
-    // 单次最多 1000 条，避免旧库首次启动就把队列塞满。
-    if let Err(error) = assets::analysis::enqueue_color_backfill(&db, 1000).await {
-        tracing::warn!(error = %format!("{error:#}"), "颜色任务回填失败，颜色筛选可能不完整");
-    }
-
     // 语义向量回填：仅在已启用 embedding_clip 时入队（D-057）。
     if let Ok(prefs) = models.preferences() {
         if let Some(model_id) = prefs

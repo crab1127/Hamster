@@ -14,18 +14,17 @@ import {
   type PageLoader,
 } from "./routeGenerator";
 import ProtectedRoute from "./protectedRoute";
+import NotFound from "@/components/NotFound";
 
 export type DefaultPage = {
   index?: string;
   login?: string;
-  "403"?: string;
-  "404"?: string;
 };
 
-/** [...slug] 匹配到零段时离开该页，交给 /404。[[...slug]] 不走这里。 */
+/** [...slug] 匹配到零段时就地渲染 404，不跳转。[[...slug]] 不走这里。 */
 function RequiredSplat({ children }: { children: ReactNode }) {
   const rest = useParams()["*"];
-  if (!rest) return <Navigate to="/404" replace />;
+  if (!rest) return <NotFound />;
   return children;
 }
 
@@ -46,17 +45,13 @@ function isNavigateElement(
   return typeof element === "string" && element.startsWith("navigate:");
 }
 
-function pageElement(route: AppRoute, defaultPage?: DefaultPage) {
+function pageElement(route: AppRoute) {
   if (isNavigateElement(route.element)) {
     return null;
   }
 
   const page = (
-    <ProtectedRoute
-      componentImporter={route.element}
-      path={route.path}
-      defaultPage={defaultPage}
-    />
+    <ProtectedRoute componentImporter={route.element} path={route.path} />
   );
   if (route.splat && !route.splat.optional) {
     return <RequiredSplat>{page}</RequiredSplat>;
@@ -67,11 +62,7 @@ function pageElement(route: AppRoute, defaultPage?: DefaultPage) {
 /**
  * 递归渲染路由的辅助函数
  */
-function renderRoute(
-  route: AppRoute,
-  index: number,
-  defaultPage?: DefaultPage,
-) {
+function renderRoute(route: AppRoute, index: number) {
   if (isNavigateElement(route.element)) {
     const redirectTo = route.element.replace("navigate:", "");
     return (
@@ -87,11 +78,13 @@ function renderRoute(
     <Route
       key={route.path || index}
       path={route.path}
-      element={pageElement(route, defaultPage)}
+      element={pageElement(route)}
     >
       {route.children?.map((childRoute, childIndex) =>
-        renderNestedRoute(childRoute, childIndex, defaultPage),
+        renderNestedRoute(childRoute, childIndex),
       )}
+      {/* layout 自己的兜底：未知子路径在本布局的 Outlet 里渲染 404，不脱壳全屏 */}
+      {route.children && <Route path="*" element={<NotFound />} />}
     </Route>
   );
 }
@@ -99,11 +92,7 @@ function renderRoute(
 /**
  * 递归渲染嵌套路由的辅助函数
  */
-function renderNestedRoute(
-  route: AppRoute,
-  index: number,
-  defaultPage?: DefaultPage,
-) {
+function renderNestedRoute(route: AppRoute, index: number) {
   // 目录首页（如 collect/index.tsx）挂在模块 layout 下时是 `index: true`，必须传给 <Route index />。
   if (route.index) {
     if (isNavigateElement(route.element)) {
@@ -120,7 +109,7 @@ function renderNestedRoute(
       <Route
         key={`nested-index-${index}`}
         index
-        element={pageElement(route, defaultPage)}
+        element={pageElement(route)}
       />
     );
   }
@@ -129,11 +118,12 @@ function renderNestedRoute(
     <Route
       key={route.path || `nested-${index}`}
       path={route.path}
-      element={pageElement(route, defaultPage)}
+      element={pageElement(route)}
     >
       {route.children?.map((childRoute, childIndex) =>
-        renderNestedRoute(childRoute, childIndex, defaultPage),
+        renderNestedRoute(childRoute, childIndex),
       )}
+      {route.children && <Route path="*" element={<NotFound />} />}
     </Route>
   );
 }
@@ -142,10 +132,9 @@ export let go: NavigateFunction;
 
 /**
  * 应用路由器组件
- * path.index: 默认首页
- * path.404: 404 页面路径
- * path.403: 403 页面路径
- * path.login: 登录页面路径
+ * defaultPage.index: 默认首页
+ * defaultPage.login: 登录页面路径
+ * 403/404 不再是路由页面，权限不足与未知地址就地渲染对应组件。
  */
 export function AppRouter({
   pages,
@@ -161,7 +150,7 @@ export function AppRouter({
   const routes = generateRoutes(pages, defaultPage?.index);
   return (
     <Routes>
-      {routes.map((route, index) => renderRoute(route, index, defaultPage))}
+      {routes.map((route, index) => renderRoute(route, index))}
     </Routes>
   );
 }

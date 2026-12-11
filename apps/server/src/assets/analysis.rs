@@ -230,63 +230,6 @@ pub async fn recover_stale_jobs(db: &Db) -> anyhow::Result<u64> {
     .await
 }
 
-/// 存量回填：给还没有主色的图片补 `color` 任务。
-///
-/// 两个刻意的约束：
-/// - 单次最多 `limit` 条，避免旧库首次启动时一次塞几万条把队列压死；
-/// - 已经有 `color` 任务行（包括失败的）的素材不再入队，否则坏图会在每次启动时重复失败。
-pub async fn enqueue_color_backfill(db: &Db, limit: i64) -> anyhow::Result<u64> {
-    if limit <= 0 {
-        return Ok(0);
-    }
-
-    let sql = format!(
-        "SELECT a.id FROM assets a
-         WHERE a.deleted_at IS NULL
-           AND a.color_dominant IS NULL
-           AND a.extension IN ({})
-           AND NOT EXISTS (
-               SELECT 1 FROM analysis_jobs j
-               WHERE j.asset_id = a.id AND j.job_type = ?
-           )
-         ORDER BY a.created_at ASC
-         LIMIT ?",
-        color::extension_sql_list()
-    );
-
-    let rows: Vec<(String,)> = sqlx::query_as(&sql)
-        .bind(JOB_COLOR)
-        .bind(limit)
-        .fetch_all(db.pool())
-        .await?;
-    if rows.is_empty() {
-        return Ok(0);
-    }
-
-    let count = rows.len() as u64;
-    let now = now_rfc3339();
-    db.write(move |pool| async move {
-        for (asset_id,) in rows {
-            sqlx::query(
-                "INSERT OR IGNORE INTO analysis_jobs
-                     (id, asset_id, job_type, state, priority, attempts, created_at)
-                 VALUES (?, ?, ?, 'pending', 3, 0, ?)",
-            )
-            .bind(uuid::Uuid::now_v7().to_string())
-            .bind(&asset_id)
-            .bind(JOB_COLOR)
-            .bind(&now)
-            .execute(&pool)
-            .await?;
-        }
-        Ok(())
-    })
-    .await?;
-
-    tracing::info!(count, "存量素材缺少主色，已补入颜色任务");
-    Ok(count)
-}
-
 /// 历史素材元数据回填（D-062）：把「视频/音频但 `duration_ms` 为空」的素材重新入队
 /// `thumbnail`。
 ///
@@ -1647,35 +1590,6 @@ mod tests {
                 .await
                 .unwrap();
         assert!(dominant.is_none());
-    }
-
-    #[tokio::test]
-    async fn color_backfill_only_targets_images_without_color() {
-        let fx = fixture().await;
-        // 图片缺主色 → 需要补
-        let pending = insert_asset(&fx.db, fx.dir.path(), "p.png", b"x", "png").await;
-        // 图片已有主色 → 不补
-        let done = insert_asset(&fx.db, fx.dir.path(), "d.png", b"y", "png").await;
-        sqlx::query("UPDATE assets SET color_dominant = '#ffffff' WHERE id = ?")
-            .bind(&done)
-            .execute(fx.db.pool())
-            .await
-            .unwrap();
-        // 视频 → 不补
-        insert_asset(&fx.db, fx.dir.path(), "v.mp4", b"z", "mp4").await;
-
-        let count = enqueue_color_backfill(&fx.db, 1000).await.unwrap();
-        assert_eq!(count, 1);
-
-        let queued: Vec<(String, String)> =
-            sqlx::query_as("SELECT asset_id, job_type FROM analysis_jobs")
-                .fetch_all(fx.db.pool())
-                .await
-                .unwrap();
-        assert_eq!(queued, vec![(pending, JOB_COLOR.to_string())]);
-
-        // 再跑一次不会重复入队（已有 color 任务行）。
-        assert_eq!(enqueue_color_backfill(&fx.db, 1000).await.unwrap(), 0);
     }
 
     #[tokio::test]

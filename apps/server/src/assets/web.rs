@@ -89,69 +89,6 @@ pub async fn read_content(db: &Db, id: &str) -> Result<Option<String>, ApiError>
     Ok(raw.flatten())
 }
 
-/// 从正文里抽出本地图片引用（`mf-asset://<id>`）。
-///
-/// 不做正则：id 是 UUID（十六进制与连字符），扫前缀 + 取合法字符比拉一个正则依赖划算。
-fn extract_asset_refs(content: &str) -> Vec<String> {
-    const PREFIX: &str = "mf-asset://";
-    let mut refs = Vec::new();
-    for (index, _) in content.match_indices(PREFIX) {
-        let rest = &content[index + PREFIX.len()..];
-        let id: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
-            .collect();
-        if !id.is_empty() {
-            refs.push(id);
-        }
-    }
-    refs
-}
-
-/// 给存量剪藏补标内联附件（迭代 26 之前入库的图片还是独立素材）。
-///
-/// 幂等：只碰 `attachment_of IS NULL` 的 file 素材，重复启动不会改坏已有归属。
-/// 失败只影响「旧图片还显示在列表里」，不值得阻断启动。
-pub async fn backfill_attachment_marks(db: &Db) -> anyhow::Result<u64> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, content FROM assets
-         WHERE asset_kind = 'link' AND deleted_at IS NULL AND content LIKE '%mf-asset://%'",
-    )
-    .fetch_all(db.pool())
-    .await?;
-
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    for (parent_id, content) in rows {
-        for child_id in extract_asset_refs(&content) {
-            pairs.push((child_id, parent_id.clone()));
-        }
-    }
-    if pairs.is_empty() {
-        return Ok(0);
-    }
-
-    let updated = db
-        .write(move |pool| async move {
-            let mut updated = 0_u64;
-            for (child, parent) in pairs {
-                // 只认同一条正文多次引用同一张图的情况：第二次是空写，不会覆盖归属。
-                let result = sqlx::query(
-                    "UPDATE assets SET attachment_of = ?
-                     WHERE id = ? AND asset_kind = 'file' AND attachment_of IS NULL",
-                )
-                .bind(&parent)
-                .bind(&child)
-                .execute(&pool)
-                .await?;
-                updated += result.rows_affected();
-            }
-            Ok(updated)
-        })
-        .await?;
-
-    Ok(updated)
-}
-
 /// 把正文里该图片的原始地址换成本地占位符。
 ///
 /// 只处理 turndown 产出的 `](url)` 形式；替换不上也不影响入库——图片照样下好了，
@@ -654,19 +591,6 @@ mod tests {
     }
 
     const IMG_A: &str = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
-    const IMG_B: &str = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c";
-
-    #[test]
-    fn asset_refs_are_extracted_from_markdown() {
-        let markdown = format!(
-            "![a](mf-asset://{IMG_A})\n\n正文\n\n![a](mf-asset://{IMG_A}) ![c](https://x/y.png)"
-        );
-        // 同一张图在正文里出现两次就抽两次（UPDATE 幂等，多抽无害）。
-        assert_eq!(extract_asset_refs(&markdown), vec![IMG_A, IMG_A]);
-        assert!(extract_asset_refs("没有本地图片").is_empty());
-        // 前缀后面没 id 的脏数据不产生空串。
-        assert!(extract_asset_refs("![](mf-asset://)").is_empty());
-    }
 
     /// 插入一条素材行，测试用的最小字段集。
     async fn insert_row(
@@ -711,36 +635,6 @@ mod tests {
         )
         .await?
         .1)
-    }
-
-    #[tokio::test]
-    async fn backfill_marks_clip_images_and_hides_them_from_list() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let db = Db::connect(&dir.path().join("attach.db")).await?;
-
-        let content = format!("![a](mf-asset://{IMG_A})\n\n正文");
-        insert_row(&db, "clip-1", "link", Some(&content), None).await?;
-        insert_row(&db, IMG_A, "file", None, None).await?;
-        // 用户自己存的图（正文里没引用）不能被误标。
-        insert_row(&db, IMG_B, "file", None, None).await?;
-
-        assert_eq!(list_total(&db).await?, 3);
-
-        let updated = backfill_attachment_marks(&db).await?;
-        assert_eq!(updated, 1);
-        let owner: Option<String> =
-            sqlx::query_scalar("SELECT attachment_of FROM assets WHERE id = ?")
-                .bind(IMG_A)
-                .fetch_one(db.pool())
-                .await?;
-        assert_eq!(owner.as_deref(), Some("clip-1"));
-
-        // 附件不参与浏览：列表里只剩剪藏本身和用户自己的图。
-        assert_eq!(list_total(&db).await?, 2);
-
-        // 幂等：再跑一次什么也不改。
-        assert_eq!(backfill_attachment_marks(&db).await?, 0);
-        Ok(())
     }
 
     #[tokio::test]

@@ -16,8 +16,6 @@ const Router = isTauri() ? HashRouter : BrowserRouter;
 const defaultPage = {
   index: "/assets",
   login: "/login",
-  403: "/403",
-  404: "/404",
 };
 
 function App() {

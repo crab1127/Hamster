@@ -1,7 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LayoutGrid, List } from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@hdm/ui/components/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -12,23 +30,29 @@ import {
 } from "@hdm/ui/components/dialog";
 import { Button } from "@hdm/ui/components/button";
 import { PreviewHost } from "@hdm/preview";
-import { searchApi } from "@/api/assets";
+import { assetsApi, searchApi, virtualFoldersApi } from "@/api/assets";
 import { ApiError } from "@/api/client";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import type { AssetDTO, SearchRequest } from "@/api/types";
 import { AddAssetsButton } from "@/pages/assets/_/AddAssetsButton";
 import { SubtitleHits } from "@/pages/assets/_/SubtitleHits";
 import { toPreviewAsset } from "@/pages/assets/_/previewAsset";
-import { openPath } from "@/lib/desktop";
+import { openPath, revealPath } from "@/lib/desktop";
+import { chunkIds } from "@/lib/batch";
 import { useAssetsUiStore } from "@/pages/assets/_/selectionStore";
 import { AssetGrid } from "@/pages/assets/_/AssetGrid";
 import { AssetList } from "@/pages/assets/_/AssetList";
 import { SelectionBar } from "@/pages/assets/_/SelectionBar";
 import {
+  AssetContextMenu,
+  type AssetMenuAction,
+} from "@/pages/assets/_/AssetContextMenu";
+import {
   useLibraryAssets,
   useTags,
   useVirtualFolderTree,
   useWatchRoots,
+  queryKeys,
   type LibrarySource,
 } from "@/pages/assets/_/hooks";
 import { joinFolderPrefix } from "@/pages/assets/_/folderPath";
@@ -72,6 +96,7 @@ interface LibraryViewProps {
  */
 export function LibraryView({ scope }: LibraryViewProps) {
   const baseUrl = useApiBaseUrl();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ id?: string }>();
@@ -306,6 +331,20 @@ export function LibraryView({ scope }: LibraryViewProps) {
     [commitSelection, target],
   );
 
+  /**
+   * 网格框选：命中 ids 直接写回选中。
+   * 按住 Ctrl/Cmd/Shift 时与已有选择取并集，否则替换（与应用其他多选手势一致）。
+   */
+  const handleMarqueeSelect = useCallback(
+    (ids: string[], additive: boolean) => {
+      const current = target.kind === "assets" ? target.ids : [];
+      const next = additive ? [...new Set([...current, ...ids])] : ids;
+      anchorRef.current = null;
+      commitSelection(next, next.length === 1 ? next[0] : null);
+    },
+    [commitSelection, target],
+  );
+
   const selectAllLoaded = useCallback(() => {
     const ids = assetsRef.current.map((asset) => asset.id);
     commitSelection(ids, null);
@@ -384,6 +423,212 @@ export function LibraryView({ scope }: LibraryViewProps) {
       toast.add({ title: "全选失败", description: describeError(cause), type: "error" });
     },
   });
+
+  /** 右键菜单动作：即时动作直接做，批量动作按 500 分批，成功后统一失效列表。 */
+  const executeMenuAction = useCallback(
+    async (action: AssetMenuAction, ids: string[], asset: AssetDTO) => {
+      try {
+        switch (action.type) {
+          case "preview":
+            setPreviewId(asset.id);
+            return;
+          case "detail":
+            commitSelection([asset.id], asset.id);
+            setInspectorOpen(true);
+            return;
+          case "openExternal": {
+            const opened = await openPath(asset.file_path);
+            if (!opened) {
+              window.open(asset.file_path, "_blank", "noreferrer");
+            }
+            return;
+          }
+          case "reveal":
+            await revealPath(asset.file_path);
+            return;
+          case "openSource":
+            window.open(asset.source_url || asset.file_path, "_blank", "noreferrer");
+            return;
+          case "copyPath":
+          case "copySource": {
+            const text =
+              action.type === "copyPath" ? asset.file_path : asset.source_url || asset.file_path;
+            await navigator.clipboard.writeText(text);
+            toast.add({ title: "已复制", description: text, type: "success" });
+            return;
+          }
+          case "addToFolder":
+          case "removeFromFolder": {
+            const folderId =
+              action.type === "removeFromFolder" ? virtualFolderId : action.folderId;
+            if (!folderId) {
+              return;
+            }
+            let affected = 0;
+            for (const chunk of chunkIds(ids)) {
+              const res =
+                action.type === "addToFolder"
+                  ? await virtualFoldersApi.addMembers(folderId, chunk)
+                  : await virtualFoldersApi.removeMembers(folderId, chunk);
+              affected += res.affected;
+            }
+            await queryClient.invalidateQueries({ queryKey: queryKeys.virtualFolders() });
+            await queryClient.invalidateQueries({ queryKey: ["assets"] });
+            toast.add({
+              title: action.type === "addToFolder" ? "已加入虚拟夹" : "已移出虚拟夹",
+              description: `${affected} 项`,
+              type: "success",
+            });
+            clearSelection();
+            return;
+          }
+          case "attachTag": {
+            let affected = 0;
+            for (const chunk of chunkIds(ids)) {
+              const res = await assetsApi.batch({
+                action: "add_tags",
+                asset_ids: chunk,
+                tag_ids: [action.tagId],
+              });
+              affected += res.affected;
+            }
+            await queryClient.invalidateQueries({ queryKey: ["assets"] });
+            toast.add({ title: "已打标签", description: `${affected} 项`, type: "success" });
+            clearSelection();
+            return;
+          }
+          case "setStatus": {
+            let affected = 0;
+            for (const chunk of chunkIds(ids)) {
+              const res = await assetsApi.batch({
+                action: "update",
+                asset_ids: chunk,
+                usage_status: action.status,
+              });
+              affected += res.affected;
+            }
+            await queryClient.invalidateQueries({ queryKey: ["assets"] });
+            toast.add({ title: "已更新使用状态", description: `${affected} 项`, type: "success" });
+            clearSelection();
+            return;
+          }
+          case "setRating": {
+            await assetsApi.update(asset.id, { rating: action.rating });
+            await queryClient.invalidateQueries({ queryKey: ["assets"] });
+            toast.add({
+              title: action.rating === 0 ? "已清除评分" : "已评分",
+              type: "success",
+            });
+            return;
+          }
+          case "delete": {
+            let affected = 0;
+            for (const chunk of chunkIds(ids)) {
+              const res = await assetsApi.batch({
+                action: "delete",
+                asset_ids: chunk,
+                delete_file: action.deleteFile,
+              });
+              affected += res.affected;
+            }
+            await queryClient.invalidateQueries({ queryKey: ["assets"] });
+            toast.add({
+              title: action.deleteFile ? "已删除素材与文件" : "已移到回收站",
+              description: `${affected} 项`,
+              type: "success",
+            });
+            clearSelection();
+            return;
+          }
+          case "ignoreExt":
+            break; // 需要二次确认，走 confirmMenuAction。
+        }
+      } catch (cause) {
+        toast.add({ title: "操作失败", description: describeError(cause), type: "error" });
+      }
+    },
+    [
+      setPreviewId,
+      commitSelection,
+      setInspectorOpen,
+      virtualFolderId,
+      queryClient,
+      clearSelection,
+    ],
+  );
+
+  /** 需要二次确认的动作：磁盘删除、全局忽略规则。 */
+  const [menuConfirm, setMenuConfirm] = useState<
+    | { kind: "delete"; ids: string[]; deleteFile: boolean; asset: AssetDTO }
+    | { kind: "ignore"; ext: string }
+    | null
+  >(null);
+
+  const onMenuAction = useCallback(
+    (action: AssetMenuAction, ids: string[], asset: AssetDTO) => {
+      if (action.type === "delete" && action.deleteFile) {
+        setMenuConfirm({ kind: "delete", ids, deleteFile: true, asset });
+        return;
+      }
+      if (action.type === "ignoreExt") {
+        setMenuConfirm({ kind: "ignore", ext: asset.extension ?? "" });
+        return;
+      }
+      void executeMenuAction(action, ids, asset);
+    },
+    [executeMenuAction],
+  );
+
+  const confirmMenuAction = useCallback(async () => {
+    const pending = menuConfirm;
+    setMenuConfirm(null);
+    if (!pending) {
+      return;
+    }
+    if (pending.kind === "delete") {
+      await executeMenuAction(
+        { type: "delete", deleteFile: pending.deleteFile },
+        pending.ids,
+        pending.asset,
+      );
+      return;
+    }
+    if (!pending.ext) {
+      return;
+    }
+    try {
+      const current = await assetsApi.scanFilter();
+      const rule = `*.${pending.ext}`;
+      const hasRule = current.content.split(/\r?\n/).some((line) => line.trim() === rule);
+      if (!hasRule) {
+        const next = `${current.content.replace(/\s*$/, "")}\n${rule}\n`;
+        await assetsApi.updateScanFilter(next);
+        await queryClient.invalidateQueries({ queryKey: ["assets"] });
+        toast.add({ title: "已加入忽略规则", description: rule, type: "success" });
+      } else {
+        toast.add({ title: "规则已存在", description: rule, type: "success" });
+      }
+    } catch (cause) {
+      toast.add({ title: "更新规则失败", description: describeError(cause), type: "error" });
+    }
+  }, [menuConfirm, executeMenuAction, queryClient]);
+
+  /** 把每张卡片包进右键菜单；onAction 稳定引用，避免菜单每次渲染都重建。 */
+  const wrapAssetMenu = useCallback(
+    (asset: AssetDTO, child: ReactNode) => (
+      <AssetContextMenu
+        asset={asset}
+        selectedIds={selectedIds}
+        tags={tags}
+        virtualFolders={virtualTree}
+        currentVirtualFolderId={virtualFolderId}
+        onAction={onMenuAction}
+      >
+        {child}
+      </AssetContextMenu>
+    ),
+    [selectedIds, tags, virtualTree, virtualFolderId, onMenuAction],
+  );
 
   const title =
     scope === "virtualFolder"
@@ -746,6 +991,9 @@ export function LibraryView({ scope }: LibraryViewProps) {
             baseUrl={baseUrl}
             selectedIds={selectedIds}
             activeId={detailId}
+            wrapAssetMenu={wrapAssetMenu}
+            onMarqueeSelect={handleMarqueeSelect}
+            onClearSelection={clearSelection}
             onSelect={handleSelect}
             onOpen={setPreviewId}
             emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
@@ -788,6 +1036,36 @@ export function LibraryView({ scope }: LibraryViewProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={menuConfirm !== null} onOpenChange={(open) => !open && setMenuConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {menuConfirm?.kind === "ignore"
+                ? `忽略所有 *.${menuConfirm.ext} 文件？`
+                : menuConfirm?.deleteFile
+                  ? `从磁盘删除 ${menuConfirm.ids.length} 项？`
+                  : `删除 ${menuConfirm?.ids.length ?? 0} 项？`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {menuConfirm?.kind === "ignore"
+                ? "会把这条规则加入全局扫描过滤，之后扫描时所有目录里的此类文件都跳过（已入库的不受影响）。可在「设置 → 导入过滤」里撤销。"
+                : menuConfirm?.deleteFile
+                  ? "会同时删除磁盘上的源文件，不可恢复。请确认这些文件不再需要。"
+                  : "默认只从库里移除，磁盘文件保留（可在回收站还原）。"}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setMenuConfirm(null)}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant={menuConfirm?.kind === "delete" && menuConfirm.deleteFile ? "destructive" : "default"}
+              onClick={() => void confirmMenuAction()}
+            >
+              确认
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/*
         预览是主区上的一层覆盖，不是替换：网格保持在下面继续挂载，

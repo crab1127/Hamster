@@ -110,34 +110,6 @@ pub const DEFAULT_RULES: &[&str] = &[
     ".DS_Store",
 ];
 
-/// 迭代 34 的默认规则原文：只用于识别「文件还停在旧默认值上」。
-///
-/// 改成 default-allow 之后，旧默认值缺了系统目录与二进制噪音，相当于把
-/// `.exe`/`.dll`/`Windows/` 全放进来。这里做一次**逐字比对**升级：
-/// 内容与旧默认值完全一致才替换，用户改过一个字就一点不动 ——
-/// 绝不能拿默认值覆盖用户的实际配置。
-const LEGACY_DEFAULT_RULES_34: &[&str] = &[
-    "# 每行一条，语法与 .gitignore 相同（相对每个扫描根生效）",
-    "# `!` 取反救不回被排除目录里的文件；`/` 结尾只匹配目录",
-    "node_modules/",
-    ".git/",
-    ".svn/",
-    ".hg/",
-    "__pycache__/",
-    ".venv/",
-    ".tox/",
-    ".idea/",
-    ".vscode/",
-    "target/",
-    "dist/",
-    "build/",
-    "*.tmp",
-    "*.part",
-    "*.crdownload",
-    "Thumbs.db",
-    "desktop.ini",
-];
-
 /// 校验时的一条错误。`line` 从 1 开始，前端直接标红对应行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterRuleError {
@@ -154,13 +126,6 @@ impl fmt::Display for FilterRuleError {
 /// 默认规则拼成文本（保留结尾换行，编辑器里游标落在新行）。
 pub fn default_rules_text() -> String {
     let mut text = DEFAULT_RULES.join("\n");
-    text.push('\n');
-    text
-}
-
-/// 迭代 34 的默认规则文本，仅用于升级比对。
-fn legacy_default_rules_text() -> String {
-    let mut text = LEGACY_DEFAULT_RULES_34.join("\n");
     text.push('\n');
     text
 }
@@ -205,26 +170,16 @@ impl ScanFilter {
         fs::write(&self.file, content)
     }
 
-    /// 首次启动播种默认规则；旧版默认值升级；其余情况一律不动。
+    /// 首次启动播种默认规则：仅在文件**不存在**时写。
     ///
-    /// 三种情形：
-    /// 1. 文件不存在 → 写默认规则（default-allow 下「没有规则」等于全放行，必须播种）；
-    /// 2. 内容**逐字等于**迭代 34 的旧默认值 → 升级成新默认值（补上系统/二进制噪音）；
-    /// 3. 其它（含用户清空后的空文件）→ 原样保留，返回 `false`。
-    ///
-    /// 空文件是「我就是要全收」的显式表达，绝不能被下次启动改回去。
+    /// default-allow 下「没有规则」等于全放行，所以必须播种。文件一旦存在就
+    /// 原样保留——包括用户主动清空的空文件（「我就是要全收」），下次启动不回填。
     pub fn ensure_defaults(&self) -> io::Result<bool> {
-        if !self.file.exists() {
-            self.write(&default_rules_text())?;
-            return Ok(true);
+        if self.file.exists() {
+            return Ok(false);
         }
-
-        if self.read().trim() == legacy_default_rules_text().trim() {
-            self.write(&default_rules_text())?;
-            return Ok(true);
-        }
-
-        Ok(false)
+        self.write(&default_rules_text())?;
+        Ok(true)
     }
 
     /// 读盘并编译出本轮的匹配器。`roots` 是本次扫描/监控的根目录。
@@ -535,21 +490,4 @@ mod tests {
         assert_eq!(filter.read(), "");
     }
 
-    /// 升级路径：旧默认值升级，用户改过的不动。
-    #[test]
-    fn ensure_defaults_upgrades_untouched_legacy_rules_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let filter = ScanFilter::new(dir.path());
-
-        filter.write(&legacy_default_rules_text()).unwrap();
-        assert!(filter.ensure_defaults().unwrap(), "旧默认值应升级");
-        let upgraded = filter.read();
-        assert!(upgraded.contains("*.exe"), "升级后应包含二进制噪音规则");
-        assert!(upgraded.contains("Windows/"));
-
-        // 用户改过的内容（哪怕只多一行）保持原样，不能被默认值覆盖。
-        filter.write("node_modules/\nmy-private/\n").unwrap();
-        assert!(!filter.ensure_defaults().unwrap());
-        assert_eq!(filter.read(), "node_modules/\nmy-private/\n");
-    }
 }

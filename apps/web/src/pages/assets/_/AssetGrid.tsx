@@ -10,6 +10,7 @@ import {
 import { Skeleton } from "@hdm/ui/components/skeleton";
 import type { AssetDTO } from "@/api/types";
 import { AssetCard, CARD_GAP, CARD_HEIGHT } from "./AssetCard";
+import { useMarqueeSelection } from "./useMarqueeSelection";
 
 /** 卡片最小宽度：决定一行放几列（1200 宽窗口约 5 列）。 */
 const MIN_CARD_WIDTH = 180;
@@ -34,6 +35,12 @@ interface AssetGridProps {
   onSelect: (id: string, event: MouseEvent) => void;
   /** 双击卡片 → 打开预览。 */
   onOpen?: (id: string) => void;
+  /** 可选：把每张卡片包进右键菜单（菜单动作由上层实现）。 */
+  wrapAssetMenu?: (asset: AssetDTO, card: ReactNode) => ReactNode;
+  /** 可选：框选结束。additive 表示按住了 Ctrl/Cmd/Shift（并入已有选择）。 */
+  onMarqueeSelect?: (ids: string[], additive: boolean) => void;
+  /** 可选：在空白处单击（用于清空选择）。 */
+  onClearSelection?: () => void;
   /** 空库时展示的操作（通常是“添加素材”）。 */
   emptyAction?: ReactNode;
   /** 是否处于“筛选中”：决定空态是“没有素材”还是“筛不出来”。 */
@@ -55,6 +62,9 @@ export function AssetGrid({
   activeId,
   onSelect,
   onOpen,
+  wrapAssetMenu,
+  onMarqueeSelect,
+  onClearSelection,
   emptyAction,
   filtered = false,
   onClearFilter,
@@ -94,6 +104,23 @@ export function AssetGrid({
 
   const virtualRows = rowVirtualizer.getVirtualItems();
 
+  // 框选：虚拟内容层既是坐标原点，也是鼠标按下的挂载点。
+  const contentRef = useRef<HTMLDivElement>(null);
+  const { marquee, previewIds, onMouseDown } = useMarqueeSelection({
+    enabled: Boolean(onMarqueeSelect),
+    scrollRef,
+    contentRef,
+    columns,
+    cardHeight: CARD_HEIGHT,
+    gap: CARD_GAP,
+    contentWidth: usableWidth,
+    rowCount,
+    idAt: (index) => assets[index]?.id,
+    baseSelection: selectedIds,
+    onSelect: (ids, additive) => onMarqueeSelect?.(ids, additive),
+    onTapEmpty: onClearSelection,
+  });
+
   // 滚到倒数第二行就开始拉下一页，避免用户看到底部空白。
   useEffect(() => {
     const last = virtualRows[virtualRows.length - 1];
@@ -106,7 +133,7 @@ export function AssetGrid({
   }, [virtualRows, rowCount, hasNextPage, isFetchingNextPage, onLoadMore]);
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto px-5 py-5">
+    <div ref={scrollRef} className="h-full overflow-y-auto px-5 py-5" onMouseDown={onMouseDown}>
       {isLoading && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3.5">
           {Array.from({ length: SKELETON_COUNT }, (_, index) => (
@@ -166,7 +193,11 @@ export function AssetGrid({
 
       {assets.length > 0 && (
         <>
-          <div className="relative w-full" style={{ height: rowVirtualizer.getTotalSize() }}>
+          <div
+            ref={contentRef}
+            className="relative w-full"
+            style={{ height: rowVirtualizer.getTotalSize() }}
+          >
             {virtualRows.map((row) => {
               const start = row.index * columns;
               const rowAssets = assets.slice(start, start + columns);
@@ -182,12 +213,12 @@ export function AssetGrid({
                   }}
                 >
                   {rowAssets.map((asset) => {
-                    const selected = selectedIds.has(asset.id);
+                    // 框选过程中用预览集实时高亮，松手后由 selectedIds 接管。
+                    const selected = selectedIds.has(asset.id) || previewIds.has(asset.id);
                     const dragIds =
                       selected && selectedIds.size > 0 ? [...selectedIds] : [asset.id];
-                    return (
+                    const card = (
                       <AssetCard
-                        key={asset.id}
                         asset={asset}
                         baseUrl={baseUrl}
                         selected={selected}
@@ -197,10 +228,32 @@ export function AssetGrid({
                         onOpen={onOpen}
                       />
                     );
+                    return (
+                      <div
+                        key={asset.id}
+                        className="h-full min-h-0"
+                        data-asset-id={asset.id}
+                      >
+                        {wrapAssetMenu ? wrapAssetMenu(asset, card) : card}
+                      </div>
+                    );
                   })}
                 </div>
               );
             })}
+
+            {marquee && (
+              <div
+                data-marquee="true"
+                className="pointer-events-none absolute z-20 border border-primary/70 bg-primary/10"
+                style={{
+                  left: marquee.x,
+                  top: marquee.y,
+                  width: marquee.width,
+                  height: marquee.height,
+                }}
+              />
+            )}
           </div>
 
           <div className="flex h-10 items-center justify-center text-[11px] text-muted-foreground/80">

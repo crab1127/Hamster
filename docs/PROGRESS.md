@@ -554,3 +554,42 @@
 - [x] 端到端：`.sql` 入库（mime null、无缩略图）；`app.log`+`keep.png`+无扩展名 → `{inserted:1, filtered:1, skipped:1}`；旧默认值 297→907 字节自动升级
 - [x] CDP 截图确认设置页文案与默认规则填充正常
 - [ ] 未做：局部 `.mediaforgeignore`、被剪目录计数、`.sql` 等文本格式的应用内预览（需补 `guess_mime` 走 `TextViewer`）
+
+## 迭代 36 — 无缩略图素材改用文件类型图标
+
+- [x] 用户提供 `public/file-icon/` freedesktop 图标集（282 SVG），要求无缩略图素材显示对应文件图标，替代通用 lucide 图标与「无图」占位
+- [x] 新增 `scripts/gen-file-icon-map.mjs`：读 `aliases.json` + `mimetypes/`，生成 134 图标名 / 71 别名 / 146 扩展名映射；生成期校验手工表里的图标名存在
+- [x] 新增 `lib/fileIcon.ts` + `components/FileIcon.tsx`：扩展名优先、mime 直转、alias 兜底、失败降级 generic；key 随 URL 变化重挂，onError 直接改 DOM src
+- [x] 接入 7 处：卡片、列表、详情抽屉预览、画布 file 节点、加入画布对话框、重复项视图、回收站视图
+- [x] 保留 link/text 的 Globe2/摘录分支、缩略图加载失败的 ImageOff、画布节点类型图标、回收站 Inspector 的 Trash2
+- [x] 验证：`tsc -b` 通过、oxlint 0 error、web build 通过、dist 图标 134 个
+- [x] 端到端：6 个无缩略图样本（sql/json/py/yaml/sh/zip）全部加载成功且映射正确；CDP 截图确认网格与列表排版正常
+- [ ] 未做：深色主题专用图标版本（现为原彩色样式）、`.sql` 等文本的应用内结构化预览
+
+## 迭代 36b — 文档类不再显示灰块占位图
+
+- [x] 现象：PDF/DOCX/XLSX/EXE 卡片是纯灰块，只有 SQL 显示图标；用户以为是图标名映射问题
+- [x] 真因：文档类与 psd 在服务端走 `placeholder()` 生成 800×600 纯色 WebP 并写入 `thumbnails` 表，`has_thumbnail=true` 时前端优先渲染 `<img>`，文件图标永远没机会出现。库里这些素材全部有缩略图记录，SQL 没有
+- [x] 前端：`lib/fileIcon.ts` 新增 `hasRealThumbnail`（图片/视频/音频扩展名清单，与服务端三份常量对齐），9 处 `has_thumbnail` 渲染判断全部加这层能力判断（该兼容层已在迭代 37 删除）
+- [x] 服务端：`thumbnail::has_thumbnail_source` 收敛为只判 `MediaKind::{Image,Video,Audio}`；文档类与 psd 不再入缩略图队列。历史 `thumbnails` 记录不清库，前端按能力判断自动绕过（该策略已在迭代 37 改为备份后直接清理）
+- [x] 验证：`cargo test -p server --lib` 300 passed / 11 已知基线；`tsc -b` 通过、oxlint 0 error、web build 通过
+- [x] 端到端：用真实库副本导入 pdf/docx/xlsx/sql → 新入库素材无缩略图记录；历史 `Extract_Outfits.docx`/`风格.xlsx` 即使 `has_thumbnail=true` 也显示 DOCX/XLSX 图标；MP4 仍显示真实视频帧
+
+## 迭代 37 — 删除兼容代码，净化启动
+
+- [x] A：删 `LEGACY_DEFAULT_RULES_34` / `legacy_default_rules_text()` 与「逐字比对升级」分支，`ensure_defaults()` 只在规则文件不存在时播种；用户清空后的空文件保持原样
+- [x] B1：删前端 `hasRealThumbnail`（含 9 处能力判断），恢复 `asset.has_thumbnail` 单点判定；服务端删 `DOCUMENT_EXTENSIONS` / `is_document_extension` / `placeholder` / `placeholder_color`，`MediaKind::Other` 不再生成占位图，直接 fatal
+- [x] B2 删除：`ensure_fts_backfill`、`backfill_attachment_marks` + `extract_asset_refs`、`enqueue_color_backfill` 及启动调用与对应测试（一次性历史迁移，旧库已跑完）
+- [x] B2 保留：`enqueue_embed_backfill`、`enqueue_text_backfill`、`enqueue_metadata_backfill`（模型启用/ffmpeg 就绪后的持续能力，不是历史包袱）
+- [x] 契约：`ScanStatusResponse` 的 `inserted`/`filtered`/`skipped` 去掉 `#[serde(default)]`（新客户端始终返回，无需兼容旧响应）
+- [x] 文档：新增 D-090；迭代 36b 的两处临时策略标注为已被迭代 37 取代
+- [x] 验证：`cargo check -p server --lib` 通过；`cargo test -p server --lib` 295 passed / 11 已知基线失败；`tsc -b` 通过、oxlint 0 error（33 条既有 warning）、web build 通过；换行符归一为 LF，避免整文件 diff
+- [ ] 历史占位图数据清理：用户选择**暂不清理**。真实库当前 6 个素材 / 18 条 `thumbnails` 记录 / 18 个 WebP 全部保留；此前核验过的备份 `D:\tmp-cleanup-backup\` 也保留，未做任何删除。`*.db` 始终保留
+
+## 迭代 38 — 侧栏详情复用预览组件
+
+- [x] `packages/preview` 新增 `PreviewBody`：从 `PreviewHost` 抽出纯内容渲染层，共用 `resolvePreview` 与全部 lazy viewer，不含工具栏、快捷键、全屏壳；`PreviewHost` 改为调用它，避免两份格式/渲染逻辑
+- [x] `AssetDetailDrawer` 顶部预览区不再自己判「有没有画面」：经 `toPreviewAsset` 转换后直接渲染 `PreviewBody`。PDF/Word/Excel/文本/图片/链接都走真实内容；无渲染器的 EXE 等格式显示 `UnsupportedViewer` 的格式、大小、原因与「用系统程序打开 / 在浏览器打开」
+- [x] 保留两个例外：剪藏继续用 `ClipMarkdown`（要解析 `mf-asset://` 本地配图），音视频继续用 `AssetPlayer`（要接字幕跳转）；`onOpenExternal` 用 `openPath`，桌面失败时退回浏览器
+- [x] 背景容器按内容切换深色/浅色，Image 加载失败转 `UnsupportedViewer`，换素材时重置失败态
+- [x] 验证：`tsc -b` 通过、`pnpm --filter web lint` 0 error（33 条既有 warning）、web build 通过

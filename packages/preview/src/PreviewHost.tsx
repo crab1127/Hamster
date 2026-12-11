@@ -1,26 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Loader2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PreviewBody } from "./PreviewBody";
 import { Toolbar } from "./Toolbar";
 import { resolvePreview, wantsZoom } from "./resolve";
-import type { PreviewAsset, PreviewKind } from "./types";
-import { ImageViewer } from "./viewers/ImageViewer";
-import { AudioViewer, VideoViewer } from "./viewers/MediaViewer";
-import { TextViewer } from "./viewers/TextViewer";
-import { LinkViewer, UnsupportedViewer } from "./viewers/Fallback";
-
-// 重依赖全部按需加载：不打开 PDF/Word/Excel 就一行都不下载。
-const PdfViewer = lazy(() =>
-  import("./viewers/PdfViewer").then((module) => ({ default: module.PdfViewer })),
-);
-const DocxViewer = lazy(() =>
-  import("./viewers/DocxViewer").then((module) => ({ default: module.DocxViewer })),
-);
-const SheetViewer = lazy(() =>
-  import("./viewers/SheetViewer").then((module) => ({ default: module.SheetViewer })),
-);
-const MarkdownViewer = lazy(() =>
-  import("./viewers/MarkdownViewer").then((module) => ({ default: module.MarkdownViewer })),
-);
+import type { PreviewAsset } from "./types";
 
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4;
@@ -32,112 +14,6 @@ export interface PreviewHostProps {
   onClose: () => void;
   /** 桌面端「用系统程序打开」；浏览器端不传，兜底只留「在浏览器打开」。 */
   onOpenExternal?: (asset: PreviewAsset) => void;
-}
-
-function Loading({ label }: { label: string }) {
-  return (
-    <div className="flex h-full items-center justify-center gap-2 text-white/50">
-      <Loader2 className="size-4 animate-spin" aria-hidden />
-      <span className="text-xs">{label}</span>
-    </div>
-  );
-}
-
-interface BodyContext {
-  asset: PreviewAsset;
-  zoom: number;
-  pan: { x: number; y: number };
-  rotation: number;
-  failed: boolean;
-  onPanChange: (pan: { x: number; y: number }) => void;
-  onReady: (natural: { width: number; height: number }, renderedWidth: number) => void;
-  onFail: () => void;
-  onOpenExternal?: (asset: PreviewAsset) => void;
-}
-
-/** 纯函数返回 JSX：不在渲染期“造组件”（React Compiler 不允许）。 */
-function renderBody(kind: PreviewKind, ctx: BodyContext): ReactNode {
-  const { asset, zoom, pan, rotation, failed, onOpenExternal } = ctx;
-
-  if (failed) {
-    return (
-      <UnsupportedViewer
-        asset={asset}
-        reason="文件打不开，可能已被移动或删除"
-        onOpenExternal={onOpenExternal}
-      />
-    );
-  }
-
-  // 摘录素材没有文件字节，正文直接来自详情字段。
-  if (asset.kind === "text") {
-    return (
-      <div className="h-full w-full overflow-auto bg-neutral-950">
-        <p className="mx-auto max-w-3xl px-8 py-8 text-[13px] leading-6 whitespace-pre-wrap break-words text-neutral-200">
-          {asset.description ?? ""}
-        </p>
-      </div>
-    );
-  }
-
-  // 有正文的链接 = 剪藏：正文可读，优先渲染正文而不是只给个跳转。
-  if (asset.kind === "link" && asset.content) {
-    return (
-      <Suspense fallback={<Loading label="正在渲染正文…" />}>
-        <MarkdownViewer markdown={asset.content} />
-      </Suspense>
-    );
-  }
-
-  switch (kind) {
-    case "image":
-      return (
-        <ImageViewer
-          src={asset.url}
-          alt={asset.fileName}
-          zoom={zoom}
-          rotation={rotation}
-          pan={pan}
-          onPanChange={ctx.onPanChange}
-          onReady={ctx.onReady}
-          onError={ctx.onFail}
-        />
-      );
-    case "video":
-      return <VideoViewer src={asset.url} />;
-    case "audio":
-      return <AudioViewer src={asset.url} fileName={asset.fileName} />;
-    case "pdf":
-      return (
-        <Suspense fallback={<Loading label="正在加载 PDF…" />}>
-          <PdfViewer url={asset.url} zoom={zoom} />
-        </Suspense>
-      );
-    case "word":
-      return (
-        <Suspense fallback={<Loading label="正在加载文档…" />}>
-          <DocxViewer url={asset.url} />
-        </Suspense>
-      );
-    case "sheet":
-      return (
-        <Suspense fallback={<Loading label="正在加载表格…" />}>
-          <SheetViewer url={asset.url} />
-        </Suspense>
-      );
-    case "markdown":
-      return (
-        <Suspense fallback={<Loading label="正在渲染…" />}>
-          <MarkdownViewer url={asset.url} />
-        </Suspense>
-      );
-    case "text":
-      return <TextViewer url={asset.url} />;
-    case "link":
-      return <LinkViewer asset={asset} />;
-    default:
-      return <UnsupportedViewer asset={asset} onOpenExternal={onOpenExternal} />;
-  }
 }
 
 /**
@@ -261,20 +137,21 @@ export function PreviewHost({ assets, index, onIndexChange, onClose, onOpenExter
         <span className="max-w-[45vw] truncate">{asset.fileName}</span>
       </div>
       <div className="relative min-h-0 flex-1">
-        {renderBody(kind, {
-          asset,
-          zoom,
-          pan,
-          rotation,
-          failed,
-          onPanChange: setPan,
-          onReady: (size, rendered) => {
+        <PreviewBody
+          asset={asset}
+          descriptor={descriptor}
+          zoom={zoom}
+          pan={pan}
+          rotation={rotation}
+          failed={failed}
+          onPanChange={setPan}
+          onReady={(size, rendered) => {
             setNatural(size);
             setBaseWidth((current) => current || rendered);
-          },
-          onFail: () => setFailed(true),
-          onOpenExternal,
-        })}
+          }}
+          onFail={() => setFailed(true)}
+          onOpenExternal={onOpenExternal}
+        />
       </div>
       <Toolbar
         index={index}

@@ -10,6 +10,7 @@ import {
 import { Skeleton } from "@hdm/ui/components/skeleton";
 import { assetsApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
+import { FileIcon } from "@/components/FileIcon";
 import { HDM_ASSET_IDS_MIME } from "@/pages/assets/_/virtualFolderTree";
 import { formatBytes, formatDate, formatDuration, formatScore } from "@/lib/format";
 
@@ -214,7 +215,7 @@ export function AssetList({
                         className="size-full object-cover"
                       />
                     ) : (
-                      <span className="text-[10px] text-muted-foreground">无图</span>
+                      <FileIcon asset={asset} className="size-7" />
                     )}
                   </span>
                   <span className="truncate" title={asset.file_path}>

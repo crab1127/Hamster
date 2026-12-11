@@ -821,30 +821,6 @@ pub async fn reindex_all(db: &Db) -> anyhow::Result<()> {
     .await
 }
 
-/// 存量回填：库里已有素材但 FTS 是空的（迭代 02 的旧库、或上次启动中断）。
-///
-/// 返回是否真的跑了重建。
-pub async fn ensure_fts_backfill(db: &Db) -> anyhow::Result<bool> {
-    let fts_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM assets_fts")
-        .fetch_one(db.pool())
-        .await?;
-    if fts_count > 0 {
-        return Ok(false);
-    }
-
-    let asset_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL")
-            .fetch_one(db.pool())
-            .await?;
-    if asset_count == 0 {
-        return Ok(false);
-    }
-
-    reindex_all(db).await?;
-    tracing::info!(asset_count, "assets_fts 为空，已按存量素材回填索引");
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1345,9 +1321,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reindex_all_and_backfill() {
+    async fn reindex_all_rebuilds_index_without_duplicates() {
         let fx = fixture().await;
-        // 绕过 insert_asset 直接写库，模拟“迭代 02 遗留、没有 FTS 行”的旧数据。
+        // 绕过 insert_asset 直接写库，验证全量重建能索引存量素材。
         let now = now_rfc3339();
         let id = Uuid::now_v7().to_string();
         sqlx::query(
@@ -1362,11 +1338,10 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(ensure_fts_backfill(&fx.db).await.unwrap(), "应触发回填");
-        assert!(!ensure_fts_backfill(&fx.db).await.unwrap(), "已回填则跳过");
+        reindex_all(&fx.db).await.unwrap();
         assert_eq!(search(&fx.db, r#"{"query":"legacy"}"#).await.total, 1);
 
-        // 全量重建后仍然可搜，且不会产生重复行。
+        // 再重建一次不产生重复行。
         reindex_all(&fx.db).await.unwrap();
         assert_eq!(search(&fx.db, r#"{"query":"legacy"}"#).await.total, 1);
     }

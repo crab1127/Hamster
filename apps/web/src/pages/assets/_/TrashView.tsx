@@ -15,6 +15,7 @@ import { toast } from "@hdm/ui/components/toast";
 import { ApiError } from "@/api/client";
 import { assetsApi, trashApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
+import { FileIcon } from "@/components/FileIcon";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import { useTrash } from "@/pages/assets/_/hooks";
 import { useAssetsUiStore } from "@/pages/assets/_/selectionStore";
@@ -202,7 +203,7 @@ export function TrashView() {
                 className="size-12 shrink-0 border border-border object-cover"
               />
             ) : (
-              <span className="size-12 shrink-0 border border-border bg-muted" />
+              <FileIcon asset={asset} className="size-12 shrink-0 border border-border" />
             )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-medium">{asset.file_name}</p>
