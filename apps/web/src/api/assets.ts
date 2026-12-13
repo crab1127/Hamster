@@ -558,7 +558,11 @@ export const webAssetsApi = {
 
 export const systemApi = {
   health: () => apiFetch<HealthResponse>(PATHS.health),
-  eventsUrl: (baseUrl: string) => `${baseUrl}${PATHS.events}`,
+  /**
+   * SSE 地址。`serverBase` 是壳给出的源（如 `http://127.0.0.1:18321`），
+   * **不要**带 `/{library_id}`——事件是进程级广播，由前端单例连接。
+   */
+  eventsUrl: (serverBase: string) => `${serverBase.replace(/\/+$/, "")}${PATHS.events}`,
 };
 
 /** 物理多库：列出 / 新建 / 移除登记 / 设默认。换库 = 换 URL，不是 HTTP 动作。 */

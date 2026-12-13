@@ -1,32 +1,52 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { systemApi } from "@/api/assets";
-import { useApiBaseUrl } from "@/api/useApiBaseUrl";
+import { getApiBaseUrl } from "@/api/client";
+import { useLibraryStore } from "@/store/libraryStore";
+import {
+  subscribeLiveEvents,
+  type LiveEventPayload,
+  type LiveStatus,
+} from "./session";
 
-/** 服务端推的事件名（`apps/server/src/assets/events.rs` 是唯一事实源）。 */
-const ASSET_EVENTS = ["analysis://done", "analysis://failed", "watch://changed"] as const;
+export type { LiveStatus } from "./session";
 
 /** 缩略图/颜色任务是逐个完成的，500ms 合并一次，避免一屏 100 个事件刷 100 次列表。 */
 const FLUSH_MS = 500;
 
-export type LiveStatus = "connecting" | "open" | "error";
-
 /**
  * 订阅素材相关的 SSE：分析完成（缩略图/颜色就绪）与监控目录变更。
  *
- * 扫描进度不走这里——那是单个、会结束、频率高的状态，用 1s 轮询更好控。
+ * 连接由 {@link subscribeLiveEvents} 进程内单例托管——keepAlive 多开布局也不会
+ * 再复制 EventSource。扫描进度不走这里（1s 轮询）。
  */
 export function useLiveEvents(): LiveStatus {
-  const baseUrl = useApiBaseUrl();
   const queryClient = useQueryClient();
+  const libraryId = useLibraryStore((state) => state.id);
   const [status, setStatus] = useState<LiveStatus>("connecting");
+  const [serverBase, setServerBase] = useState<string>();
 
   useEffect(() => {
-    if (!baseUrl) {
+    let alive = true;
+    getApiBaseUrl()
+      .then((url) => {
+        if (alive) {
+          setServerBase(url);
+        }
+      })
+      .catch(() => {
+        // 服务端未就绪：保持 connecting，不抛到渲染。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!serverBase) {
       return;
     }
 
-    const source = new EventSource(systemApi.eventsUrl(baseUrl));
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const flush = () => {
@@ -40,28 +60,35 @@ export function useLiveEvents(): LiveStatus {
       }
     };
 
-    const onOpen = () => setStatus("open");
-    const onError = () => setStatus("error");
+    const onEvent = (payload: LiveEventPayload) => {
+      // 全局通道会收到所有库的分析事件；只刷新当前库，避免串库刷列表。
+      if (payload.name === "analysis://done" || payload.name === "analysis://failed") {
+        if (libraryId && payload.data) {
+          try {
+            const body = JSON.parse(payload.data) as { library_id?: string };
+            if (body.library_id && body.library_id !== libraryId) {
+              return;
+            }
+          } catch {
+            // 载荷坏了也照刷：宁可多一次列表请求。
+          }
+        }
+      }
+      schedule();
+    };
 
-    source.onopen = onOpen;
-    // EventSource 自己会重连，这里只把状态显性化，不手动 close。
-    source.onerror = onError;
-    for (const name of ASSET_EVENTS) {
-      source.addEventListener(name, schedule);
-    }
-
-    setStatus(source.readyState === EventSource.OPEN ? "open" : "connecting");
+    const unsubscribe = subscribeLiveEvents(systemApi.eventsUrl(serverBase), {
+      onEvent,
+      onStatus: setStatus,
+    });
 
     return () => {
-      for (const name of ASSET_EVENTS) {
-        source.removeEventListener(name, schedule);
-      }
-      source.close();
+      unsubscribe();
       if (timer !== null) {
         clearTimeout(timer);
       }
     };
-  }, [baseUrl, queryClient]);
+  }, [serverBase, queryClient, libraryId]);
 
   return status;
 }

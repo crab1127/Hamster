@@ -8,7 +8,7 @@ use axum::{
     body::Bytes,
     extract::{
         rejection::{JsonRejection, QueryRejection},
-        DefaultBodyLimit, Path, Query,
+        DefaultBodyLimit, Path, Query, State,
     },
     http::{header, StatusCode},
     response::{
@@ -1090,9 +1090,12 @@ async fn create_screenshot(
     Ok((status, Json(response)))
 }
 
-/// SSE：广播通道容量 256，落后的客户端只记 warn，不断流。
+/// SSE：进程级广播（容量 256），不绑某个库。
+///
+/// 用 [`AppState`] 而不是 [`LibState`]：前端单例连裸 `/api/events`，
+/// 零库 / 未设默认库时也能订阅读；分析事件载荷里自带 `library_id`。
 async fn events(
-    state: LibState,
+    State(state): State<AppState>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let receiver = state.events.subscribe();
     let stream = BroadcastStream::new(receiver).filter_map(|message| async move {

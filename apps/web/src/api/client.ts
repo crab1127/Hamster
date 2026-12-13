@@ -20,6 +20,8 @@ const GLOBAL_PATHS = [
   "/api/collect",
   "/api/downloads",
   "/api/tasks",
+  // 进程级广播：不绑某个库，前端单例 EventSource 走裸路径。
+  "/api/events",
 ];
 
 function isGlobalPath(path: string): boolean {

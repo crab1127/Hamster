@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build && pnpm build:inject",
     "build:inject": "vite build --config vite.inject.config.ts && node ./scripts/copy-inject.mjs",
     "lint": "oxlint",
+    "test:live": "node --experimental-strip-types --test src/live/session.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -132,7 +132,9 @@ function isForeignLibraryBranch(
  * 声明式 Router（Browser/Hash）没有 useMatches，用 pathname 推 cacheKey：
  * - 根 Outlet（depth 0）：`/library/:id` 按**库**取（切库即重建整棵树）、
  *   其余取首段（`/browser`、`/settings`，模块级，子路由不拆份）
- * - 嵌套 Outlet：用完整 pathname（模块 / 叶子页级）
+ * - 库内嵌套 Outlet（depth ≥ 1）：按**模块**取（`/library/:id/assets`），
+ *   不按叶子页拆份——否则 `/assets`、`/assets/tags`、`/assets/boards/:id`
+ *   会各留一份布局（含副作用），既浪费又曾复制多条 SSE 长连接
  *
  * 根 Outlet 不能按 `/library` 取 key：那样所有库共用一个分支，切库后
  * 旧库的 DOM 与滚动位置会被当成新库继续复用。
@@ -144,6 +146,10 @@ function useOutletCacheKey(depth: number): string {
   if (depth === 0) {
     if (segments[0] === "library" && segments[1]) return `/library/${segments[1]}`;
     return `/${segments[0]}`;
+  }
+  // `/library/:libraryId/:module/...` → `/library/:libraryId/:module`
+  if (segments[0] === "library" && segments[1] && segments[2]) {
+    return `/library/${segments[1]}/${segments[2]}`;
   }
   return pathname.startsWith("/") ? pathname : `/${pathname}`;
 }
