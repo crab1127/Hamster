@@ -20,6 +20,7 @@ import { Inspector } from "./_/Inspector"
 import { LibrarySidebar } from "./_/LibrarySidebar"
 import { ScanProvider, useScanContext } from "./_/ScanProvider"
 import { useAssetsUiStore } from "./_/selectionStore"
+import { AssetsModuleSearch } from "./_/search/AssetsModuleSearch"
 
 /** 模块级缓存：侧栏切走后再回来，保留侧栏/列表滚动与扫描态。 */
 export const meta: PageMeta = {
@@ -197,7 +198,13 @@ export default function AssetsLayout() {
 
   return (
     <ScanProvider>
-      <ModuleHeader title={library ? `素材 · ${library.name}` : "素材"}>
+      <ModuleHeader
+        title={library ? `素材 · ${library.name}` : "素材"}
+        className="gap-2 pl-3"
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center px-2">
+          <AssetsModuleSearch />
+        </div>
         <InspectorToggle />
       </ModuleHeader>
       <Content className="relative flex min-h-0 flex-1">

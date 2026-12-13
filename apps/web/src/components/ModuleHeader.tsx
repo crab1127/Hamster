@@ -15,12 +15,12 @@ export function ModuleHeader({
   return (
     <header
       data-tauri-drag-region="deep"
-      className={cn("flex h-9 shrink-0 select-none items-center pr-36", className)}
+      className={cn("flex h-9 shrink-0 select-none items-center gap-2 pr-36", className)}
     >
-      { title &&  <span className="truncate text-[12px] font-semibold tracking-tight">{title}</span>}
-    
-        {children}
-    
+      {title && (
+        <span className="shrink-0 truncate text-[12px] font-semibold tracking-tight">{title}</span>
+      )}
+      {children}
     </header>
   );
 }

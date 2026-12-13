@@ -27,21 +27,13 @@ const SUBTITLE_MODES = [
   { value: true, label: "语义" },
 ] as const;
 
-function matcherLabel(matcher: string): string {
-  if (matcher === "semantic") return "语义相似度";
-  if (matcher === "trigram") return "精确片段";
-  return "逐行匹配";
-}
-
 /**
  * 字幕命中区（迭代 21 字面 / 迭代 22 语义，D-066 / D-069）。
  *
- * 与素材网格并列显示：网格是「哪些素材相关」，这里是「哪句话在第几秒」。
- * 点一条就打开素材并 seek，这是「按台词找片」的核心交互。
+ * 有命中才展示；空结果整块隐藏，避免和技术说明抢主列表空态。
  * `semantic` 只影响字幕检索，不改 URL：主搜索框的「语义」是另一条独立链路。
  */
 export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
-  // 输入过程中不必每个字符都发请求；useDeferredValue 让它跟着渲染让路，且不改 URL 状态。
   const deferred = useDeferredValue(query.trim());
   const [semantic, setSemantic] = useState(false);
   const enabled = deferred.length > 0;
@@ -65,20 +57,27 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
   const errorText = hits.error && !hits.data ? describeError(hits.error) : null;
   const needsTextModel = semantic && errorText?.includes("MODEL_NOT_READY") === true;
 
+  if (!hits.isFetching && !errorText && items.length === 0 && hits.isFetched) {
+    return null;
+  }
+
   return (
     <div
       data-testid="subtitle-hits"
-      className="shrink-0 border-b border-border bg-muted/30 px-4 py-2"
+      className="shrink-0 border-b border-border/60 bg-muted/20 px-5 py-2"
     >
-      <div className="mb-1 flex items-center gap-2 text-[11px] text-muted-foreground">
-        <Captions className="size-3.5" aria-hidden />
+      <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+        <Captions className="size-3.5 shrink-0" aria-hidden />
         <span>
-          台词命中{" "}
-          <span className="font-medium text-foreground">{hits.data?.total ?? 0}</span> 条
+          台词{" "}
+          <span className="font-medium text-foreground">{hits.data?.total ?? items.length}</span>
           {assetCount > 0 ? ` · ${assetCount} 个素材` : ""}
-          {hits.data?.matcher ? ` · ${matcherLabel(hits.data.matcher)}` : ""}
         </span>
-        <div className="flex shrink-0 border border-input" role="group" aria-label="字幕检索模式">
+        <div
+          className="flex shrink-0 overflow-hidden rounded-md border border-border/70"
+          role="group"
+          aria-label="字幕检索模式"
+        >
           {SUBTITLE_MODES.map((option) => (
             <button
               key={option.label}
@@ -91,10 +90,10 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
                   : "按字面搜：trigram / 逐行匹配"
               }
               onClick={() => setSemantic(option.value)}
-              className={`flex h-5 items-center px-1.5 text-[11px] ${
+              className={`flex h-5 items-center px-2 text-[11px] transition-colors ${
                 semantic === option.value
                   ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
               {option.label}
@@ -104,7 +103,7 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
         {hits.isFetching && <span>查询中…</span>}
         {errorText && (
           <span className="min-w-0 flex-1 truncate text-destructive">
-            {needsTextModel ? "语义检索需要先到设置页启用 bge-small-zh 文本模型" : errorText}
+            {needsTextModel ? "语义检索需先启用 bge-small-zh 文本模型" : errorText}
             <Button
               variant="ghost"
               size="sm"
@@ -117,15 +116,7 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
         )}
       </div>
 
-      {items.length === 0 ? (
-        <p className="text-[11px] text-muted-foreground">
-          {hits.isSuccess
-            ? semantic
-              ? "没有语义相近的台词。可能这批素材还没有字幕，或窗口向量尚未生成（转写/拉取字幕后会自动编码）。"
-              : "没有台词命中。两字词会走逐行匹配，可能稍慢；试试切到「语义」按意思搜。"
-            : ""}
-        </p>
-      ) : (
+      {items.length > 0 && (
         <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
           {items.map((item, index) => (
             <li key={`${item.asset_id}-${item.start_ms}-${index}`}>
@@ -133,7 +124,7 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
                 type="button"
                 data-testid={`subtitle-hit-${index}`}
                 onClick={() => onPick(item.asset_id, item.start_ms)}
-                className="flex w-full items-start gap-2 px-1 py-0.5 text-left text-xs hover:bg-accent"
+                className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left text-xs transition-colors hover:bg-accent"
               >
                 <span className="w-12 shrink-0 tabular-nums text-muted-foreground">
                   {formatClock(item.start_ms)}
@@ -162,7 +153,7 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
                     </span>
                   )}
                   <Film className="size-3" aria-hidden />
-                  <span className="max-w-[160px] truncate">{item.file_name}</span>
+                  <span className="max-w-[140px] truncate">{item.file_name}</span>
                 </span>
               </button>
             </li>

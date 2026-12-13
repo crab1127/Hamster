@@ -33,12 +33,12 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
   if (filter.kinds.length > 0) {
     chips.push({
       key: "kinds",
-      label: `类型：${filter.kinds.map((kind) => MEDIA_KIND_LABELS[kind]).join("、")}`,
+      label: filter.kinds.map((kind) => MEDIA_KIND_LABELS[kind]).join("、"),
       onRemove: () => onChange({ kinds: [] }),
     });
   }
 
-  const width = rangeLabel("宽度", filter.minWidth, filter.maxWidth, "px");
+  const width = rangeLabel("宽", filter.minWidth, filter.maxWidth, "px");
   if (width) {
     chips.push({ key: "width", label: width, onRemove: () => onChange({ minWidth: "", maxWidth: "" }) });
   }
@@ -61,7 +61,7 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
     const option = USAGE_STATUS_OPTIONS.find((item) => item.value === filter.usageStatus);
     chips.push({
       key: "status",
-      label: `状态：${option?.label ?? filter.usageStatus}`,
+      label: option?.label ?? filter.usageStatus,
       onRemove: () => onChange({ usageStatus: "" }),
     });
   }
@@ -69,7 +69,7 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
   if (filter.platformSource.trim()) {
     chips.push({
       key: "source",
-      label: `来源：${filter.platformSource.trim()}`,
+      label: filter.platformSource.trim(),
       onRemove: () => onChange({ platformSource: "" }),
     });
   }
@@ -77,7 +77,7 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
   for (const tag of filter.tags) {
     chips.push({
       key: `tag:${tag}`,
-      label: `标签：${tag}`,
+      label: tag,
       onRemove: () => onChange({ tags: filter.tags.filter((item) => item !== tag) }),
     });
   }
@@ -85,7 +85,7 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
   if (filter.color) {
     chips.push({
       key: "color",
-      label: `颜色 ${filter.color}`,
+      label: filter.color,
       swatch: filter.color.length >= 4 ? filter.color : undefined,
       onRemove: () => onChange({ color: "" }),
     });
@@ -99,12 +99,12 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
     });
   }
 
+  // 关键词已在顶栏搜索框；仅语义模式额外标一下引擎。
   if (filter.semantic && filter.query.trim()) {
     chips.push({
       key: "semantic",
-      // 引擎写进标签，避免「同一句话换个引擎结果全变」时看不出原因。
-      label: `${filter.engine === "text" ? "描述语义" : "视觉语义"}：${filter.query.trim()}`,
-      onRemove: () => onChange({ query: "", semantic: false }),
+      label: filter.engine === "text" ? "描述语义" : filter.engine === "subtitle" ? "台词语义" : "视觉语义",
+      onRemove: () => onChange({ semantic: false }),
     });
   }
 
@@ -113,11 +113,11 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
   }
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/70 bg-muted/20 px-5 py-2 text-[11px]">
+    <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-5 pb-1 pt-0.5 text-[11px]">
       {chips.map((chip) => (
         <span
           key={chip.key}
-          className="flex h-6 items-center gap-1 rounded-full border border-border/70 bg-card pl-2 pr-0.5 shadow-sm"
+          className="flex h-6 items-center gap-1 rounded-full bg-muted/70 pl-2.5 pr-0.5 text-foreground/80"
         >
           {chip.swatch && (
             <span
@@ -131,19 +131,21 @@ export function FilterChips({ filter, onChange, onClearAll }: FilterChipsProps) 
             type="button"
             aria-label={`移除筛选：${chip.label}`}
             onClick={chip.onRemove}
-            className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground"
           >
             <X className="size-3" aria-hidden />
           </button>
         </span>
       ))}
-      <button
-        type="button"
-        onClick={onClearAll}
-        className="ml-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-      >
-        清空全部
-      </button>
+      {chips.length > 1 && (
+        <button
+          type="button"
+          onClick={onClearAll}
+          className="ml-0.5 text-muted-foreground transition-colors hover:text-foreground"
+        >
+          清空
+        </button>
+      )}
     </div>
   );
 }

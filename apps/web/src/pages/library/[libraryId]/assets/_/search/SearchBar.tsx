@@ -1,27 +1,118 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Search, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, X } from "lucide-react";
+import {
+  DEFAULT_SEMANTIC_ENGINE,
+  SEMANTIC_ENGINES,
+  type LibraryFilter,
+} from "./filters";
+import type { SemanticEngine } from "@/api/types";
+
+export type KeywordField = "all" | "name" | "description" | "tags";
+
+/** 合条前置下拉：关键词字段 + 语义引擎，统一成一个 mode。 */
+export type SearchMode =
+  | { type: "keyword"; field: KeywordField }
+  | { type: "semantic"; engine: SemanticEngine };
+
+export const KEYWORD_FIELD_OPTIONS: ReadonlyArray<{
+  field: KeywordField;
+  label: string;
+  placeholder: string;
+}> = [
+  { field: "all", label: "全部", placeholder: "搜索当前范围" },
+  { field: "name", label: "文件名", placeholder: "搜索文件名" },
+  { field: "description", label: "描述", placeholder: "搜索描述" },
+  { field: "tags", label: "标签", placeholder: "搜索标签" },
+];
+
+const SEMANTIC_PLACEHOLDERS: Record<SemanticEngine, string> = {
+  clip: "语义搜索：描述画面内容，回车搜索",
+  text: "描述语义：搜素材描述里的说法，如「年轻女性」",
+  subtitle: "台词语义：用自然语言搜字幕内容",
+};
+
+export function searchModeLabel(mode: SearchMode): string {
+  if (mode.type === "semantic") {
+    const engine = SEMANTIC_ENGINES.find((item) => item.value === mode.engine);
+    return engine ? `语义·${engine.label}` : "语义";
+  }
+  return KEYWORD_FIELD_OPTIONS.find((item) => item.field === mode.field)?.label ?? "全部";
+}
+
+export function searchModePlaceholder(mode: SearchMode): string {
+  if (mode.type === "semantic") {
+    return SEMANTIC_PLACEHOLDERS[mode.engine];
+  }
+  return (
+    KEYWORD_FIELD_OPTIONS.find((item) => item.field === mode.field)?.placeholder ??
+    "搜索当前范围"
+  );
+}
+
+/** 从筛选状态 + 本地关键词字段还原下拉选中项。 */
+export function modeFromFilter(filter: LibraryFilter, keywordField: KeywordField): SearchMode {
+  if (filter.semantic) {
+    return { type: "semantic", engine: filter.engine || DEFAULT_SEMANTIC_ENGINE };
+  }
+  return { type: "keyword", field: keywordField };
+}
+
+/** 选中下拉项时写回筛选 patch（关键词字段由调用方另存）。 */
+export function filterPatchForMode(mode: SearchMode): Partial<LibraryFilter> {
+  if (mode.type === "semantic") {
+    return {
+      semantic: true,
+      engine: mode.engine,
+      similarTo: "",
+    };
+  }
+  return {
+    semantic: false,
+    engine: DEFAULT_SEMANTIC_ENGINE,
+    similarTo: "",
+  };
+}
+
+function sameMode(a: SearchMode, b: SearchMode): boolean {
+  if (a.type !== b.type) return false;
+  if (a.type === "semantic" && b.type === "semantic") return a.engine === b.engine;
+  if (a.type === "keyword" && b.type === "keyword") return a.field === b.field;
+  return false;
+}
 
 interface SearchBarProps {
   value: string;
   onChange: (value: string) => void;
-  placeholder?: string;
+  mode: SearchMode;
+  onModeChange: (mode: SearchMode) => void;
   className?: string;
+  /** 右侧操作区：预设书签、筛选图标等。 */
+  trailing?: ReactNode;
 }
 
 const DEBOUNCE_MS = 300;
 
 /**
- * 搜索框：输入 300ms 静默后提交，回车立即提交，清空立即提交。
- *
- * 本地 `text` 与外部 `value` 双向同步，但只在“外部真的变了”时才回写，
- * 否则用户连续输入时会把刚打的字符冲掉（300ms 提交正好落在输入中途）。
+ * 素材搜索合条：前置模式下拉（关键词字段 / 语义引擎）+ 输入 + 右侧操作槽。
+ * 关键词字段目前只改占位；语义选项会切换 `semantic` + `engine`。
  */
-export function SearchBar({ value, onChange, placeholder, className }: SearchBarProps) {
+export function SearchBar({
+  value,
+  onChange,
+  mode,
+  onModeChange,
+  className,
+  trailing,
+}: SearchBarProps) {
   const [text, setText] = useState(value);
+  const [menuOpen, setMenuOpen] = useState(false);
   const timerRef = useRef<number | null>(null);
-  /** 最近一次向外提交的值，用来区分“外部变更”和“自己刚发出去的回声”。 */
   const emittedRef = useRef(value);
   const onChangeRef = useRef(onChange);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const resolvedPlaceholder = searchModePlaceholder(mode);
+  const triggerLabel = searchModeLabel(mode);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -34,11 +125,22 @@ export function SearchBar({ value, onChange, placeholder, className }: SearchBar
     }
   }, [value]);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [menuOpen]);
+
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
-      timerRef.current = null;
     }
+    timerRef.current = null;
   }, []);
 
   useEffect(() => clearTimer, [clearTimer]);
@@ -65,16 +167,94 @@ export function SearchBar({ value, onChange, placeholder, className }: SearchBar
     [clearTimer, commit],
   );
 
+  const pickMode = (next: SearchMode) => {
+    onModeChange(next);
+    setMenuOpen(false);
+  };
+
   return (
-    <div className={"relative " + (className ?? "")}>
-      <Search
-        className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/80"
-        aria-hidden
-      />
+    <div
+      className={
+        "flex h-8 w-full min-w-0 items-center rounded-full border border-input bg-card shadow-sm transition-[border-color,box-shadow] hover:border-muted-foreground/30 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25 " +
+        (className ?? "")
+      }
+    >
+      <div ref={menuRef} className="relative shrink-0">
+        <button
+          type="button"
+          aria-label="搜索模式"
+          aria-expanded={menuOpen}
+          aria-haspopup="listbox"
+          title="关键词字段或语义引擎"
+          onClick={() => setMenuOpen((open) => !open)}
+          className="flex h-8 items-center gap-1 rounded-l-full px-2.5 text-[12px] text-foreground/90 transition-colors hover:bg-muted/50"
+        >
+          <span className="max-w-[5.5rem] truncate">{triggerLabel}</span>
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        </button>
+        {menuOpen && (
+          <div
+            role="listbox"
+            aria-label="搜索模式"
+            className="absolute left-0 top-[calc(100%+4px)] z-50 min-w-[11rem] overflow-hidden rounded-lg border border-border bg-popover py-1 text-[12px] shadow-md"
+          >
+            <p className="px-3 py-1 text-[10px] font-medium tracking-wide text-muted-foreground">
+              关键词
+            </p>
+            {KEYWORD_FIELD_OPTIONS.map((option) => {
+              const next: SearchMode = { type: "keyword", field: option.field };
+              const active = sameMode(mode, next);
+              return (
+                <button
+                  key={option.field}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onClick={() => pickMode(next)}
+                  className={
+                    "flex w-full items-center px-3 py-1.5 text-left transition-colors hover:bg-muted/70 " +
+                    (active ? "bg-muted/50 font-medium text-foreground" : "text-foreground/90")
+                  }
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+            <div className="my-1 border-t border-border" />
+            <p className="px-3 py-1 text-[10px] font-medium tracking-wide text-muted-foreground">
+              语义搜索
+            </p>
+            {SEMANTIC_ENGINES.map((option) => {
+              const next: SearchMode = { type: "semantic", engine: option.value };
+              const active = sameMode(mode, next);
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  title={option.hint}
+                  onClick={() => pickMode(next)}
+                  className={
+                    "flex w-full flex-col items-start gap-0.5 px-3 py-1.5 text-left transition-colors hover:bg-muted/70 " +
+                    (active ? "bg-muted/50 text-foreground" : "text-foreground/90")
+                  }
+                >
+                  <span className={active ? "font-medium" : undefined}>语义 · {option.label}</span>
+                  <span className="text-[10px] leading-3.5 text-muted-foreground">{option.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
+
       <input
         type="search"
         value={text}
-        placeholder={placeholder ?? "搜索文件名 / 描述 / 标签"}
+        placeholder={resolvedPlaceholder}
         aria-label="搜索素材"
         onChange={(event) => handleChange(event.target.value)}
         onKeyDown={(event) => {
@@ -83,8 +263,9 @@ export function SearchBar({ value, onChange, placeholder, className }: SearchBar
             commit(text);
           }
         }}
-        className="h-9 w-full appearance-none rounded-lg border border-input bg-card pl-9 pr-8 text-xs shadow-sm outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/70 hover:border-muted-foreground/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 [&::-webkit-search-cancel-button]:hidden"
+        className="h-8 min-w-0 flex-1 appearance-none border-0 bg-transparent px-3 text-xs outline-none placeholder:text-muted-foreground/70 [&::-webkit-search-cancel-button]:hidden"
       />
+
       {text && (
         <button
           type="button"
@@ -93,11 +274,20 @@ export function SearchBar({ value, onChange, placeholder, className }: SearchBar
             setText("");
             commit("");
           }}
-          className="absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="mr-0.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <X className="size-3.5" aria-hidden />
         </button>
       )}
+
+      {trailing && (
+        <div className="mr-1 flex shrink-0 items-center gap-0.5 border-l border-border pl-1">
+          {trailing}
+        </div>
+      )}
     </div>
   );
 }
+
+/** @deprecated 兼容旧命名；请用 KeywordField。 */
+export type SearchField = KeywordField;

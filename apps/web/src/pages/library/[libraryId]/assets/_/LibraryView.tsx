@@ -34,7 +34,6 @@ import { assetsApi, searchApi, virtualFoldersApi } from "@/api/assets";
 import { ApiError } from "@/api/client";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import type { AssetDTO, SearchRequest } from "@/api/types";
-import { AddAssetsButton } from "@assets/_/AddAssetsButton";
 import { SubtitleHits } from "@assets/_/SubtitleHits";
 import { toPreviewAsset } from "@assets/_/previewAsset";
 import { openPath, revealPath } from "@/lib/desktop";
@@ -59,13 +58,9 @@ import { joinFolderPrefix } from "@assets/_/folderPath";
 import { folderDisplayName, useAssetsPaths } from "@assets/_paths";
 import { virtualFolderBreadcrumb } from "@assets/_/virtualFolderTree";
 import { FilterChips } from "@assets/_/search/FilterChips";
-import { FilterPanel } from "@assets/_/search/FilterPanel";
-import { SearchBar } from "@assets/_/search/SearchBar";
+import { useAssetsSearchStore } from "@assets/_/search/assetsSearchStore";
 import {
-  DEFAULT_SEMANTIC_ENGINE,
   DEFAULT_SORT,
-  EMPTY_FILTER,
-  SEMANTIC_ENGINES,
   SORT_OPTIONS,
   buildSearchRequest,
   isFilterEmpty,
@@ -75,6 +70,14 @@ import {
 } from "@assets/_/search/filters";
 import { describeError } from "@/lib/errors";
 import { toast } from "@hdm/ui/components/toast";
+
+/** URL 是否带了浏览筛选/排序/视图参数（忽略文件夹 sub/deep）。 */
+function browseSearchMeaningful(search: string): boolean {
+  const params = new URLSearchParams(search);
+  params.delete("sub");
+  params.delete("deep");
+  return [...params.keys()].length > 0;
+}
 
 export type LibraryScope =
   | "all"
@@ -89,7 +92,8 @@ interface LibraryViewProps {
 /**
  * 素材库内容区：工具条 + 条件条 + 虚拟网格 + 选择条 + 详情抽屉。
  *
- * 视图（全部/未使用/已使用/文件夹/虚拟夹）由**路由**决定，筛选条件由 URL 决定。
+ * 视图（全部/未使用/已使用/文件夹/虚拟夹）由**路由**决定；
+ * 搜索/筛选由模块级 `useAssetsSearchStore` 维护（布局顶栏写入），本页同步到 URL。
  * 物理文件夹 path_prefix 由路由 id + `sub` 决定；虚拟夹用 virtual_folder_id。
  */
 export function LibraryView({ scope }: LibraryViewProps) {
@@ -99,6 +103,17 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const paths = useAssetsPaths();
   const location = useLocation();
   const params = useParams<{ id?: string }>();
+
+  const filter = useAssetsSearchStore((state) => state.filter);
+  const sort = useAssetsSearchStore((state) => state.sort);
+  const order = useAssetsSearchStore((state) => state.order);
+  const view = useAssetsSearchStore((state) => state.view);
+  const storeUpdateFilter = useAssetsSearchStore((state) => state.updateFilter);
+  const storeResetFilter = useAssetsSearchStore((state) => state.resetFilter);
+  const storeSetSort = useAssetsSearchStore((state) => state.setSort);
+  const storeSetView = useAssetsSearchStore((state) => state.setView);
+  const replaceFromUrl = useAssetsSearchStore((state) => state.replaceFromUrl);
+  const toUrlState = useAssetsSearchStore((state) => state.toUrlState);
 
   const folderId = scope === "folder" ? params.id : undefined;
   const virtualFolderId = scope === "virtualFolder" ? params.id : undefined;
@@ -132,22 +147,31 @@ export function LibraryView({ scope }: LibraryViewProps) {
     return raw !== "0";
   }, [location.search]);
 
-  // URL 是筛选状态的唯一事实源（路由切换时组件重挂，所以初始化读当前 location）。
-  const [urlState, setUrlState] = useState(() => readUrlState(location.search));
   const searchRef = useRef(location.search);
+  const hydratedRef = useRef(false);
 
-  // 自己写 URL 时不回声：只有外部（前进/后退）真的改了 search 才回填 state。
+  // 深链 / 刷新：URL 带筛选时灌进 store；否则保留模块内切换菜单时的共用条件。
+  useEffect(() => {
+    if (hydratedRef.current) return;
+    hydratedRef.current = true;
+    if (browseSearchMeaningful(location.search)) {
+      replaceFromUrl(readUrlState(location.search));
+    }
+    searchRef.current = location.search;
+  }, [location.search, replaceFromUrl]);
+
+  // 浏览器前进/后退：外部改了 search 才回填 store。
   useEffect(() => {
     if (location.search === searchRef.current) {
       return;
     }
     searchRef.current = location.search;
-    setUrlState(readUrlState(location.search));
-  }, [location.search]);
+    replaceFromUrl(readUrlState(location.search));
+  }, [location.search, replaceFromUrl]);
 
+  // store → URL（文件夹 sub/deep 与筛选共存）。
   useEffect(() => {
-    const paramsOut = urlStateToParams(urlState);
-    // 文件夹导航的 sub / deep 与筛选参数共存，写回时不能丢掉。
+    const paramsOut = urlStateToParams(toUrlState());
     if (scope === "folder") {
       if (folderSub) {
         paramsOut.set("sub", folderSub);
@@ -162,14 +186,21 @@ export function LibraryView({ scope }: LibraryViewProps) {
     }
     searchRef.current = next;
     void navigate(`${location.pathname}${next}`, { replace: true });
-  }, [folderSub, includeSubfolders, location.pathname, navigate, scope, urlState]);
-
-  /** 筛选状态的唯一事实源是 URL；这里只是取个别名，避免每处都写 `urlState.filter`。 */
-  const filter = urlState.filter;
+  }, [
+    filter,
+    folderSub,
+    includeSubfolders,
+    location.pathname,
+    navigate,
+    order,
+    scope,
+    sort,
+    toUrlState,
+    view,
+  ]);
 
   const forcedUnclassified = scope === "unclassified";
-  const defaultSort =
-    urlState.sort === DEFAULT_SORT.sort && urlState.order === DEFAULT_SORT.order;
+  const defaultSort = sort === DEFAULT_SORT.sort && order === DEFAULT_SORT.order;
 
   const source = useMemo<LibrarySource>(() => {
     const needsSearch =
@@ -183,7 +214,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
     if (!needsSearch) {
       return { kind: "all" };
     }
-    const request = buildSearchRequest(filter, urlState.sort, urlState.order);
+    const request = buildSearchRequest(filter, sort, order);
     if (forcedUnclassified) {
       request.unclassified = true;
     }
@@ -202,8 +233,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
     forcedUnclassified,
     includeSubfolders,
     scope,
-    urlState.order,
-    urlState.sort,
+    order,
+    sort,
     virtualFolderId,
   ]);
 
@@ -367,22 +398,25 @@ export function LibraryView({ scope }: LibraryViewProps) {
     (patch: Partial<LibraryFilter>) => {
       anchorRef.current = null;
       setTarget({ kind: "none" });
-      setUrlState((previous) => ({ ...previous, filter: { ...previous.filter, ...patch } }));
+      storeUpdateFilter(patch);
     },
-    [setTarget],
+    [setTarget, storeUpdateFilter],
   );
 
   const resetFilter = useCallback(() => {
-    setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }));
-  }, []);
+    storeResetFilter();
+  }, [storeResetFilter]);
 
-  const changeSort = useCallback((value: string) => {
-    const option = SORT_OPTIONS.find((item) => item.value === value);
-    if (!option) {
-      return;
-    }
-    setUrlState((previous) => ({ ...previous, sort: option.sort, order: option.order }));
-  }, []);
+  const changeSort = useCallback(
+    (value: string) => {
+      const option = SORT_OPTIONS.find((item) => item.value === value);
+      if (!option) {
+        return;
+      }
+      storeSetSort(option.sort, option.order);
+    },
+    [storeSetSort],
+  );
 
   /** 全选当前筛选结果：取 id 后交给 SelectionBar 分批批量；选择由 500 分批逻辑兜底。 */
   const selectAllResults = useMutation({
@@ -632,21 +666,18 @@ export function LibraryView({ scope }: LibraryViewProps) {
         : scope === "unclassified"
           ? "未分类"
           : "全部素材";
-  const filtered =
-    !isFilterEmpty(filter) ||
-    forcedUnclassified ||
-    scope === "folder" ||
-    scope === "virtualFolder";
+  /** 空态是否走「筛选无结果」：只看真实筛选条件，不含文件夹范围本身。 */
+  const filteredEmpty = !isFilterEmpty(filter);
   /** 语义检索固定按相似度排序，服务端不看 sort/order，所以不给可切换的排序下拉。 */
   const semanticRanked =
     source.kind === "search" && Boolean(source.request.semantic_query);
-  const sortValue = `${urlState.sort}:${urlState.order}`;
+  const sortValue = `${sort}:${order}`;
   const knownSort = SORT_OPTIONS.some((option) => option.value === sortValue);
   const allLoadedSelected = assets.length > 0 && selectedIds.size === assets.length;
+  const hasResults = total > 0 || assets.length > 0;
 
-  const semantic = urlState.filter.semantic;
-  const engine = urlState.filter.engine;
-  const textEngine = semantic && engine === "text";
+  const semantic = filter.semantic;
+  const engine = filter.engine;
   /** 引擎选中的模型没就绪时服务端返 503 MODEL_NOT_READY，要直接说清该装哪个 / 怎么绕。 */
   const modelNotReady =
     semantic && query.error instanceof ApiError && query.error.code === "MODEL_NOT_READY";
@@ -657,11 +688,21 @@ export function LibraryView({ scope }: LibraryViewProps) {
         ? `${queryError}。到「设置 → 模型」安装并启用 bge-small-zh-v1.5，或切到「视觉」引擎。`
         : `${queryError}。到「设置 → 模型」安装并启用 Chinese-CLIP，或切到「描述」引擎。`
       : queryError;
-  const emptyText = forcedUnclassified
-    ? "所有素材都已有标签或文件夹归属，没有未分类的素材"
-    : textEngine
-      ? "描述文本语义只搜「描述」字段：没有命中说明素材没写描述，或描述里没有相近的说法"
-      : "没有符合条件的素材";
+
+  const headerStatus =
+    scope === "folder" && !folderRoot && !watchRootsQuery.isLoading
+      ? "找不到该文件夹（可能已停止监控）"
+      : scope === "virtualFolder" && !virtualFolder && !virtualTreeQuery.isLoading
+        ? "找不到该虚拟文件夹"
+        : query.isLoading
+          ? "加载中…"
+          : query.error
+            ? "查询失败"
+            : total > 0
+              ? `共 ${total} 个素材`
+              : query.isFetching
+                ? "查询中…"
+                : "";
 
   return (
     <main className="relative flex h-full min-h-0 min-w-0 flex-col">
@@ -743,37 +784,22 @@ export function LibraryView({ scope }: LibraryViewProps) {
                     </span>
                   );
                 })}
-                <span className="ml-2 text-muted-foreground">仅直接成员 · 不改磁盘路径</span>
               </nav>
             )}
-            <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
-              {scope === "folder" && !folderRoot && !watchRootsQuery.isLoading
-                ? "找不到该文件夹（可能已停止监控）"
-                : scope === "virtualFolder" &&
-                    !virtualFolder &&
-                    !virtualTreeQuery.isLoading
-                  ? "找不到该虚拟文件夹"
-                  : query.isLoading
-                    ? "加载中…"
-                    : query.error
-                      ? "查询失败"
-                      : total > 0
-                        ? `共 ${total} 个素材`
-                        : filtered
-                          ? emptyText
-                          : "没有素材"}
-            </p>
+            {headerStatus ? (
+              <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{headerStatus}</p>
+            ) : null}
           </div>
           <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
             <div className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5" role="group" aria-label="视图模式">
               <button
                 type="button"
                 aria-label="网格视图"
-                aria-pressed={urlState.view === "grid"}
+                aria-pressed={view === "grid"}
                 title="网格视图"
-                onClick={() => setUrlState((previous) => ({ ...previous, view: "grid" }))}
+                onClick={() => storeSetView("grid")}
                 className={`flex size-7 items-center justify-center rounded-md transition-colors ${
-                  urlState.view === "grid"
+                  view === "grid"
                     ? "bg-card text-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
@@ -783,11 +809,11 @@ export function LibraryView({ scope }: LibraryViewProps) {
               <button
                 type="button"
                 aria-label="列表视图"
-                aria-pressed={urlState.view === "list"}
+                aria-pressed={view === "list"}
                 title="列表视图"
-                onClick={() => setUrlState((previous) => ({ ...previous, view: "list" }))}
+                onClick={() => storeSetView("list")}
                 className={`flex size-7 items-center justify-center rounded-md transition-colors ${
-                  urlState.view === "list"
+                  view === "list"
                     ? "bg-card text-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
@@ -795,112 +821,50 @@ export function LibraryView({ scope }: LibraryViewProps) {
                 <List className="size-3.5" aria-hidden />
               </button>
             </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={assets.length === 0}
-              onClick={allLoadedSelected ? clearSelection : selectAllLoaded}
-            >
-              {allLoadedSelected ? "取消全选" : "全选已加载"}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={total === 0 || selectAllResults.isPending}
-              onClick={() => setSelectAllOpen(true)}
-              title="选中当前筛选条件下的全部结果（跨页）"
-            >
-              {selectAllResults.isPending ? "选择中…" : `选择全部结果（${total}）`}
-            </Button>
-            <AddAssetsButton />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <SearchBar
-            value={urlState.filter.query}
-            onChange={(value) => updateFilter({ query: value, similarTo: "" })}
-            placeholder={
-              !semantic
-                ? "搜索文件名 / 描述 / 标签"
-                : engine === "text"
-                  ? "描述语义：搜素材描述里的说法，如「年轻女性」"
-                  : "语义搜索：描述画面内容，回车搜索"
-            }
-            className="w-full max-w-[260px]"
-          />
-          <Button
-            type="button"
-            variant={semantic ? "default" : "outline"}
-            size="sm"
-            className="shrink-0"
-            aria-pressed={semantic}
-            title="开启后用自然语言搜：视觉=CLIP 看画面，描述=文本向量读 description"
-            onClick={() =>
-              updateFilter({
-                semantic: !semantic,
-                // 关掉语义时顺手把引擎归位：URL 只有在语义开启时才写 engine，
-                // 否则会出现“界面上是描述、链接里没有”的错位，刷新后行为又变了。
-                engine: DEFAULT_SEMANTIC_ENGINE,
-                similarTo: "",
-              })
-            }
-          >
-            语义
-          </Button>
-          {semantic && (
-            <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5" role="group" aria-label="语义引擎">
-              {SEMANTIC_ENGINES.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={engine === option.value}
-                  title={option.hint}
-                  onClick={() => updateFilter({ engine: option.value })}
-                  className={`flex h-7 items-center rounded-md px-2 text-xs transition-colors ${
-                    engine === option.value
-                      ? "bg-card text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
+            {hasResults && (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={assets.length === 0}
+                  onClick={allLoadedSelected ? clearSelection : selectAllLoaded}
                 >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          )}
-          <FilterPanel
-            filter={urlState.filter}
-            onChange={updateFilter}
-            onReset={resetFilter}
-            tags={tags}
-            tagsLoading={tagsQuery.isLoading}
-          />
-          {semanticRanked ? (
-            <span
-              title="语义检索按相似度排序，排序方式对结果无效"
-              className="flex h-9 shrink-0 items-center rounded-lg border border-border/70 bg-muted/60 px-2.5 text-xs text-muted-foreground"
-            >
-              按相似度
-            </span>
-          ) : (
-            <select
-              value={sortValue}
-              aria-label="排序方式"
-              onChange={(event) => changeSort(event.target.value)}
-              className="h-9 shrink-0 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm outline-none transition-colors hover:border-muted-foreground/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
-            >
-              {!knownSort && <option value={sortValue}>自定义排序</option>}
-              {SORT_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
-            {query.isFetching ? "查询中…" : filtered ? "已应用筛选" : ""}
-          </span>
+                  {allLoadedSelected ? "取消全选" : "全选已加载"}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={total === 0 || selectAllResults.isPending}
+                  onClick={() => setSelectAllOpen(true)}
+                  title="选中当前筛选条件下的全部结果（跨页）"
+                >
+                  {selectAllResults.isPending ? "选择中…" : `选择全部结果（${total}）`}
+                </Button>
+              </>
+            )}
+            {semanticRanked ? (
+              <span
+                title="语义检索按相似度排序，排序方式对结果无效"
+                className="flex h-8 shrink-0 items-center rounded-lg border border-border/70 bg-muted/60 px-2.5 text-xs text-muted-foreground"
+              >
+                按相似度
+              </span>
+            ) : (
+              <select
+                value={sortValue}
+                aria-label="排序方式"
+                onChange={(event) => changeSort(event.target.value)}
+                className="h-8 shrink-0 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm outline-none transition-colors hover:border-muted-foreground/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+              >
+                {!knownSort && <option value={sortValue}>自定义排序</option>}
+                {SORT_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
       </header>
 
@@ -925,7 +889,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
       )}
 
       <SubtitleHits
-        query={urlState.filter.query}
+        query={filter.query}
         onPick={(assetId, startMs) => {
           commitSelection([assetId], assetId);
           setSeek({ assetId, ms: startMs, token: Date.now() });
@@ -934,17 +898,17 @@ export function LibraryView({ scope }: LibraryViewProps) {
       />
 
       <FilterChips
-        filter={urlState.filter}
+        filter={filter}
         onChange={updateFilter}
         onClearAll={() => {
           anchorRef.current = null;
           setTarget({ kind: "none" });
-          setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }));
+          resetFilter();
         }}
       />
 
       <div className="min-h-0 flex-1">
-        {urlState.view === "list" ? (
+        {view === "list" ? (
           <AssetList
             assets={assets}
             total={total}
@@ -959,9 +923,11 @@ export function LibraryView({ scope }: LibraryViewProps) {
             onSelect={handleSelect}
             onToggle={handleToggle}
             onOpen={setPreviewId}
-            emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
-            filtered={filtered}
-            onClearFilter={() => setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }))}
+            emptyAction={
+              <p className="text-xs text-muted-foreground">在左侧边栏添加监控文件夹开始扫描</p>
+            }
+            filtered={filteredEmpty}
+            onClearFilter={resetFilter}
           />
         ) : (
           <AssetGrid
@@ -981,9 +947,11 @@ export function LibraryView({ scope }: LibraryViewProps) {
             onClearSelection={clearSelection}
             onSelect={handleSelect}
             onOpen={setPreviewId}
-            emptyAction={<p className="text-xs text-muted-foreground">用右上角“添加文件夹”开始扫描</p>}
-            filtered={filtered}
-            onClearFilter={() => setUrlState((previous) => ({ ...previous, filter: EMPTY_FILTER }))}
+            emptyAction={
+              <p className="text-xs text-muted-foreground">在左侧边栏添加监控文件夹开始扫描</p>
+            }
+            filtered={filteredEmpty}
+            onClearFilter={resetFilter}
           />
         )}
       </div>

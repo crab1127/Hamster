@@ -143,11 +143,11 @@ export function AssetList({
         <div className="flex h-64 items-center justify-center">
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>{filtered ? "没有符合条件的素材" : "还没有素材"}</EmptyTitle>
+              <EmptyTitle>{filtered ? "没有结果" : "还没有素材"}</EmptyTitle>
               <EmptyDescription>
                 {filtered
-                  ? "换个关键词，或放宽筛选条件试试。"
-                  : "添加文件或文件夹，扫描完成后会自动出现在这里。"}
+                  ? "试试换关键词，或清掉部分筛选。"
+                  : "在左侧边栏添加监控文件夹开始扫描。"}
               </EmptyDescription>
             </EmptyHeader>
             {(filtered ? onClearFilter : undefined) && (

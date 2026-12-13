@@ -183,7 +183,7 @@ export function useFileDrop(): UseFileDropResult {
       reset();
       toast.add({
         title: "浏览器预览读不到本地文件路径",
-        description: "拖拽添加需要桌面端运行；网页里请改用「添加文件」",
+        description: "拖拽添加需要桌面端运行；网页里请在左侧边栏添加监控文件夹",
         type: "error",
       });
     };

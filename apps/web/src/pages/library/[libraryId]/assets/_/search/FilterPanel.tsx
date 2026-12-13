@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
 import { Input } from "@hdm/ui/components/input";
 import {
@@ -25,6 +26,8 @@ interface FilterPanelProps {
   onReset: () => void;
   tags: TagDTO[];
   tagsLoading?: boolean;
+  /** 合条内用图标触发；默认仍是「筛选」文字按钮。 */
+  trigger?: "button" | "icon";
 }
 
 const KINDS: MediaKind[] = ["image", "video", "audio"];
@@ -71,7 +74,14 @@ function RangeRow({ label, unit, minValue, maxValue, onMinChange, onMaxChange }:
   );
 }
 
-export function FilterPanel({ filter, onChange, onReset, tags, tagsLoading }: FilterPanelProps) {
+export function FilterPanel({
+  filter,
+  onChange,
+  onReset,
+  tags,
+  tagsLoading,
+  trigger = "button",
+}: FilterPanelProps) {
   const activeCount = countActiveFilters(filter);
 
   const toggleKind = (kind: MediaKind) => {
@@ -92,19 +102,34 @@ export function FilterPanel({ filter, onChange, onReset, tags, tagsLoading }: Fi
 
   return (
     <Popover>
-      <PopoverTrigger
-        render={
-          <Button variant="outline" size="sm">
-            筛选
-            {activeCount > 0 && (
-              <span className="ml-1 rounded-full bg-primary px-1.5 text-[10px] leading-4 text-primary-foreground">
-                {activeCount}
-              </span>
-            )}
-          </Button>
-        }
-      />
-      <PopoverContent align="start" className="max-h-[75vh] w-80 overflow-y-auto">
+      {trigger === "icon" ? (
+        <PopoverTrigger
+          aria-label="筛选"
+          title="筛选"
+          className="relative flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <SlidersHorizontal className="size-3.5" aria-hidden />
+          {activeCount > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-primary text-[9px] leading-none text-primary-foreground">
+              {activeCount > 9 ? "9+" : activeCount}
+            </span>
+          )}
+        </PopoverTrigger>
+      ) : (
+        <PopoverTrigger
+          render={
+            <Button variant="outline" size="sm">
+              筛选
+              {activeCount > 0 && (
+                <span className="ml-1 rounded-full bg-primary px-1.5 text-[10px] leading-4 text-primary-foreground">
+                  {activeCount}
+                </span>
+              )}
+            </Button>
+          }
+        />
+      )}
+      <PopoverContent align="end" className="max-h-[75vh] w-80 overflow-y-auto">
         <PopoverHeader>
           <PopoverTitle>筛选条件</PopoverTitle>
           <PopoverDescription>条件之间是“并且”，同组多选是“或者”。</PopoverDescription>
