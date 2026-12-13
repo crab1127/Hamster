@@ -5,11 +5,12 @@
 //! 服务端不做任何自动布局。`file` / `link` 节点通过 `asset_id` 引用素材，
 //! `text` 节点只活在画布里（不产生素材），`group` 节点的 `text` 当标签用。
 //!
+//! 持久化：整张画布的 nodes + edges 存在 `boards.content`（JSON），不分表。
 //! 素材本身不感知自己出现在哪张画布，删除画布不影响素材。
 
 use serde::{Deserialize, Serialize};
 
-/// 节点类型白名单：只这四种，加新类型一律先改这里与 `board_nodes` 的 CHECK。
+/// 节点类型白名单：只这四种，加新类型一律先改这里与 content JSON 约定。
 pub const BOARD_NODE_TYPES: [&str; 4] = ["text", "file", "link", "group"];
 
 /// 连线锚点：节点四条边，空表示由前端自动选最近的边。
@@ -17,11 +18,17 @@ pub const BOARD_EDGE_SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// 连线端点样式：实心箭头或无。
 pub const BOARD_EDGE_ENDS: [&str; 2] = ["none", "arrow"];
 
+/// 空画布 content 的默认值（序列化后写入 DB）。
+pub const EMPTY_BOARD_CONTENT_JSON: &str = r#"{"nodes":[],"edges":[]}"#;
+
 /// 画布摘要（列表用）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardDTO {
     pub id: String,
     pub name: String,
+    /// 画板描述，可空串。
+    #[serde(default)]
+    pub description: String,
     /// 节点数量（不含 group 分组框），列表卡片展示。
     pub item_count: i64,
     pub created_at: String,
@@ -42,7 +49,55 @@ pub struct BoardAssetSummary {
     pub source_url: Option<String>,
 }
 
-/// 画布节点：`text` / `file` / `link` / `group` 之一。
+/// 存进 `boards.content` 的画布文档（nodes + edges）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardContent {
+    pub nodes: Vec<BoardContentNode>,
+    pub edges: Vec<BoardContentEdge>,
+}
+
+/// content JSON 里的节点：用 `asset_id` 引用素材，读出时再 hydrate 成摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardContentNode {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub node_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub z: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// content JSON 里的连线。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardContentEdge {
+    pub id: String,
+    pub source_node_id: String,
+    pub target_node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_side: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_side: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// 画布节点（API 出站）：`text` / `file` / `link` / `group` 之一。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardNodeDTO {
     pub id: String,
@@ -89,12 +144,16 @@ pub struct BoardDetailDTO {
 #[serde(default)]
 pub struct CreateBoardRequest {
     pub name: String,
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateBoardRequest {
     pub name: Option<String>,
+    pub description: Option<String>,
+    /// 整份画布 JSON（nodes + edges）；传了就整表替换 content。
+    pub content: Option<BoardContent>,
 }
 
 /// 新建节点：text 传 text、file/link 传 asset_id、group 可用 text 当标签。

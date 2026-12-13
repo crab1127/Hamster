@@ -78,7 +78,12 @@ impl ModelStore {
         Ok(())
     }
 
-    /// 文件齐全且 sha256 匹配 → ready（D-056）。
+    /// 文件齐全且大小与清单一致 → ready。
+    ///
+    /// **故意不做整文件 sha256**：安装时已经校验过；列表 / 任务中心会高频调用
+    /// `is_ready`，对几百 MB 的 GGUF/ONNX 每次重算会堵死异步运行时（持锁同步读盘），
+    /// 表现为 `/api/models`、`/api/tasks` 挂起并拖垮后续请求。
+    /// 内容损坏靠安装期校验 + 大小对不上检出截断/半文件。
     pub fn is_ready(&self, spec: &ModelSpec) -> Result<bool> {
         let dir = self.blob_dir(&spec.id);
         if !dir.is_dir() {
@@ -86,11 +91,11 @@ impl ModelStore {
         }
         for file in &spec.files {
             let path = dir.join(&file.relative_path);
-            if !path.is_file() {
-                return Ok(false);
-            }
-            let actual = crate::download::sha256_file(&path)?;
-            if !actual.eq_ignore_ascii_case(&file.sha256) {
+            let meta = match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => meta,
+                _ => return Ok(false),
+            };
+            if meta.len() != file.size_bytes {
                 return Ok(false);
             }
         }

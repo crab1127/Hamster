@@ -9,12 +9,31 @@ pub enum ScanState {
     Cancelled,
 }
 
+/// 添加文件夹/文件时的存储策略（迭代 40）。
+///
+/// - `index`：原地索引，不复制（默认，与历史行为一致）；
+/// - `copy`：复制进库，源文件保留；
+/// - `move`：复制进库后删除源文件（破坏性，前端需二次确认）；
+/// - `auto`：按每个根的类型自动决定——单文件 `copy` 进库，文件夹 `index` 原位索引（迭代 46，
+///   系统拖拽专用：拖进来的散文件期望真正进库，而整目录通常已在用户整理好的位置，原位索引即可）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanMode {
+    #[default]
+    Index,
+    Copy,
+    Move,
+    Auto,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScanRequest {
     /// 绝对路径数组，可同时包含文件与目录。
     pub paths: Vec<String>,
-    pub project_id: Option<String>,
+    /// 存储策略；缺省为原地索引。
+    #[serde(default)]
+    pub mode: ScanMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

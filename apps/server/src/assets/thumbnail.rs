@@ -13,7 +13,6 @@ use std::{
 };
 
 use anyhow::Context;
-use hdm_api_contract::ThumbnailSize;
 use image::{DynamicImage, ImageFormat};
 use tokio::process::Command;
 
@@ -99,16 +98,11 @@ impl ThumbnailError {
 }
 
 #[derive(Debug, Clone)]
-pub struct GeneratedThumbnail {
-    pub size: ThumbnailSize,
+pub struct ThumbnailSet {
+    /// 唯一一张预览图的绝对路径：`{thumbnails_dir}/{asset_id}/__preview.webp`。
+    pub path: PathBuf,
     pub width: u32,
     pub height: u32,
-    pub path: PathBuf,
-}
-
-#[derive(Debug, Clone)]
-pub struct ThumbnailSet {
-    pub items: Vec<GeneratedThumbnail>,
     /// 源文件原始尺寸，只有图片能拿到；视频/音频为 `None`。
     pub source_width: Option<u32>,
     pub source_height: Option<u32>,
@@ -130,10 +124,21 @@ pub fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     (scaled_width.min(max_edge), scaled_height.min(max_edge))
 }
 
-/// `{thumbnails_dir}/{asset_id}_{size}.webp`
-pub fn thumbnail_path(dir: &Path, asset_id: &str, size: ThumbnailSize) -> PathBuf {
-    dir.join(format!("{asset_id}_{}.webp", size.as_str()))
+/// 单张缩略图落点：`{dir}/{asset_id}/__preview.webp`（迭代 47）。
+///
+/// `dir` 由调用方按 `storage_mode` 决定（见 `analysis::run_thumbnail`）：
+/// - managed 素材独占 `{库根}/assets/{asset_id}/` 文件夹 → 传 `assets_dir`，
+///   缩略图落在素材同目录，做到「素材与缩略图同目录」；
+/// - reference 素材文件散落在用户自己的目录 → 传 `thumbnails_dir`，写进库内
+///   `{库根}/thumbnails/{asset_id}/`，避免污染源目录和 watcher 自激。
+///
+/// 文件名与灵泉一致（`__preview.webp`），全库只生成一张 512 档预览图。
+pub fn thumbnail_path(dir: &Path, asset_id: &str) -> PathBuf {
+    dir.join(asset_id).join("__preview.webp")
 }
+
+/// 唯一缩略图的最长边（像素）。取原 `large` 档，兼顾清晰度与体积。
+const PREVIEW_MAX_EDGE: u32 = 512;
 
 fn is_reusable(path: &Path) -> bool {
     fs::metadata(path)
@@ -156,7 +161,7 @@ fn save_webp(image: &DynamicImage, target: &Path) -> Result<(), ThumbnailError> 
         })
 }
 
-/// 从一张静态图（原图或 ffmpeg 抽出的帧）生成三档 WebP。
+/// 从一张静态图（原图或 ffmpeg 抽出的帧）生成唯一一张预览 WebP。
 fn from_still_image(
     source: &Path,
     asset_id: &str,
@@ -171,36 +176,27 @@ fn from_still_image(
 
     let source_width = image.width();
     let source_height = image.height();
-    let mut items = Vec::with_capacity(3);
+    let (target_width, target_height) =
+        fit_dimensions(source_width, source_height, PREVIEW_MAX_EDGE);
+    let target = thumbnail_path(thumbnails_dir, asset_id);
 
-    for size in ThumbnailSize::all() {
-        let (target_width, target_height) =
-            fit_dimensions(source_width, source_height, size.max_edge());
-        let target = thumbnail_path(thumbnails_dir, asset_id, size);
-
-        if !is_reusable(&target) {
-            let resized = if (target_width, target_height) == (source_width, source_height) {
-                image.clone()
-            } else {
-                image.resize_exact(
-                    target_width,
-                    target_height,
-                    image::imageops::FilterType::Lanczos3,
-                )
-            };
-            save_webp(&resized, &target)?;
-        }
-
-        items.push(GeneratedThumbnail {
-            size,
-            width: target_width,
-            height: target_height,
-            path: target,
-        });
+    if !is_reusable(&target) {
+        let resized = if (target_width, target_height) == (source_width, source_height) {
+            image.clone()
+        } else {
+            image.resize_exact(
+                target_width,
+                target_height,
+                image::imageops::FilterType::Lanczos3,
+            )
+        };
+        save_webp(&resized, &target)?;
     }
 
     Ok(ThumbnailSet {
-        items,
+        path: target,
+        width: target_width,
+        height: target_height,
         source_width: Some(source_width),
         source_height: Some(source_height),
     })
@@ -211,13 +207,13 @@ async fn extract_still(
     ffmpeg: &Path,
     source: &Path,
     kind: MediaKind,
-    thumbnails_dir: &Path,
 ) -> Result<PathBuf, ThumbnailError> {
-    let temp_dir = thumbnails_dir.join(".tmp");
+    // 抽帧的中间 PNG 放系统临时目录，不混进素材/缩略图目录（迭代 47）。
+    let temp_dir = std::env::temp_dir().join(format!("mediaforge-frame-{}", uuid::Uuid::now_v7()));
     tokio::fs::create_dir_all(&temp_dir)
         .await
         .with_context(|| format!("创建临时目录失败: {}", temp_dir.display()))?;
-    let output = temp_dir.join(format!("frame_{}.png", uuid::Uuid::now_v7()));
+    let output = temp_dir.join("frame.png");
 
     let mut command = Command::new(ffmpeg);
     command
@@ -279,23 +275,26 @@ async fn extract_still(
     }
 }
 
-/// 生成三档缩略图。图片/占位走 `spawn_blocking`，视频/音频先异步抽帧再缩放。
+/// 生成唯一一张预览图。图片走 `spawn_blocking`，视频/音频先异步抽帧再缩放。
+///
+/// `preview_dir` 是缩略图落点的父目录，由调用方按 storage_mode 决定
+/// （managed 素材传 assets_dir 落到素材同目录；reference 传 thumbnails_dir）。
 pub async fn generate_all(
     asset_id: &str,
     source: &Path,
     extension: Option<&str>,
-    thumbnails_dir: &Path,
+    preview_dir: &Path,
     ffmpeg: Option<PathBuf>,
 ) -> Result<ThumbnailSet, ThumbnailError> {
     let kind = media_kind(extension);
     let asset_id = asset_id.to_string();
-    let thumbnails_dir = thumbnails_dir.to_path_buf();
+    let preview_dir = preview_dir.to_path_buf();
 
     match kind {
         MediaKind::Image => {
             let source = source.to_path_buf();
             tokio::task::spawn_blocking(move || {
-                from_still_image(&source, &asset_id, &thumbnails_dir)
+                from_still_image(&source, &asset_id, &preview_dir)
             })
             .await
             .map_err(|error| {
@@ -304,11 +303,11 @@ pub async fn generate_all(
         }
         MediaKind::Video | MediaKind::Audio => {
             let ffmpeg = ffmpeg.ok_or(ThumbnailError::FfmpegUnavailable)?;
-            let frame = extract_still(&ffmpeg, source, kind, &thumbnails_dir).await?;
+            let frame = extract_still(&ffmpeg, source, kind).await?;
 
             let frame_for_task = frame.clone();
             let result = tokio::task::spawn_blocking(move || {
-                from_still_image(&frame_for_task, &asset_id, &thumbnails_dir)
+                from_still_image(&frame_for_task, &asset_id, &preview_dir)
             })
             .await
             .map_err(|error| {
@@ -316,6 +315,10 @@ pub async fn generate_all(
             });
 
             let _ = tokio::fs::remove_file(&frame).await;
+            // 清掉系统临时目录下这次抽帧的专属空目录。
+            if let Some(parent) = frame.parent() {
+                let _ = tokio::fs::remove_dir(parent).await;
+            }
 
             // 抽帧尺寸不是源文件尺寸，不能拿去覆盖 assets.width/height。
             let mut set = result??;
@@ -329,48 +332,27 @@ pub async fn generate_all(
     }
 }
 
-/// 落库：`thumbnails` 三行 upsert；图片顺带补 `assets.width/height`。
+/// 落库：把唯一缩略图路径写回 `assets.thumbnail_path`；图片顺带补 `assets.width/height`。
 pub async fn persist(db: &Db, asset_id: &str, set: &ThumbnailSet) -> anyhow::Result<()> {
     let now = now_rfc3339();
-    let rows = set
-        .items
-        .iter()
-        .map(|item| {
-            (
-                uuid::Uuid::now_v7().to_string(),
-                item.size.as_str().to_string(),
-                i64::from(item.width),
-                i64::from(item.height),
-                item.path.to_string_lossy().to_string(),
-            )
-        })
-        .collect::<Vec<_>>();
     let asset_id = asset_id.to_string();
+    let path = set.path.to_string_lossy().to_string();
+    let (width, height) = (i64::from(set.width), i64::from(set.height));
+    let (source_width, source_height) = (set.source_width, set.source_height);
 
     db.write(move |pool| async move {
-        for (id, size_type, width, height, file_path) in &rows {
-            sqlx::query(
-                "INSERT INTO thumbnails (id, asset_id, size_type, width, height, format, file_path, created_at)
-                 VALUES (?, ?, ?, ?, ?, 'webp', ?, ?)
-                 ON CONFLICT(asset_id, size_type) DO UPDATE SET
-                     width = excluded.width,
-                     height = excluded.height,
-                     format = excluded.format,
-                     file_path = excluded.file_path,
-                     created_at = excluded.created_at",
-            )
-            .bind(id)
-            .bind(&asset_id)
-            .bind(size_type)
-            .bind(width)
-            .bind(height)
-            .bind(file_path)
-            .bind(&now)
-            .execute(&pool)
-            .await?;
-        }
+        sqlx::query(
+            "UPDATE assets SET thumbnail_path = ?, thumbnail_width = ?, thumbnail_height = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&path)
+        .bind(width)
+        .bind(height)
+        .bind(&now)
+        .bind(&asset_id)
+        .execute(&pool)
+        .await?;
 
-        if let (Some(width), Some(height)) = (set.source_width, set.source_height) {
+        if let (Some(width), Some(height)) = (source_width, source_height) {
             sqlx::query("UPDATE assets SET width = ?, height = ?, updated_at = ? WHERE id = ?")
                 .bind(i64::from(width))
                 .bind(i64::from(height))
@@ -385,27 +367,29 @@ pub async fn persist(db: &Db, asset_id: &str, set: &ThumbnailSet) -> anyhow::Res
     .await
 }
 
-/// 删除某个素材的全部缩略图（DB 行 + 磁盘文件）。
+/// 删除某个素材的缩略图（清 `assets.thumbnail_path` + 磁盘文件）。
 ///
 /// 素材内容变化时必须调用：否则 `generate_all` 看到旧文件会直接复用，永远显示旧图。
 pub async fn remove_asset_thumbnails(db: &Db, asset_id: &str) -> anyhow::Result<()> {
     let asset_id = asset_id.to_string();
-    let paths = db
+    let path = db
         .write(move |pool| async move {
-            let rows: Vec<(String,)> =
-                sqlx::query_as("SELECT file_path FROM thumbnails WHERE asset_id = ?")
+            let row: Option<(String,)> =
+                sqlx::query_as("SELECT thumbnail_path FROM assets WHERE id = ?")
                     .bind(&asset_id)
-                    .fetch_all(&pool)
+                    .fetch_optional(&pool)
                     .await?;
-            sqlx::query("DELETE FROM thumbnails WHERE asset_id = ?")
-                .bind(&asset_id)
-                .execute(&pool)
-                .await?;
-            Ok(rows.into_iter().map(|(path,)| path).collect::<Vec<_>>())
+            sqlx::query(
+                "UPDATE assets SET thumbnail_path = NULL, thumbnail_width = NULL, thumbnail_height = NULL WHERE id = ?",
+            )
+            .bind(&asset_id)
+            .execute(&pool)
+            .await?;
+            Ok(row.map(|(path,)| path))
         })
         .await?;
 
-    for path in paths {
+    if let Some(path) = path {
         if let Err(error) = tokio::fs::remove_file(&path).await {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(path, %error, "删除旧缩略图失败");
@@ -463,10 +447,8 @@ mod tests {
 
     #[test]
     fn thumbnail_name_follows_convention() {
-        let path = thumbnail_path(Path::new("/data/thumbnails"), "a1", ThumbnailSize::Medium);
-        assert!(path.ends_with("a1_medium.webp"), "{}", path.display());
-        assert_eq!(ThumbnailSize::Small.as_str(), "small");
-        assert_eq!(ThumbnailSize::Large.max_edge(), 512);
+        let path = thumbnail_path(Path::new("/data/thumbnails"), "a1");
+        assert!(path.ends_with("a1/__preview.webp"), "{}", path.display());
     }
 
     #[test]
@@ -480,11 +462,9 @@ mod tests {
 
         let set = from_still_image(&source, "asset1", dir.path()).unwrap();
         assert_eq!((set.source_width, set.source_height), (Some(100), Some(80)));
-        for item in &set.items {
-            assert_eq!((item.width, item.height), (100, 80), "小图不应放大");
-            assert!(item.path.exists());
-            assert!(fs::metadata(&item.path).unwrap().len() > 0);
-        }
+        assert_eq!((set.width, set.height), (100, 80), "小图不应放大");
+        assert!(set.path.exists());
+        assert!(fs::metadata(&set.path).unwrap().len() > 0);
     }
 
 }

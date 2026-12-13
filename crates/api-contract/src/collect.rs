@@ -192,6 +192,8 @@ impl DownloadStateDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadTaskDTO {
     pub id: String,
+    /// 目标库 id。
+    pub library_id: String,
     /// `search`（从结果里点下载）或 `url`（粘贴直链）。
     pub source: String,
     pub provider: Option<String>,
@@ -230,6 +232,9 @@ fn default_engine_ytdlp() -> String {
 /// `POST /api/downloads`：批量贴 HTTP(S) 直链（迭代 30）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CreateDirectDownloadsRequest {
+    /// 目标库；缺省时用 `collect.default_library_id`。
+    #[serde(default)]
+    pub library_id: Option<String>,
     pub urls: Vec<String>,
 }
 
@@ -252,6 +257,9 @@ pub struct CreateDirectDownloadsResponse {
 /// `POST /api/collect/resolve`：解析并开始下载（采集页「下载」Tab）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ResolveDownloadRequest {
+    /// 目标库；缺省时用 `collect.default_library_id`。
+    #[serde(default)]
+    pub library_id: Option<String>,
     pub url: String,
     /// 站点页走 yt-dlp 时的画质；缺省 `best`。
     #[serde(default)]
@@ -275,6 +283,9 @@ pub struct ResolveDownloadResponse {
 /// 发起下载。二选一：`url`（直链）或 `video_id + provider`（搜索结果）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CreateDownloadRequest {
+    /// 目标库；缺省时用 `collect.default_library_id`。
+    #[serde(default)]
+    pub library_id: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]

@@ -1,6 +1,6 @@
 //! 本地模型目录、下载与启用（D-056），以及外部工具 ffmpeg / yt-dlp 的安装与版本切换（D-060）。
 //!
-//! 模型 Ready = 文件齐全且 sha256 通过；工具 Ready = 烟测能跑出 `-version`。
+//! 模型 Ready = 文件齐全且大小匹配（安装时做 sha256）；工具 Ready = 烟测能跑出 `-version`。
 //! 不在本 crate 内加载推理引擎。
 
 mod catalog;
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn checksum_mismatch_is_not_ready() {
+    fn size_mismatch_is_not_ready() {
         let dir = tempfile::tempdir().unwrap();
         let store = ModelStore::new(dir.path()).unwrap();
         let spec = ModelSpec {
@@ -496,7 +496,7 @@ mod tests {
             files: vec![ModelFileSpec {
                 relative_path: "a.bin".into(),
                 sha256: "deadbeef".into(),
-                size_bytes: 1,
+                size_bytes: 999,
                 official_url: "http://example".into(),
                 domestic_url: None,
             }],
@@ -504,5 +504,28 @@ mod tests {
         std::fs::create_dir_all(store.blob_dir("bad")).unwrap();
         std::fs::write(store.blob_dir("bad").join("a.bin"), b"x").unwrap();
         assert!(!store.is_ready(&spec).unwrap());
+    }
+
+    #[test]
+    fn matching_size_is_ready_without_hashing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path()).unwrap();
+        let spec = ModelSpec {
+            id: "ok".into(),
+            name: "Ok".into(),
+            role: ModelRole::LlmInstruct,
+            description: "".into(),
+            license: "".into(),
+            files: vec![ModelFileSpec {
+                relative_path: "a.bin".into(),
+                sha256: "deadbeef".into(),
+                size_bytes: 1,
+                official_url: "http://example".into(),
+                domestic_url: None,
+            }],
+        };
+        std::fs::create_dir_all(store.blob_dir("ok")).unwrap();
+        std::fs::write(store.blob_dir("ok").join("a.bin"), b"x").unwrap();
+        assert!(store.is_ready(&spec).unwrap());
     }
 }

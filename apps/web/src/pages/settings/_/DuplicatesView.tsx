@@ -16,7 +16,7 @@ import type { AssetDTO, DuplicateGroup } from "@/api/types";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import { assetsApi } from "@/api/assets";
 import { FileIcon } from "@/components/FileIcon";
-import { useDuplicateGroups } from "@/pages/assets/_/hooks";
+import { useDuplicateGroups } from "@assets/_/hooks";
 import { chunkIds } from "@/lib/batch";
 import { describeError } from "@/lib/errors";
 import { formatBytes, formatDate } from "@/lib/format";

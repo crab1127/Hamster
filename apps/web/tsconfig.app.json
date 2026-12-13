@@ -24,7 +24,8 @@
     "noFallthroughCasesInSwitch": true,
 
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@assets/*": ["./src/pages/library/[libraryId]/assets/*"]
     }
   },
   "include": ["src"]

@@ -1,10 +1,19 @@
 use std::{
     fmt,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use axum::http::HeaderValue;
+
+/// 库根/应用目录一律先走 `normalize_for_db` 再使用。
+///
+/// 搬库重定位靠**字符串前缀相等**判断，`D:/lib/x` 与 `D:\lib\x` 必须视为同一路径；
+/// 否则从配置拼出来的缩略图、字幕路径会和 `library.json` 里规范化的根对不上，
+/// 表现就是「素材搬过去了，缩略图还指着旧盘」。
+fn normalize_dir(raw: impl AsRef<Path>) -> PathBuf {
+    PathBuf::from(crate::utils::path::normalize_for_db(raw.as_ref()))
+}
 
 /// 桌面版优先使用的端口（迭代 20 / D-066）。
 ///
@@ -35,7 +44,14 @@ pub struct ServerConfig {
     ///
     /// 本地优先阶段保持 `*`；远程部署前应改为显式白名单（见 DECISIONS D-014）。
     pub cors_allow_origins: Vec<String>,
-    /// 数据目录：数据库、缩略图、日志的根。
+    /// 全局应用目录：模型、外部工具、全局库（`{app_dir}/mediaforge.db`，库存注册表与设置）。
+    ///
+    /// 这些资源跨库共享且体积大（模型/ffmpeg 动辄几百 MB），不能每个库各存一份。
+    /// `None` 表示退回 `data_dir`（独立部署没有独立 app_dir）。
+    pub app_dir: Option<PathBuf>,
+    /// 库根目录：数据库、缩略图、托管素材、导入/下载、字幕、转写临时目录。
+    ///
+    /// **物理多库的边界就是它**：搬库 = 搬这个目录，托管素材随库走。
     pub data_dir: PathBuf,
     /// SQLite 文件路径，默认 `{data_dir}/mediaforge.db`。
     pub db_path: PathBuf,
@@ -74,7 +90,7 @@ impl std::error::Error for ConfigError {}
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        let data_dir = default_data_dir();
+        let data_dir = normalize_dir(default_data_dir());
         Self {
             host: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: EMBEDDED_PORT_START,
@@ -82,6 +98,7 @@ impl Default for ServerConfig {
             cors_allow_origins: vec!["*".to_string()],
             db_path: data_dir.join("mediaforge.db"),
             data_dir,
+            app_dir: None,
             ffmpeg_path: None,
         }
     }
@@ -121,6 +138,39 @@ impl ServerConfig {
         }
     }
 
+    /// 桌面壳启动：`app_dir` 既是全局资源目录，也是全局库（注册表）所在目录。
+    ///
+    /// **没有「启动库」这个概念**：要打开哪些库只由全局注册表决定，一个都没登记时
+    /// 服务照常起来，由前端 `/init` 引导建库。所以这里不需要、也不接受库根参数。
+    pub fn embedded_library(app_dir: PathBuf) -> Self {
+        let app_dir = normalize_dir(app_dir);
+        Self {
+            port: EMBEDDED_PORT_START,
+            port_attempts: EMBEDDED_PORT_ATTEMPTS,
+            db_path: app_dir.join("mediaforge.db"),
+            data_dir: app_dir.clone(),
+            app_dir: Some(app_dir),
+            ..Self::default()
+        }
+    }
+
+    /// 以某个库根为 `data_dir` 的配置视图（迭代 42）。
+    ///
+    /// 常驻多库后每个库都有自己的数据库与目录，而端口、CORS、模型/工具目录
+    /// （`app_dir`）全进程只有一份。与其把六个 `*_dir()` 拆出去，不如直接派生一份
+    /// 配置：`data_dir` 换成库根，全局项原样带过来。
+    ///
+    /// 这样「`state.config.thumbnails_dir()`」这类调用在任意库上都自动指向正确的目录，
+    /// 不需要每个 handler 记得换成 `lib.dirs`。
+    pub fn for_library(&self, root: impl AsRef<Path>) -> Self {
+        let root = normalize_dir(root);
+        Self {
+            db_path: root.join("mediaforge.db"),
+            data_dir: root,
+            ..self.clone()
+        }
+    }
+
     /// 独立部署：读取 HDM_SERVER_HOST / HDM_SERVER_PORT / HDM_SERVER_CORS_ORIGIN。
     ///
     /// CORS 来源支持逗号分隔，例如：
@@ -145,10 +195,16 @@ impl ServerConfig {
                 .map(ToString::to_string)
                 .collect();
         }
+        if let Ok(dir) = std::env::var("MEDIAFORGE_APP_DIR") {
+            let dir = dir.trim();
+            if !dir.is_empty() {
+                config.app_dir = Some(normalize_dir(dir));
+            }
+        }
         if let Ok(dir) = std::env::var("MEDIAFORGE_DATA_DIR") {
             let dir = dir.trim();
             if !dir.is_empty() {
-                config.data_dir = PathBuf::from(dir);
+                config.data_dir = normalize_dir(dir);
                 config.db_path = config.data_dir.join("mediaforge.db");
             }
         }
@@ -182,14 +238,38 @@ impl ServerConfig {
         (self.port..=last).collect()
     }
 
+    /// 全局应用目录；未显式配置时退回库根（单库场景与旧行为一致）。
+    pub fn app_dir(&self) -> &PathBuf {
+        self.app_dir.as_ref().unwrap_or(&self.data_dir)
+    }
+
+    /// 全局库路径：`{app_dir}/mediaforge.db`（库注册表、应用设置、后续的任务队列）。
+    ///
+    /// 独立部署 / 单库场景没有 `app_dir`，全局库与库库落在同一个目录，
+    /// 这时必须换个文件名（`global.db`）——否则两套 migration 会撞在同一个
+    /// `_sqlx_migrations` 表上，报「版本相同但内容不同」。
+    pub fn global_db_path(&self) -> PathBuf {
+        match &self.app_dir {
+            Some(dir) => dir.join("mediaforge.db"),
+            None => self.data_dir.join("global.db"),
+        }
+    }
+
     /// 缩略图输出目录：`{data_dir}/thumbnails`。
     pub fn thumbnails_dir(&self) -> PathBuf {
         self.data_dir.join("thumbnails")
     }
 
-    /// 本地模型根目录：`{data_dir}/models`（D-056）。
+    /// 托管（复制/移动入库）素材根目录：`{data_dir}/assets`。
+    ///
+    /// 放在库内是「整体搬库」成立的前提：托管素材必须随库根一起走。
+    pub fn assets_dir(&self) -> PathBuf {
+        self.data_dir.join("assets")
+    }
+
+    /// 本地模型根目录：`{app_dir}/models`（D-056）。全局共享，不随库走。
     pub fn models_dir(&self) -> PathBuf {
-        self.data_dir.join("models")
+        self.app_dir().join("models")
     }
 
     /// 转写工作的临时目录：`{data_dir}/tmp/asr`（D-069）。
@@ -199,14 +279,14 @@ impl ServerConfig {
         self.data_dir.join("tmp").join("asr")
     }
 
-    /// 外部工具（ffmpeg / yt-dlp）托管目录：`{data_dir}/tools`（D-060）。
+    /// 外部工具（ffmpeg / yt-dlp）托管目录：`{app_dir}/tools`（D-060）。全局共享。
     pub fn tools_dir(&self) -> PathBuf {
-        self.data_dir.join("tools")
+        self.app_dir().join("tools")
     }
 
     /// 采集下载目录：`{data_dir}/downloads`（D-061）。
     ///
-    /// 固定放在数据目录下：下载完成后由 `scanner::process_file` 入库，
+    /// 固定放在数据目录下：下载完成后由 `scanner::process_file_managed_in` 入库（托管），
     /// 用户不需要（也不应该）关心文件落在哪。
     pub fn downloads_dir(&self) -> PathBuf {
         self.data_dir.join("downloads")
@@ -320,8 +400,30 @@ mod tests {
         assert_eq!(config.db_path, config.data_dir.join("mediaforge.db"));
         assert_eq!(config.thumbnails_dir(), config.data_dir.join("thumbnails"));
         assert_eq!(config.tools_dir(), config.data_dir.join("tools"));
+        // 没有 app_dir 时全局库必须换文件名，否则和库库撞同一个文件、两套 migration 打架。
+        assert_eq!(config.global_db_path(), config.data_dir.join("global.db"));
         assert!(!config.data_dir.as_os_str().is_empty());
         assert!(config.ffmpeg_path.is_none());
+    }
+
+    #[test]
+    fn global_db_lives_in_app_dir_when_configured() {
+        // 桌面壳：只有 app_dir，全局库固定在它下面；库库路径由 `for_library` 派生。
+        let config = ServerConfig::embedded_library("/app".into());
+        assert_eq!(
+            config.global_db_path().parent(),
+            Some(config.app_dir().as_path()),
+            "全局库应落在 app_dir"
+        );
+        assert_eq!(config.global_db_path().file_name().unwrap(), "mediaforge.db");
+
+        let library = config.for_library("/libs/a");
+        assert_eq!(
+            library.db_path.parent(),
+            Some(library.data_dir.as_path()),
+            "库库应落在库根"
+        );
+        assert_eq!(library.global_db_path(), config.global_db_path());
     }
 
     #[test]

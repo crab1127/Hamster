@@ -31,6 +31,12 @@ pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSem
 }
 
 async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
+    let Ok(lib) = svc.resolve_library(&row.library_id).await else {
+        svc.fail(row_id(row), "目标库不存在或未打开").await;
+        return;
+    };
+    let download_dir = svc.download_dir_for(&lib);
+
     let Some(ytdlp) = svc.tools().executable(ToolId::YtDlp) else {
         svc.fail(row_id(row), "还缺 yt-dlp：去 设置 → 外部工具 点「下载」。")
             .await;
@@ -45,7 +51,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         return;
     }
 
-    if let Err(error) = tokio::fs::create_dir_all(svc.download_dir()).await {
+    if let Err(error) = tokio::fs::create_dir_all(&download_dir).await {
         svc.fail(row_id(row), &format!("创建下载目录失败: {error}"))
             .await;
         return;
@@ -56,7 +62,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     svc.seed_live(&row.id, row.progress as f32);
 
     // 字幕先落暂存目录：yt-dlp 用 video id 命名，入库拿到 asset_id 后才定终名（D-066）
-    let subtitle_dir = svc.subtitle_staging_dir(&row.id);
+    let subtitle_dir = svc.subtitle_staging_dir_for(&lib, &row.id);
     if let Err(error) = tokio::fs::create_dir_all(&subtitle_dir).await {
         tracing::warn!(task_id = row_id(row), %error, "创建字幕暂存目录失败，本轮不下字幕");
     }
@@ -65,7 +71,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     let args = model_runtime::download_args(
         &row.url,
         quality,
-        svc.download_dir(),
+        &download_dir,
         ffmpeg_dir.as_deref(),
         subtitle_dir.as_deref(),
         // probe 选定的格式（D-079）：续传 / 重试都沿用，不能被降回 best。

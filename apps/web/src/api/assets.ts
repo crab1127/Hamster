@@ -26,7 +26,12 @@ import type {
   MergeTagsResponse,
   DuplicateListResponse,
   HealthResponse,
+  LibraryDTO,
+  LibraryListResponse,
+  CreateLibraryRequest,
+  CreateLibraryResponse,
   ScanFilterResponse,
+  ScanMode,
   ScanRequest,
   ScanResponse,
   ScanStatusResponse,
@@ -174,6 +179,12 @@ const PATHS = {
   scanCancel: (scanId: string) => `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/cancel`,
   // 导入过滤规则（迭代 34）：gitignore 语法，全局一套、相对每个扫描根生效。
   scanFilter: `${PREFIX}/scan-filter`,
+  // ============ 物理多库 ============
+  libraries: `${PREFIX}/libraries`,
+  libraryById: (id: string) => `${PREFIX}/libraries/${encodeURIComponent(id)}`,
+  /** 设为默认库：裸 `/api/...`（扩展截图 / 剪藏）与采集缺省落点。 */
+  libraryDefault: (id: string) =>
+    `${PREFIX}/libraries/${encodeURIComponent(id)}/default`,
 } as const;
 
 export interface AssetListParams extends AssetListQuery {
@@ -188,16 +199,15 @@ function listQuery(params: AssetListParams): Record<string, QueryValue> {
     page_size: params.page_size,
     sort: params.sort,
     order: params.order,
-    project_id: params.project_id,
   };
 }
 
 export const assetsApi = {
   /** 发起扫描，服务端立即返回 202 与 scan_id。 */
-  scan: (paths: string[], projectId?: string) =>
+  scan: (paths: string[], mode: ScanMode = "index") =>
     apiFetch<ScanResponse>(PATHS.scan, {
       method: "POST",
-      body: { paths, project_id: projectId } satisfies ScanRequest,
+      body: { paths, mode } satisfies ScanRequest,
     }),
 
   scanStatus: (scanId: string) => apiFetch<ScanStatusResponse>(PATHS.scanStatus(scanId)),
@@ -549,6 +559,20 @@ export const webAssetsApi = {
 export const systemApi = {
   health: () => apiFetch<HealthResponse>(PATHS.health),
   eventsUrl: (baseUrl: string) => `${baseUrl}${PATHS.events}`,
+};
+
+/** 物理多库：列出 / 新建 / 移除登记 / 设默认。换库 = 换 URL，不是 HTTP 动作。 */
+export const librariesApi = {
+  list: () => apiFetch<LibraryListResponse>(PATHS.libraries),
+  create: (payload: CreateLibraryRequest) =>
+    apiFetch<CreateLibraryResponse>(PATHS.libraries, {
+      method: "POST",
+      body: payload,
+    }),
+  remove: (id: string) => apiFetch<void>(PATHS.libraryById(id), { method: "DELETE" }),
+  /** 设为默认库：裸 `/api/...` 与采集缺省落点。 */
+  setDefault: (id: string) =>
+    apiFetch<LibraryDTO>(PATHS.libraryDefault(id), { method: "POST" }),
 };
 
 /**

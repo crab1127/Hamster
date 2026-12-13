@@ -135,7 +135,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
             match find_downloaded_file(&task_dir, &out_name).await {
                 Some(path) => {
                     svc.flush().await;
-                    // process_file 原地入库：文件路径就是素材路径，不能删任务目录。
+                    // 原地登记（managed，路径在库内）：文件路径就是素材路径，不能删任务目录。
                     svc.ingest(&row.id, &path.to_string_lossy()).await;
                     remove_aria2_sidecars(&task_dir).await;
                 }

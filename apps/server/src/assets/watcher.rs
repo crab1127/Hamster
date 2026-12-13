@@ -131,6 +131,8 @@ struct WatcherHandle {
 /// 监控服务。挂在 [`crate::AppState`] 上，进程内唯一。
 pub struct WatchService {
     db: Db,
+    global: Db,
+    library_id: String,
     config: Arc<ServerConfig>,
     events: broadcast::Sender<SseEvent>,
     /// 导入过滤规则：监控事件与目录扫描共用同一份配置。
@@ -143,12 +145,16 @@ pub struct WatchService {
 impl WatchService {
     pub fn new(
         db: Db,
+        global: Db,
+        library_id: String,
         config: Arc<ServerConfig>,
         events: broadcast::Sender<SseEvent>,
         filter: Arc<ScanFilter>,
     ) -> Self {
         Self {
             db,
+            global,
+            library_id,
             config,
             events,
             filter,
@@ -209,6 +215,8 @@ impl WatchService {
         let stop = CancellationToken::new();
         let join = tokio::spawn(run_consumer(
             self.db.clone(),
+            self.global.clone(),
+            self.library_id.clone(),
             self.config.clone(),
             self.events.clone(),
             filter,
@@ -278,6 +286,8 @@ async fn load_root_specs(db: &Db) -> anyhow::Result<Vec<RootSpec>> {
 
 async fn run_consumer(
     db: Db,
+    global: Db,
+    library_id: String,
     config: Arc<ServerConfig>,
     events: broadcast::Sender<SseEvent>,
     filter: Arc<CompiledFilter>,
@@ -308,7 +318,7 @@ async fn run_consumer(
 
         for (path, attempts) in debouncer.take_due(Instant::now()) {
             if let Some(next_attempt) =
-                handle_path(&db, &config, &events, &filter, &path, attempts).await
+                handle_path(&db, &global, &library_id, &config, &events, &filter, &path, attempts).await
             {
                 debouncer.retry(path, Instant::now(), next_attempt);
             }
@@ -321,6 +331,8 @@ async fn run_consumer(
 /// 处理单个路径。返回 `Some(n)` 表示文件还在变化，需要再等一轮（`n` 为累计重试次数）。
 async fn handle_path(
     db: &Db,
+    global: &Db,
+    library_id: &str,
     config: &ServerConfig,
     events: &broadcast::Sender<SseEvent>,
     filter: &CompiledFilter,
@@ -337,7 +349,7 @@ async fn handle_path(
             // 删除：磁盘上已经没了，只软删记录，不碰文件。
             // 只在 NotFound 时判定删除，权限错误等瞬时问题不会误删记录。
             let normalized = path_utils::normalize_for_db(path);
-            match asset_db::soft_delete_by_path(db, &normalized).await {
+            match asset_db::soft_delete_by_path(db, global, library_id, &normalized).await {
                 Ok(Some(_)) => emit(events, path, WatchChangeKind::Removed),
                 Ok(None) => {}
                 Err(error) => tracing::warn!(
@@ -374,7 +386,7 @@ async fn handle_path(
         return Some(attempts + 1);
     }
 
-    match scanner::process_file(db, path, &None).await {
+    match scanner::process_file(db, global, library_id, path).await {
         Ok(scanner::ProcessOutcome::Inserted) => {
             emit(events, path, WatchChangeKind::Created);
         }
@@ -696,31 +708,32 @@ mod tests {
 
     struct Fixture {
         db: Db,
+        global: Db,
+        library_id: String,
         config: Arc<ServerConfig>,
         events: broadcast::Sender<SseEvent>,
         dir: tempfile::TempDir,
     }
 
     async fn fixture() -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Db::connect(&dir.path().join("watch.db")).await.unwrap();
-        let config = Arc::new(ServerConfig {
-            data_dir: dir.path().join("data"),
-            ..ServerConfig::default()
-        });
-        std::fs::create_dir_all(&config.data_dir).unwrap();
+        let fx = crate::test_support::dual_db().await;
+        // 监控测的是「库外真实文件夹」：把临时根当监控区，库根走 dual_db 的 lib。
         let (events, _) = broadcast::channel(16);
         Fixture {
-            db,
-            config,
+            db: fx.library,
+            global: fx.global,
+            library_id: fx.library_id,
+            config: fx.config,
             events,
-            dir,
+            dir: fx.dir,
         }
     }
 
     fn service(fixture: &Fixture) -> Arc<WatchService> {
         Arc::new(WatchService::new(
             fixture.db.clone(),
+            fixture.global.clone(),
+            fixture.library_id.clone(),
             fixture.config.clone(),
             fixture.events.clone(),
             Arc::new(ScanFilter::new(&fixture.config.data_dir)),
@@ -748,14 +761,12 @@ mod tests {
     }
 
     async fn insert_thumbnail(db: &Db, asset_id: &str, path: &Path) {
+        // 迭代 46：缩略图内联进 assets 单张。
         sqlx::query(
-            "INSERT INTO thumbnails (id, asset_id, size_type, file_path, width, height, created_at)
-             VALUES (?, ?, 'small', ?, 1, 1, ?)",
+            "UPDATE assets SET thumbnail_path = ?, thumbnail_width = 1, thumbnail_height = 1 WHERE id = ?",
         )
-        .bind(Uuid::now_v7().to_string())
-        .bind(asset_id)
         .bind(path.to_string_lossy().to_string())
-        .bind(utils::now_rfc3339())
+        .bind(asset_id)
         .execute(db.pool())
         .await
         .unwrap();
@@ -953,7 +964,7 @@ mod tests {
         // 磁盘上删掉，模拟 watcher 收到的删除事件。
         std::fs::remove_file(&file).unwrap();
         let outcome =
-            handle_path(&fx.db, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
+            handle_path(&fx.db, &fx.global, &fx.library_id, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
         assert!(outcome.is_none());
 
         let deleted_at: Option<String> =
@@ -967,10 +978,13 @@ mod tests {
             count(fx.db.pool(), "SELECT COUNT(*) FROM assets_fts").await,
             0
         );
-        assert_eq!(
-            count(fx.db.pool(), "SELECT COUNT(*) FROM thumbnails").await,
-            0
-        );
+        let thumb_path: Option<String> =
+            sqlx::query_scalar("SELECT thumbnail_path FROM assets WHERE id = ?")
+                .bind(&asset_id)
+                .fetch_one(fx.db.pool())
+                .await
+                .unwrap();
+        assert!(thumb_path.is_none(), "软删后缩略图路径应清空");
         assert!(!thumbnail.exists(), "缩略图文件也要清掉");
     }
 
@@ -979,7 +993,7 @@ mod tests {
         let fx = fixture().await;
         let file = fx.dir.path().join("never-inserted.png");
         let outcome =
-            handle_path(&fx.db, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
+            handle_path(&fx.db, &fx.global, &fx.library_id, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
         assert!(outcome.is_none());
         assert_eq!(count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await, 0);
     }
@@ -992,7 +1006,7 @@ mod tests {
         std::fs::write(&file, b"png").unwrap();
 
         let outcome =
-            handle_path(&fx.db, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
+            handle_path(&fx.db, &fx.global, &fx.library_id, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
         assert!(outcome.is_none());
         assert_eq!(
             count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await,
@@ -1009,7 +1023,7 @@ mod tests {
         std::fs::write(&file, b"png-bytes").unwrap();
 
         let outcome =
-            handle_path(&fx.db, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
+            handle_path(&fx.db, &fx.global, &fx.library_id, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
         assert!(outcome.is_none());
         assert_eq!(
             count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await,

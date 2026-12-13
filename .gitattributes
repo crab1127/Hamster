@@ -1,3 +1,4 @@
 # SQLx 按 migration 文件字节算 SHA-384 校验和；CRLF/LF 变化会被判定为「migration 被修改」。
 # 强制迁移脚本在仓库和工作区都用 LF，避免 Windows 上被自动转换。
-apps/server/migrations/*.sql text eol=lf
+# 用 `**` 而不是 `*`：migrations 已按 global/ 与 library/ 分目录，单星只匹配一层。
+apps/server/migrations/**/*.sql text eol=lf

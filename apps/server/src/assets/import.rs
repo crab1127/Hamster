@@ -61,14 +61,18 @@ impl NetPolicy {
 /// `POST /api/import/url` 的实现。
 pub async fn import_url(
     db: &Db,
+    global: &Db,
+    library_id: &str,
     config: &ServerConfig,
     request: ImportUrlRequest,
 ) -> Result<ImportUrlResponse, ApiError> {
-    import_with(db, config, request, NetPolicy::PUBLIC).await
+    import_with(db, global, library_id, config, request, NetPolicy::PUBLIC).await
 }
 
 pub(crate) async fn import_with(
     db: &Db,
+    global: &Db,
+    library_id: &str,
     config: &ServerConfig,
     request: ImportUrlRequest,
     policy: NetPolicy,
@@ -105,27 +109,20 @@ pub(crate) async fn import_with(
     )
     .await?;
 
-    let outcome = scanner::process_file(db, &path, &None)
+    // 归位：素材独占 assets/{id}/原名，缩略图同目录；判重时归位目录自动清理。
+    let settled = scanner::ingest_staged(db, global, library_id, config, &path)
         .await
         .map_err(ApiError::Internal)?;
+    let settled_path = PathBuf::from(&settled.file_path);
+    let resolved = resolve_asset(db, &settled_path, &fast_hash, settled.outcome).await?;
 
-    let resolved = resolve_asset(db, &path, &fast_hash, outcome).await?;
-
-    // 判重命中时我们下载的那份是「库外副本」：删掉，避免数据目录里堆无人认领的图。
-    if resolved.deduped {
-        if let Some(tracked) = &resolved.tracked_path {
-            let tracked = utils::path::normalize_for_db(Path::new(tracked));
-            if tracked != utils::path::normalize_for_db(&path) {
-                let _ = tokio::fs::remove_file(&path).await;
-            }
-        }
-    }
+    // 判重命中时 ingest_staged 已删掉归位目录（含本次副本），这里无需再删文件。
 
     let platform = referer.as_ref().and_then(platform_of);
     backfill_source(db, &resolved.asset_id, &source_url, platform.as_deref()).await?;
 
     if !resolved.deduped {
-        persist_dimensions(db, &resolved.asset_id, &path).await?;
+        persist_dimensions(db, &resolved.asset_id, &settled_path).await?;
     }
 
     let (asset_id, file_name, mime_type, file_size, width, height) =
@@ -576,8 +573,6 @@ fn hex_value(byte: u8) -> Option<u8> {
 pub(crate) struct Resolved {
     pub(crate) asset_id: String,
     pub(crate) deduped: bool,
-    /// 库里认的那条记录的路径，用于决定是否删掉本次下载的副本。
-    pub(crate) tracked_path: Option<String>,
 }
 
 /// 素材行：`(id, file_name, mime_type, file_size, width, height)`。
@@ -623,20 +618,19 @@ pub(crate) async fn resolve_asset(
 ) -> Result<Resolved, ApiError> {
     let normalized = utils::path::normalize_for_db(path);
 
-    let by_path: Option<(String, String)> = sqlx::query_as(
-        "SELECT id, file_path FROM assets WHERE file_path = ? AND deleted_at IS NULL",
+    let by_path: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM assets WHERE file_path = ? AND deleted_at IS NULL",
     )
     .bind(&normalized)
     .fetch_optional(db.pool())
     .await
     .map_err(|error| ApiError::Internal(error.into()))?;
 
-    if let Some((asset_id, tracked_path)) = by_path {
+    if let Some((asset_id,)) = by_path {
         return Ok(Resolved {
             asset_id,
             // 只有 Inserted 是新增；Updated 是把已有记录搬到新路径，库内总数没变。
             deduped: !matches!(outcome, scanner::ProcessOutcome::Inserted),
-            tracked_path: Some(tracked_path),
         });
     }
 
@@ -647,24 +641,20 @@ pub(crate) async fn resolve_asset(
         )));
     }
 
-    let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT id, file_path
-           FROM assets
-          WHERE fast_hash = ? AND deleted_at IS NULL
-          LIMIT 1",
+    let existing: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM assets WHERE fast_hash = ? AND deleted_at IS NULL LIMIT 1",
     )
     .bind(fast_hash)
     .fetch_optional(db.pool())
     .await
     .map_err(|error| ApiError::Internal(error.into()))?;
 
-    let (asset_id, tracked_path) = existing
+    let (asset_id,) = existing
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("导入后找不到素材记录: {fast_hash}")))?;
 
     Ok(Resolved {
         asset_id,
         deduped: true,
-        tracked_path: Some(tracked_path),
     })
 }
 
@@ -777,18 +767,24 @@ mod tests {
         buffer.into_inner()
     }
 
-    fn test_config(dir: &Path) -> ServerConfig {
-        ServerConfig {
-            data_dir: dir.join("data"),
-            db_path: dir.join("data").join("mediaforge.db"),
-            ..ServerConfig::default()
-        }
+    struct ImportFx {
+        db: Db,
+        global: Db,
+        library_id: String,
+        config: ServerConfig,
+        _dir: tempfile::TempDir,
     }
 
-    async fn test_db(dir: &Path) -> Db {
-        Db::connect(&dir.join("data").join("mediaforge.db"))
-            .await
-            .expect("db connect")
+    async fn import_fx() -> ImportFx {
+        let fx = crate::test_support::dual_db().await;
+        // 导入落盘目录走库根下的 imports；config 已是 for_library 视图。
+        ImportFx {
+            db: fx.library,
+            global: fx.global,
+            library_id: fx.library_id,
+            config: (*fx.config).clone(),
+            _dir: fx.dir,
+        }
     }
 
     /// 起一个本地假图床，返回根地址与停止信号。
@@ -909,9 +905,11 @@ mod tests {
 
     #[tokio::test]
     async fn imports_image_and_dedupes_by_source_then_by_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = test_config(dir.path());
-        let db = test_db(dir.path()).await;
+        let fx = import_fx().await;
+        let config = fx.config.clone();
+        let db = fx.db.clone();
+        let global = fx.global.clone();
+        let library_id = fx.library_id.clone();
 
         let body: &'static [u8] = Box::leak(png_bytes(4, 2).into_boxed_slice());
         let routes = Router::new()
@@ -927,7 +925,7 @@ mod tests {
             ..Default::default()
         };
 
-        let first = import_with(&db, &config, request.clone(), NetPolicy::ALLOW_LOCAL)
+        let first = import_with(&db, &global, &library_id, &config, request.clone(), NetPolicy::ALLOW_LOCAL)
             .await
             .expect("首次导入");
         assert!(!first.deduped);
@@ -950,7 +948,7 @@ mod tests {
         assert_eq!(platform.as_deref(), Some("bilibili.com"));
 
         // 同一地址再导入一次：不发请求、不新增，直接回已有 id。
-        let second = import_with(&db, &config, request, NetPolicy::ALLOW_LOCAL)
+        let second = import_with(&db, &global, &library_id, &config, request, NetPolicy::ALLOW_LOCAL)
             .await
             .expect("重复导入");
         assert!(second.deduped);
@@ -960,6 +958,8 @@ mod tests {
         // 换一个地址但内容相同：按 fast_hash 判重，且不能留下库外副本。
         let third = import_with(
             &db,
+            &global,
+            &library_id,
             &config,
             ImportUrlRequest {
                 url: format!("{}copy.png", base.as_str()),
@@ -975,9 +975,22 @@ mod tests {
         assert_eq!(third.asset_id, first.asset_id);
         assert_eq!(asset_count(&db).await, 1);
 
+        // 迭代 48：所有导入图片都归位到独占 assets/{id}/，imports 不留副本。
+        let file_path: String = sqlx::query_scalar("SELECT file_path FROM assets WHERE id = ?")
+            .bind(&first.asset_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        let path = Path::new(&file_path);
+        assert!(path.starts_with(config.assets_dir()), "导入图应落在 assets 独占目录下");
+        assert_eq!(
+            path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            Some(first.asset_id.as_str()),
+            "父目录名应等于素材 id"
+        );
         let imports_dir = config.imports_dir().join(month_dir());
-        let files = std::fs::read_dir(&imports_dir).unwrap().count();
-        assert_eq!(files, 1, "重复下载的副本要删掉，目录里只留一份");
+        let files = std::fs::read_dir(&imports_dir).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(files, 0, "归位后 imports 目录不该留副本");
 
         let _ = stop.send(());
     }
@@ -986,9 +999,11 @@ mod tests {
     async fn sends_page_referer_to_hotlink_protected_host() {
         use axum::{http::StatusCode, response::IntoResponse};
 
-        let dir = tempfile::tempdir().unwrap();
-        let config = test_config(dir.path());
-        let db = test_db(dir.path()).await;
+        let fx = import_fx().await;
+        let config = fx.config.clone();
+        let db = fx.db.clone();
+        let global = fx.global.clone();
+        let library_id = fx.library_id.clone();
 
         let body: &'static [u8] = Box::leak(png_bytes(2, 2).into_boxed_slice());
         // 典型防盗链站：Referer 不是自己的页面就 403。
@@ -1016,6 +1031,8 @@ mod tests {
 
         let ok = import_with(
             &db,
+            &global,
+            &library_id,
             &config,
             ImportUrlRequest {
                 url: url.clone(),
@@ -1032,6 +1049,8 @@ mod tests {
         // 去掉 referer 对照：换个地址绕开来源判重，让请求真的打到上游。
         let denied = import_with(
             &db,
+            &global,
+            &library_id,
             &config,
             ImportUrlRequest {
                 url: format!("{}a.png?v=2", base.as_str()),
@@ -1051,13 +1070,17 @@ mod tests {
 
     #[tokio::test]
     async fn upstream_error_becomes_fetch_failed() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = test_config(dir.path());
-        let db = test_db(dir.path()).await;
+        let fx = import_fx().await;
+        let config = fx.config.clone();
+        let db = fx.db.clone();
+        let global = fx.global.clone();
+        let library_id = fx.library_id.clone();
 
         let (base, stop) = serve(Router::new()).await;
         let error = import_with(
             &db,
+            &global,
+            &library_id,
             &config,
             ImportUrlRequest {
                 url: format!("{}missing.png", base.as_str()),
@@ -1077,9 +1100,11 @@ mod tests {
 
     #[tokio::test]
     async fn html_error_page_is_rejected_as_unsupported() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = test_config(dir.path());
-        let db = test_db(dir.path()).await;
+        let fx = import_fx().await;
+        let config = fx.config.clone();
+        let db = fx.db.clone();
+        let global = fx.global.clone();
+        let library_id = fx.library_id.clone();
 
         let routes = Router::new().route(
             "/a.jpg",
@@ -1094,6 +1119,8 @@ mod tests {
 
         let error = import_with(
             &db,
+            &global,
+            &library_id,
             &config,
             ImportUrlRequest {
                 url: format!("{}a.jpg", base.as_str()),

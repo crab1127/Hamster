@@ -257,6 +257,8 @@ pub async fn create_text(
 /// 单张失败只记 warn，不阻断整篇入库——用户要的是「这篇留下来了」。
 pub async fn create_clip(
     db: &Db,
+    global: &Db,
+    library_id: &str,
     config: &ServerConfig,
     request: CreateClipRequest,
 ) -> Result<ClipCreateResponse, ApiError> {
@@ -286,6 +288,8 @@ pub async fn create_clip(
     for image in &request.images {
         let imported = import::import_url(
             db,
+            global,
+            library_id,
             config,
             ImportUrlRequest {
                 url: image.url.clone(),
@@ -475,7 +479,6 @@ mod tests {
                 offset: 0,
                 sort: hdm_api_contract::SortField::CreatedAt,
                 order: hdm_api_contract::SortOrder::Desc,
-                project_id: None,
             },
         )
         .await?;
@@ -529,8 +532,12 @@ mod tests {
         // 只收藏链接时没有正文，列表据此显示「链接」而不是「剪藏」。
         assert!(!collected.asset.has_content);
 
+        let global = Db::connect_global(&dir.path().join("global.db")).await?;
+        let library_id = "test-lib";
         let created = create_clip(
             &db,
+            &global,
+            library_id,
             &config,
             clip("https://example.com/post/2", Some("新标题"), "# 正文\n\n第一段内容"),
         )
@@ -553,7 +560,7 @@ mod tests {
         assert_eq!(hits, 1);
 
         // 不带标题再剪一次：标题保留，正文换成最新版本。
-        let again = create_clip(&db, &config, clip("https://example.com/post/2", None, "改过的正文"))
+        let again = create_clip(&db, &global, library_id, &config, clip("https://example.com/post/2", None, "改过的正文"))
             .await?;
         assert_eq!(again.asset.file_name, "新标题");
         assert_eq!(again.asset.content.as_deref(), Some("改过的正文"));
@@ -565,14 +572,13 @@ mod tests {
                 offset: 0,
                 sort: hdm_api_contract::SortField::CreatedAt,
                 order: hdm_api_contract::SortOrder::Desc,
-                project_id: None,
             },
         )
         .await?;
         assert_eq!(list.1, 1, "收藏 + 两次剪藏始终只有一条素材");
 
         // 空正文要拒掉，别把一条没有内容的链接当剪藏存进来。
-        assert!(create_clip(&db, &config, clip("https://example.com/empty", None, "   "))
+        assert!(create_clip(&db, &global, library_id, &config, clip("https://example.com/empty", None, "   "))
             .await
             .is_err());
         Ok(())
@@ -620,21 +626,6 @@ mod tests {
         .execute(db.pool())
         .await?;
         Ok(())
-    }
-
-    async fn list_total(db: &Db) -> anyhow::Result<i64> {
-        Ok(db::list_assets(
-            db,
-            db::AssetListParams {
-                page_size: 50,
-                offset: 0,
-                sort: hdm_api_contract::SortField::CreatedAt,
-                order: hdm_api_contract::SortOrder::Desc,
-                project_id: None,
-            },
-        )
-        .await?
-        .1)
     }
 
     #[tokio::test]

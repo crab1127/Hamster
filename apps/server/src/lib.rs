@@ -5,15 +5,27 @@ pub mod assets;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod library;
+pub mod library_api;
+pub mod library_ctx;
 pub mod local_models;
 pub mod local_tools;
 pub mod router;
 pub mod utils;
 
+#[cfg(test)]
+pub mod test_support;
+
 pub use config::{ConfigError, ServerConfig};
+pub use library_ctx::{LibraryContext, LibraryRegistry};
 pub use router::build_router;
 
-use std::{future::Future, io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{future::Future, io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+
+use axum::{
+    extract::FromRequestParts,
+    http::request::Parts,
+};
 use tokio::{
     net::TcpListener,
     sync::{broadcast, oneshot},
@@ -21,7 +33,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use assets::{
-    analysis::AnalysisWorker,
+    analysis::{AnalysisWorker, WorkerLimits},
+    collect::CollectService,
     embed::ClipService,
     events::SseEvent,
     scan_filter::ScanFilter,
@@ -30,21 +43,27 @@ use assets::{
     watcher::WatchService,
 };
 use db::Db;
+use library::LibraryMeta;
 use model_runtime::ModelManager;
 
-/// 所有 handler 共享的状态。
+/// 进程级共享状态。
+///
+/// 迭代 42 起这里**不再有「当前库」**：`db` / 缩略图目录 / 监控归
+/// [`LibraryContext`]（每个库一份）；进程留跨库的东西——全局库、任务队列、
+/// 采集服务、模型、工具、SSE、扫描登记表。handler 通过 [`LibState`] 拿库内资源。
 #[derive(Clone)]
 pub struct AppState {
-    pub db: Db,
+    /// 全局库（`{app_dir}/mediaforge.db`）：库注册表、应用设置、分析/下载任务队列。
+    pub global: Db,
+    /// 进程级配置（端口 / CORS / `app_dir`）。库内目录一律走 [`ServerConfig::for_library`]，
+    /// 这里的 `data_dir` 不指向任何库。
     pub config: Arc<ServerConfig>,
+    /// 已打开的库。换库 = 换请求前缀，不再重启服务（D-093）。
+    pub registry: Arc<LibraryRegistry>,
     /// 扫描任务只活在进程内，重启后旧 scan_id 一律 404。
     pub scans: ScanRegistry,
     /// SSE 广播通道，容量 256，落后客户端丢事件不断流。
     pub events: broadcast::Sender<SseEvent>,
-    /// 导入过滤规则（迭代 34）：目录扫描与文件夹监控共用同一份配置。
-    pub scan_filter: Arc<ScanFilter>,
-    /// 文件夹监控。构造时不挂任何目录，由 `start()` 读 `watch_roots` 挂载。
-    pub watch: Arc<WatchService>,
     /// 本地模型管理（D-056）。
     pub models: Arc<ModelManager>,
     /// CLIP 推理会话（D-057）；懒加载。
@@ -53,48 +72,206 @@ pub struct AppState {
     pub text: Arc<TextEmbedService>,
     /// 外部工具 ffmpeg / yt-dlp 的安装与版本切换（D-060）。
     pub tools: Arc<model_runtime::ToolManager>,
-    /// 素材采集：yt-dlp 搜索与下载任务（D-061）。
-    pub collect: Arc<crate::assets::collect::CollectService>,
+    /// 采集下载：任务在全局库，按 library_id 解析目标库目录。
+    pub collect: Arc<CollectService>,
 }
 
 impl AppState {
-    pub fn new(db: Db, config: ServerConfig, models: Arc<ModelManager>) -> Self {
+    /// 构造进程级状态。库由 [`LibraryRegistry::open`] 随后打开。
+    pub fn new(config: ServerConfig, global: Db, models: Arc<ModelManager>) -> Self {
         let (events, _) = broadcast::channel(256);
-        let config = Arc::new(config);
-        let scan_filter = Arc::new(ScanFilter::new(&config.data_dir));
-        // 准入门槛只有这套规则（default-allow），首次启动必须把默认规则落盘，
-        // 否则「空规则」等于全放行，扫一次系统盘就会灌进几万个程序文件。
-        if let Err(error) = scan_filter.ensure_defaults() {
-            tracing::warn!(%error, "播种默认导入过滤规则失败，本次按空规则（全放行）启动");
-        }
-        let watch = Arc::new(WatchService::new(
-            db.clone(),
-            config.clone(),
+        let tools = local_tools::open_manager(&config.tools_dir(), config.ffmpeg_path.clone());
+        let registry = Arc::new(LibraryRegistry::new(
+            global.clone(),
+            Arc::new(config.clone()),
             events.clone(),
-            Arc::clone(&scan_filter),
         ));
         let clip = Arc::new(ClipService::new(Arc::clone(&models)));
         let text = Arc::new(TextEmbedService::new(Arc::clone(&models)));
-        let tools = local_tools::open_manager(&config.tools_dir(), config.ffmpeg_path.clone());
-        let collect = crate::assets::collect::CollectService::new(
-            db.clone(),
-            Arc::clone(&tools),
-            config.downloads_dir(),
-            config.subtitles_dir(),
-        );
+        let collect = CollectService::new(global.clone(), Arc::clone(&tools), Arc::clone(&registry));
         Self {
-            db,
-            config,
+            global,
+            config: Arc::new(config),
+            registry,
             scans: ScanRegistry::default(),
             events,
-            scan_filter,
-            watch,
             models,
             clip,
             text,
             tools,
             collect,
         }
+    }
+}
+
+/// handler 拿到的「本库视图」：字段名与 [`AppState`] 一致，库内项换成本库的。
+///
+/// 这样 60 多个 handler 的函数体不用改一个字（`state.db` 依旧写），只需把参数
+/// 从 `State(state): State<AppState>` 换成 `state: LibState`。
+pub struct LibState {
+    pub db: Db,
+    pub global: Db,
+    /// 本库视图的配置：`data_dir` / `db_path` 指向库根，全局项与进程一致。
+    pub config: Arc<ServerConfig>,
+    pub library: Arc<LibraryMeta>,
+    pub scans: ScanRegistry,
+    pub events: broadcast::Sender<SseEvent>,
+    pub scan_filter: Arc<ScanFilter>,
+    pub watch: Arc<WatchService>,
+    pub models: Arc<ModelManager>,
+    pub clip: Arc<ClipService>,
+    pub text: Arc<TextEmbedService>,
+    pub tools: Arc<model_runtime::ToolManager>,
+}
+
+impl FromRequestParts<AppState> for LibState {
+    type Rejection = error::ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        // 由 `router::rewire_library` 中间件塞进 extensions；缺失说明路由既没带库前缀也没落默认库。
+        let ctx = parts
+            .extensions
+            .get::<Arc<LibraryContext>>()
+            .cloned()
+            .ok_or(error::ApiError::LibraryNotFound)?;
+        Ok(Self {
+            db: ctx.db.clone(),
+            global: state.global.clone(),
+            config: Arc::clone(&ctx.config),
+            library: Arc::clone(&ctx.meta),
+            scans: state.scans.clone(),
+            events: state.events.clone(),
+            scan_filter: Arc::clone(&ctx.filter),
+            watch: Arc::clone(&ctx.watch),
+            models: Arc::clone(&state.models),
+            clip: Arc::clone(&state.clip),
+            text: Arc::clone(&state.text),
+            tools: Arc::clone(&state.tools),
+        })
+    }
+}
+
+/// 把注册表里的库逐个打开；注册表为空就什么都不做（服务照样起来等 `/init` 建库）。
+///
+/// 目录不存在的库跳过并告警：外接盘没插时不该让整个服务起不来。
+async fn open_registered(state: &AppState) {
+    let entries = match library::list(&state.global).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "读取库注册表失败，本次不打开任何库");
+            return;
+        }
+    };
+    for entry in entries {
+        if state.registry.get(&entry.id).is_some() {
+            continue;
+        }
+        if !Path::new(&entry.root).exists() {
+            tracing::warn!(
+                library = %entry.id,
+                root = %entry.root,
+                "库目录不存在，本次不加载（插回原盘后重启即可）"
+            );
+            continue;
+        }
+        if let Err(error) = state.registry.open(&entry.root, None).await {
+            tracing::warn!(
+                library = %entry.id,
+                root = %entry.root,
+                error = %format!("{error:#}"),
+                "打开库失败，本次不加载"
+            );
+        }
+    }
+}
+
+/// 历史数据回填：向量 / 媒体元数据。逐库跑，只在对应能力已启用时入队。
+async fn backfill_libraries(state: &AppState) {
+    let embed_model = state
+        .models
+        .preferences()
+        .ok()
+        .and_then(|prefs| {
+            prefs
+                .enabled
+                .get(model_runtime::ModelRole::EmbeddingClip.as_str())
+                .cloned()
+        });
+    let text_model = state.text.enabled_model_id().ok().flatten();
+    let ffmpeg_ready = state
+        .tools
+        .executable(model_runtime::ToolId::Ffmpeg)
+        .is_some();
+
+    // 转写临时目录：上次进程被杀可能留下半成品 wav / vtt，启动时整体清掉。
+    for ctx in state.registry.all() {
+        let asr_tmp = ctx.config.asr_tmp_dir();
+        if let Err(error) = std::fs::remove_dir_all(&asr_tmp) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(path = %asr_tmp.display(), %error, "清理转写临时目录失败");
+            }
+        }
+
+        if let Some(model_id) = &embed_model {
+            if let Err(error) = assets::embed::enqueue_embed_backfill(
+                &ctx.db,
+                &state.global,
+                ctx.id(),
+                model_id,
+                1000,
+            )
+            .await
+            {
+                tracing::warn!(
+                    library = %ctx.id(),
+                    error = %format!("{error:#}"),
+                    "embed 任务回填失败，语义搜索可能不完整"
+                );
+            }
+        }
+
+        // `duration_ms` 为空的历史素材重新入队（缩略图已存在会被复用）。
+        // 没有 ffmpeg 时跳过：否则每个素材都会立刻落一条 failed 任务，纯属垃圾。
+        if ffmpeg_ready {
+            if let Err(error) = assets::analysis::enqueue_metadata_backfill(
+                &ctx.db,
+                &state.global,
+                ctx.id(),
+                200,
+            )
+            .await
+            {
+                tracing::warn!(
+                    library = %ctx.id(),
+                    error = %format!("{error:#}"),
+                    "媒体元数据回填失败，历史素材的宽高/时长可能仍为空"
+                );
+            }
+        }
+
+        if let Some(model_id) = &text_model {
+            if let Err(error) = assets::text_embed::enqueue_text_backfill(
+                &ctx.db,
+                &state.global,
+                ctx.id(),
+                model_id,
+                1000,
+            )
+            .await
+            {
+                tracing::warn!(
+                    library = %ctx.id(),
+                    error = %format!("{error:#}"),
+                    "embed_text 任务回填失败，描述检索可能不完整"
+                );
+            }
+        }
+    }
+    if !ffmpeg_ready {
+        tracing::info!("未找到 ffmpeg，跳过历史素材元数据回填");
     }
 }
 
@@ -156,124 +333,60 @@ pub async fn start(
     // 端口冲突会在用户等完一长串初始化之后才暴露。
     let listener = bind_listener(&config).await?;
 
-    // 数据库必须在使用前就绪：建库、跑 migration、失败即启动失败。
-    let db = db::Db::connect(&config.db_path)
+    // 全局库：库注册表与设置的家，不随库搬走（D-092）。
+    let global = db::Db::connect_global(&config.global_db_path())
         .await
-        .map_err(|error| io::Error::other(format!("数据库初始化失败: {error:#}")))?;
-    let pool = db.pool().clone();
-
-    let thumbnails_dir = config.thumbnails_dir();
-    std::fs::create_dir_all(&thumbnails_dir)
-        .map_err(|error| io::Error::other(format!("创建缩略图目录失败: {error}")))?;
+        .map_err(|error| io::Error::other(format!("全局数据库初始化失败: {error:#}")))?;
+    let global_pool = global.pool().clone();
 
     let models_dir = config.models_dir();
     std::fs::create_dir_all(&models_dir)
         .map_err(|error| io::Error::other(format!("创建模型目录失败: {error}")))?;
 
-    // 采集下载目录：下载前先保证存在（yt-dlp 不会自己建多级目录）。
-    let downloads_dir = config.downloads_dir();
-    std::fs::create_dir_all(&downloads_dir)
-        .map_err(|error| io::Error::other(format!("创建下载目录失败: {error}")))?;
-
     let models = local_models::open_manager(&models_dir)
         .map_err(|error| io::Error::other(format!("初始化模型管理失败: {error}")))?;
 
-    // 进程被杀时残留的 running 任务先收回去，否则它们永远不会再被调度。
-    assets::analysis::recover_stale_jobs(&db)
-        .await
-        .map_err(|error| io::Error::other(format!("恢复中断任务失败: {error:#}")))?;
+    // 进程级状态（全局库 + 模型 + 工具 + 空的库注册表）。
+    let state = AppState::new(config.clone(), global, models);
 
-    // 语义向量回填：仅在已启用 embedding_clip 时入队（D-057）。
-    if let Ok(prefs) = models.preferences() {
-        if let Some(model_id) = prefs
-            .enabled
-            .get(model_runtime::ModelRole::EmbeddingClip.as_str())
-        {
-            if let Err(error) =
-                assets::embed::enqueue_embed_backfill(&db, model_id, 1000).await
-            {
-                tracing::warn!(
-                    error = %format!("{error:#}"),
-                    "embed 任务回填失败，语义搜索可能不完整"
-                );
-            }
-        }
-    }
+    // 只打开全局注册表里登记过的库。**一个都没有也照常启动**：注册表为空说明还没建库，
+    // 前端会落到 `/init` 引导页；建库走 `POST /api/libraries`，`registry.open` 当场把它打开。
+    // 不再有「启动库」——它曾是 `data_dir` 的隐式约定，也是旧版把全局库当库根导致的错位源头。
+    open_registered(&state).await;
 
-    let state = AppState::new(db.clone(), config.clone(), models);
+    // 历史数据回填与转写临时目录清理：逐库。
+    backfill_libraries(&state).await;
 
-    // 采集服务：收回残留任务（→ paused）并起进度落库循环。
+    // 监控：逐库。挂载失败只告警（手动扫描、搜索、缩略图都不依赖它们）。
+    state.registry.start_services().await;
+
+    // 采集：进程级一份；任务在全局库。
     state.collect.start();
 
-    // 音频/视频元数据回填（迭代 19 / D-062）：`duration_ms` 为空的历史素材重新入队
-    // thumbnail（缩略图已存在会被复用，实际只多一次 ffmpeg 探测）。
-    // 没有 ffmpeg 时跳过：否则每个素材都会立刻落一条 failed 任务，纯属垃圾。
-    if state
-        .tools
-        .executable(model_runtime::ToolId::Ffmpeg)
-        .is_some()
-    {
-        if let Err(error) = assets::analysis::enqueue_metadata_backfill(&db, 200).await {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "媒体元数据回填失败，历史素材的宽高/时长可能仍为空"
-            );
-        }
-    } else {
-        tracing::info!("未找到 ffmpeg，跳过历史素材元数据回填");
-    }
-
-    // 描述文本向量回填：仅在已启用 embedding_text 时入队（D-059）。
-    if let Some(model_id) = state
-        .text
-        .enabled_model_id()
-        .ok()
-        .flatten()
-    {
-        if let Err(error) = assets::text_embed::enqueue_text_backfill(&db, &model_id, 1000).await {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "embed_text 任务回填失败，描述检索可能不完整"
-            );
-        }
-    }
-
-    // 文件夹监控：`watch_roots` 为空时不创建 watcher。挂载失败只告警——
-    // 手动扫描、搜索、缩略图都不依赖它，不该因为监控起不来就拒绝服务。
-    if let Err(error) = state.watch.start().await {
-        tracing::warn!(
-            error = %format!("{error:#}"),
-            "文件夹监控启动失败，本次运行不会自动同步目录变化"
-        );
+    // 进程重启后把全局队列里残留的 running 收回去。
+    if let Err(error) = assets::analysis::recover_stale_jobs(&state.global).await {
+        tracing::warn!(error = %format!("{error:#}"), "恢复中断分析任务失败");
     }
 
     let app = build_router(&config, state.clone())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
-    // 分析 worker 全进程只启一个调度循环。
     let shutdown = CancellationToken::new();
-    // 转写临时目录：上次进程被杀可能留下半成品 wav / vtt，启动时整体清掉。
-    let asr_tmp = config.asr_tmp_dir();
-    if let Err(error) = std::fs::remove_dir_all(&asr_tmp) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(path = %asr_tmp.display(), %error, "清理转写临时目录失败");
-        }
-    }
 
+    // 分析 worker：全进程一个调度循环，按 job.library_id 解析目标库。
     let worker = Arc::new(AnalysisWorker::new(
-        db,
+        state.global.clone(),
+        Arc::clone(&state.registry),
         Arc::clone(&state.tools),
-        thumbnails_dir,
         state.events.clone(),
         Arc::clone(&state.clip),
         Arc::clone(&state.text),
-        asr_tmp,
-        config.subtitles_dir(),
+        Arc::new(WorkerLimits::default()),
     ));
     let worker_handle = tokio::spawn(worker.run(shutdown.clone()));
 
     let addr = listener.local_addr()?;
-    let watch = state.watch.clone();
+    let registry = Arc::clone(&state.registry);
 
     // axum 0.8 的 WithGracefulShutdown 实现的是 IntoFuture，包一层才能作为 Future 返回。
     // 关闭顺序：停监控（它还在写库）→ 停在途任务 10 秒 → 关池让 WAL 做 checkpoint。
@@ -284,9 +397,9 @@ pub async fn start(
                 shutdown.cancel();
             })
             .await;
-        watch.stop().await;
         let _ = tokio::time::timeout(Duration::from_secs(10), worker_handle).await;
-        pool.close().await;
+        registry.close_all().await;
+        global_pool.close().await;
         result
     };
 

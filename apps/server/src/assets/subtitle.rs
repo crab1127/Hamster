@@ -419,6 +419,8 @@ pub async fn read_cues(path: &Path) -> anyhow::Result<Option<Vec<Cue>>> {
 /// 幂等：同一 `(asset_id, lang)` 先删后插，重跑不会产生重复片段。
 pub async fn ingest_file(
     db: &Db,
+    global: &Db,
+    library_id: &str,
     subtitles_dir: &Path,
     asset_id: &str,
     lang: &str,
@@ -453,7 +455,7 @@ pub async fn ingest_file(
     .await?;
 
     // 字幕变了 → 窗口向量作废，补一次编码任务（幂等：同素材同类型只留一个活跃任务）。
-    if let Err(error) = enqueue_window_embed(db, asset_id).await {
+    if let Err(error) = enqueue_window_embed(global, library_id, asset_id).await {
         tracing::warn!(asset_id, error = %format!("{error:#}"), "入队字幕窗口编码失败");
     }
 
@@ -587,6 +589,8 @@ pub async fn fetch_from_source(
     executable: &Path,
     ffmpeg_dir: Option<&Path>,
     db: &Db,
+    global: &Db,
+    library_id: &str,
     subtitles_dir: &Path,
     asset_id: &str,
     url: &str,
@@ -644,6 +648,8 @@ pub async fn fetch_from_source(
         Some((lang, file)) => {
             ingest_file(
                 db,
+                global,
+                library_id,
                 subtitles_dir,
                 asset_id,
                 &lang,
@@ -828,8 +834,7 @@ pub async fn search(
 
 const HIT_SELECT: &str = "SELECT s.id AS segment_id, s.asset_id, s.lang, s.start_ms, s.end_ms, s.text,
        a.file_name, a.extension, a.mime_type,
-       EXISTS(SELECT 1 FROM thumbnails t WHERE t.asset_id = s.asset_id AND t.size_type = 'large')
-           AS has_thumbnail
+       (a.thumbnail_path IS NOT NULL AND a.thumbnail_path <> '') AS has_thumbnail
 FROM subtitle_segments s
 JOIN assets a ON a.id = s.asset_id AND a.deleted_at IS NULL";
 
@@ -1278,8 +1283,12 @@ pub async fn search_semantic(
 }
 
 /// 给素材排一次窗口编码任务（字幕变更后调用，幂等靠唯一活跃索引）。
-pub async fn enqueue_window_embed(db: &Db, asset_id: &str) -> anyhow::Result<()> {
-    super::analysis::enqueue_job(db, asset_id, JOB_EMBED_SUBTITLE, 4).await
+pub async fn enqueue_window_embed(
+    global: &Db,
+    library_id: &str,
+    asset_id: &str,
+) -> anyhow::Result<()> {
+    super::analysis::enqueue_job(global, library_id, asset_id, JOB_EMBED_SUBTITLE, 4).await
 }
 
 #[cfg(test)]
@@ -1557,13 +1566,19 @@ mod tests {
 
     struct Fixture {
         db: Db,
+        global: Db,
+        library_id: String,
         _dir: tempfile::TempDir,
     }
 
     async fn fixture() -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Db::connect(&dir.path().join("subtitle.db")).await.unwrap();
-        Fixture { db, _dir: dir }
+        let fx = crate::test_support::dual_db().await;
+        Fixture {
+            db: fx.library,
+            global: fx.global,
+            library_id: fx.library_id,
+            _dir: fx.dir,
+        }
     }
 
     async fn insert_asset(db: &Db, name: &str) -> String {
@@ -1597,6 +1612,8 @@ mod tests {
         tokio::fs::write(&staging, SAMPLE_VTT).await.unwrap();
         ingest_file(
             &fx.db,
+            &fx.global,
+            &fx.library_id,
             &subs_dir,
             asset_id,
             "zh-Hans",

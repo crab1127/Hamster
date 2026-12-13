@@ -8,7 +8,7 @@ use axum::{
     body::Bytes,
     extract::{
         rejection::{JsonRejection, QueryRejection},
-        DefaultBodyLimit, Path, Query, State,
+        DefaultBodyLimit, Path, Query,
     },
     http::{header, StatusCode},
     response::{
@@ -68,7 +68,7 @@ use crate::{
         subtitle, tags, tasks, text_embed, thumbnail, trash, virtual_folder, watcher, web,
     },
     error::ApiError,
-    AppState,
+    AppState, LibState,
 };
 
 // 手写 `Result<_, Rejection>` 提取器，把 axum 默认的纯文本 400/422 也收进统一错误体。
@@ -80,6 +80,14 @@ fn invalid_query(rejection: QueryRejection) -> ApiError {
 fn invalid_json(rejection: JsonRejection) -> ApiError {
     tracing::warn!(%rejection, "请求体解析失败");
     ApiError::InvalidRequest(rejection.body_text())
+}
+
+/// 任务中心：跨库聚合，挂在全局路由上。
+pub fn tasks_router() -> Router<AppState> {
+    Router::new()
+        .route(TASKS_PATH, get(tasks::summary))
+        .route(TASK_CANCEL_PATH, post(tasks::cancel_task))
+        .route(TASK_RETRY_PATH, post(tasks::retry_task))
 }
 
 pub fn router() -> Router<AppState> {
@@ -142,11 +150,6 @@ pub fn router() -> Router<AppState> {
         .route(SEARCH_PATH, post(search_assets))
         .route(SEARCH_IDS_PATH, post(search_asset_ids))
         .route(EVENTS_PATH, get(events))
-        // ============ 任务中心（迭代 28） ============
-        // 五类后台任务聚合成一份视图，页面与侧栏角标共用。
-        .route(TASKS_PATH, get(tasks::summary))
-        .route(TASK_CANCEL_PATH, post(tasks::cancel_task))
-        .route(TASK_RETRY_PATH, post(tasks::retry_task))
         // ============ 监控目录 ============
         .route(
             WATCH_ROOTS_PATH,
@@ -187,23 +190,26 @@ pub fn router() -> Router<AppState> {
 /// 同步完成：图片体积小，客户端需要立刻拿到 `asset_id` 与 `deduped`。
 /// 视频 / 音频不走这里，见 `/api/collect/tasks`。
 async fn import_url(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<ImportUrlRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ImportUrlResponse>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
-    let response = import::import_url(&state.db, &state.config, request).await?;
+    let response = import::import_url(&state.db, &state.global, &state.library.id, &state.config, request).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
 
 /// `POST /api/assets/scan`：校验路径后立即返回 202，扫描在后台跑。
 async fn start_scan(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<ScanRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ScanResponse>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
     let scan_id = scanner::start_scan(
         &state.scans,
         state.db.clone(),
+        state.global.clone(),
+        state.library.id.clone(),
+        Arc::clone(&state.config),
         state.events.clone(),
         Arc::clone(&state.scan_filter),
         &request,
@@ -212,7 +218,7 @@ async fn start_scan(
 }
 
 async fn scan_status(
-    State(state): State<AppState>,
+    state: LibState,
     Path(scan_id): Path<String>,
 ) -> Result<Json<ScanStatusResponse>, ApiError> {
     state
@@ -224,7 +230,7 @@ async fn scan_status(
 
 /// 取消是幂等的：扫描已经结束也返回 204。
 async fn cancel_scan(
-    State(state): State<AppState>,
+    state: LibState,
     Path(scan_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     state.scans.cancel(&scan_id).ok_or(ApiError::ScanNotFound)?;
@@ -235,7 +241,7 @@ async fn cancel_scan(
 ///
 /// 顺带把当前文本的语法错误算出来：设置页重新打开也要能看见「第 N 行有问题」，
 /// 而不是只在保存那一刻提示一次。
-async fn get_scan_filter(State(state): State<AppState>) -> Json<ScanFilterResponse> {
+async fn get_scan_filter(state: LibState) -> Json<ScanFilterResponse> {
     let content = state.scan_filter.read();
     Json(ScanFilterResponse {
         warnings: validate_rules(&content),
@@ -261,7 +267,7 @@ fn validate_rules(content: &str) -> Vec<ScanFilterWarning> {
 /// 只在响应里带回行号让设置页提示（否则用户没法先粘贴再逐行修）。
 /// 保存后重启 watcher 让监控侧立刻用上新规则；已入库的素材不受影响。
 async fn put_scan_filter(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<UpdateScanFilterRequest>, JsonRejection>,
 ) -> Result<Json<ScanFilterResponse>, ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -290,7 +296,7 @@ async fn put_scan_filter(
 }
 
 async fn list_assets(
-    State(state): State<AppState>,
+    state: LibState,
     query: Result<Query<AssetListQuery>, QueryRejection>,
 ) -> Result<Json<AssetListResponse>, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
@@ -305,7 +311,6 @@ async fn list_assets(
             offset: pagination.offset(),
             sort,
             order,
-            project_id: query.project_id.as_deref(),
         },
     )
     .await?;
@@ -319,7 +324,7 @@ async fn list_assets(
 }
 
 async fn asset_detail(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<AssetDTO>, ApiError> {
     let row = db::get_asset(&state.db, &id)
@@ -334,7 +339,7 @@ async fn asset_detail(
 
 /// `PATCH /api/assets/{id}`：只改 `usage_status` / `platform_source`，返回更新后的详情。
 async fn update_asset(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<UpdateAssetRequest>, JsonRejection>,
 ) -> Result<Json<AssetDTO>, ApiError> {
@@ -346,11 +351,11 @@ async fn update_asset(
     if let Some(raw) = description {
         // 清空要清向量（即使模型已停用，旧行也是脏的）；写入只在启用时入队。
         if raw.trim().is_empty() || state.text.is_enabled() {
-            text_embed::sync_after_description_change(&state.db, &id, Some(raw.as_str())).await;
+            text_embed::sync_after_description_change(&state.db, &state.global, &state.library.id, &id, Some(raw.as_str())).await;
         }
     }
 
-    asset_detail(State(state), Path(id)).await
+    asset_detail(state, Path(id)).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -361,19 +366,19 @@ struct DeleteAssetQuery {
 
 /// `DELETE /api/assets/{id}?delete_file=false`：默认只软删，幂等返回 204。
 async fn delete_asset(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     query: Result<Query<DeleteAssetQuery>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
-    db::delete_asset(&state.db, &id, query.delete_file).await?;
+    db::delete_asset(&state.db, &state.global, &state.library.id, &id, query.delete_file).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 // ============ 字幕（迭代 21 / D-066） ============
 
 async fn list_asset_subtitles(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<SubtitleTrackDTO>>, ApiError> {
     if db::get_asset(&state.db, &id).await?.is_none() {
@@ -383,7 +388,7 @@ async fn list_asset_subtitles(
 }
 
 async fn get_asset_subtitle(
-    State(state): State<AppState>,
+    state: LibState,
     Path((id, lang)): Path<(String, String)>,
 ) -> Result<Json<SubtitleSegmentsDTO>, ApiError> {
     if db::get_asset(&state.db, &id).await?.is_none() {
@@ -399,7 +404,7 @@ async fn get_asset_subtitle(
 ///
 /// 同步完成：只取字幕通常几秒，前端等得起；失败也能立刻告诉用户原因。
 async fn fetch_asset_subtitles(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<FetchSubtitleResponse>, ApiError> {
     let asset = db::get_asset(&state.db, &id)
@@ -428,6 +433,8 @@ async fn fetch_asset_subtitles(
         &executable,
         ffmpeg_dir.as_deref(),
         &state.db,
+        &state.global,
+        &state.library.id,
         &subtitles_dir,
         &id,
         &url,
@@ -443,7 +450,7 @@ async fn fetch_asset_subtitles(
 }
 
 async fn search_subtitles(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<SubtitleSearchRequest>, JsonRejection>,
 ) -> Result<Json<SubtitleSearchResponse>, ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -479,7 +486,7 @@ async fn search_subtitles(
 ///
 /// 只入队不等待：转写是分钟级的活，同步请求必然超时。前端轮询 `GET` 同一路径看状态。
 async fn transcribe_asset_subtitles(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<TranscribeStartResponse>, ApiError> {
     let asset = db::get_asset(&state.db, &id)
@@ -516,7 +523,7 @@ async fn transcribe_asset_subtitles(
     }
 
     let tracks = subtitle::list_tracks(&state.db, &id).await?;
-    analysis::enqueue_job(&state.db, &id, analysis::JOB_TRANSCRIBE, 6).await?;
+    analysis::enqueue_job(&state.global, &state.library.id, &id, analysis::JOB_TRANSCRIBE, 6).await?;
 
     Ok(Json(TranscribeStartResponse {
         status: "queued".to_string(),
@@ -528,23 +535,23 @@ async fn transcribe_asset_subtitles(
 
 /// `GET /api/assets/{id}/subtitles/transcribe`：最近一次转写任务的状态。
 async fn transcribe_status(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<TranscribeStatusDTO>, ApiError> {
     if db::get_asset(&state.db, &id).await?.is_none() {
         return Err(ApiError::AssetNotFound);
     }
     Ok(Json(
-        analysis::transcribe_status(&state.db, &id).await?,
+        analysis::transcribe_status(&state.global, &state.library.id, &id).await?,
     ))
 }
 
 /// `POST /api/assets/{id}/restore`：从回收站还原。
 async fn restore_asset(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<AssetDTO>, ApiError> {
-    Ok(Json(trash::restore_asset(&state.db, &id).await?))
+    Ok(Json(trash::restore_asset(&state.db, &state.global, &state.library.id, &id).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -554,7 +561,7 @@ struct TrashListQuery {
 }
 
 async fn list_trash(
-    State(state): State<AppState>,
+    state: LibState,
     query: Result<Query<TrashListQuery>, QueryRejection>,
 ) -> Result<Json<AssetListResponse>, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
@@ -570,12 +577,12 @@ struct TrashPurgeQuery {
 }
 
 async fn purge_trash_item(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     query: Result<Query<TrashPurgeQuery>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
-    trash::purge_asset(&state.db, &id, query.delete_file).await?;
+    trash::purge_asset(&state.db, &state.global, &state.library.id, &id, query.delete_file).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -587,7 +594,7 @@ struct EmptyTrashBody {
 
 /// `POST /api/trash/empty`：清空回收站。空 body 视为不删磁盘文件。
 async fn empty_trash(
-    State(state): State<AppState>,
+    state: LibState,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let delete_file = if body.is_empty() {
@@ -597,13 +604,13 @@ async fn empty_trash(
             .map_err(|error| ApiError::InvalidRequest(error.to_string()))?
             .delete_file
     };
-    let purged = trash::empty_trash(&state.db, delete_file).await?;
+    let purged = trash::empty_trash(&state.db, &state.global, &state.library.id, delete_file).await?;
     Ok(Json(serde_json::json!({ "purged": purged })))
 }
 
 /// `POST /api/assets/batch`：单事务处理一批素材，返回 `affected` / `skipped`。
 async fn batch_assets(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<BatchRequest>, JsonRejection>,
 ) -> Result<Json<BatchResponse>, ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -618,7 +625,7 @@ struct DuplicatesQuery {
 
 /// `GET /api/assets/duplicates`：按 `full_hash` 分组，只读。
 async fn list_duplicates(
-    State(state): State<AppState>,
+    state: LibState,
     query: Result<Query<DuplicatesQuery>, QueryRejection>,
 ) -> Result<Json<DuplicateListResponse>, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
@@ -634,7 +641,7 @@ struct ThumbnailQuery {
 
 /// 命中返回 WebP 字节流；素材不存在 → 404 ASSET_NOT_FOUND，图没生成 → 404 THUMBNAIL_NOT_READY。
 async fn asset_thumbnail(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     query: Result<Query<ThumbnailQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
@@ -672,12 +679,12 @@ async fn asset_thumbnail(
 
 // ============ 标签 ============
 
-async fn list_tags(State(state): State<AppState>) -> Result<Json<Vec<TagDTO>>, ApiError> {
+async fn list_tags(state: LibState) -> Result<Json<Vec<TagDTO>>, ApiError> {
     Ok(Json(tags::list_tags(&state.db).await?))
 }
 
 async fn create_tag(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<CreateTagRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<TagDTO>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -686,7 +693,7 @@ async fn create_tag(
 }
 
 async fn update_tag(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<UpdateTagRequest>, JsonRejection>,
 ) -> Result<Json<TagDTO>, ApiError> {
@@ -695,7 +702,7 @@ async fn update_tag(
 }
 
 async fn delete_tag(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     tags::delete_tag(&state.db, &id).await?;
@@ -703,7 +710,7 @@ async fn delete_tag(
 }
 
 async fn merge_tags(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<MergeTagsRequest>, JsonRejection>,
 ) -> Result<Json<MergeTagsResponse>, ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -711,21 +718,21 @@ async fn merge_tags(
 }
 
 async fn clear_tag_associations(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<ClearTagAssociationsResponse>, ApiError> {
     Ok(Json(tags::clear_tag_associations(&state.db, &id).await?))
 }
 
 async fn list_asset_tags(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<TagDTO>>, ApiError> {
     Ok(Json(tags::list_asset_tags(&state.db, &id).await?))
 }
 
 async fn attach_tags(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<AttachTagsRequest>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
@@ -735,7 +742,7 @@ async fn attach_tags(
 }
 
 async fn detach_tag(
-    State(state): State<AppState>,
+    state: LibState,
     Path((id, tag_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     tags::detach_tag(&state.db, &id, &tag_id).await?;
@@ -744,12 +751,12 @@ async fn detach_tag(
 
 // ============ 画布（画布为主） ============
 
-async fn list_boards(State(state): State<AppState>) -> Result<Json<Vec<BoardDTO>>, ApiError> {
+async fn list_boards(state: LibState) -> Result<Json<Vec<BoardDTO>>, ApiError> {
     Ok(Json(board::list_boards(&state.db).await?))
 }
 
 async fn create_board(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<CreateBoardRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<BoardDTO>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -758,14 +765,14 @@ async fn create_board(
 }
 
 async fn get_board(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<BoardDetailDTO>, ApiError> {
     Ok(Json(board::get_board_detail(&state.db, &id).await?))
 }
 
 async fn update_board(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<UpdateBoardRequest>, JsonRejection>,
 ) -> Result<Json<BoardDTO>, ApiError> {
@@ -774,7 +781,7 @@ async fn update_board(
 }
 
 async fn delete_board(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     board::delete_board(&state.db, &id).await?;
@@ -782,7 +789,7 @@ async fn delete_board(
 }
 
 async fn get_board_nodes(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<BoardNodeDTO>>, ApiError> {
     let detail = board::get_board_detail(&state.db, &id).await?;
@@ -790,7 +797,7 @@ async fn get_board_nodes(
 }
 
 async fn create_board_node(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<CreateBoardNodeRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<BoardNodeDTO>), ApiError> {
@@ -800,7 +807,7 @@ async fn create_board_node(
 }
 
 async fn import_board_nodes(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<ImportBoardNodesRequest>, JsonRejection>,
 ) -> Result<Json<BoardDetailDTO>, ApiError> {
@@ -809,7 +816,7 @@ async fn import_board_nodes(
 }
 
 async fn update_board_node(
-    State(state): State<AppState>,
+    state: LibState,
     Path((id, node_id)): Path<(String, String)>,
     payload: Result<Json<UpdateBoardNodeRequest>, JsonRejection>,
 ) -> Result<Json<BoardNodeDTO>, ApiError> {
@@ -820,7 +827,7 @@ async fn update_board_node(
 }
 
 async fn remove_board_node(
-    State(state): State<AppState>,
+    state: LibState,
     Path((id, node_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     board::remove_node(&state.db, &id, &node_id).await?;
@@ -828,7 +835,7 @@ async fn remove_board_node(
 }
 
 async fn create_board_edge(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<CreateBoardEdgeRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<BoardEdgeDTO>), ApiError> {
@@ -838,7 +845,7 @@ async fn create_board_edge(
 }
 
 async fn delete_board_edge(
-    State(state): State<AppState>,
+    state: LibState,
     Path((id, edge_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     board::delete_edge(&state.db, &id, &edge_id).await?;
@@ -862,7 +869,7 @@ fn parse_search_request(body: &Bytes) -> Result<SearchRequest, ApiError> {
 
 /// `POST /api/search`。空 body 与 `{}` 等价：全部未删除素材。
 async fn search_assets(
-    State(state): State<AppState>,
+    state: LibState,
     body: Bytes,
 ) -> Result<Json<AssetListResponse>, ApiError> {
     let request = parse_search_request(&body)?;
@@ -880,7 +887,7 @@ async fn search_assets(
 /// `POST /api/search/ids`：只返回当前筛选命中的素材 id，供“按筛选全选”使用。
 /// 与 `/api/search` 共用同一套 WHERE 与空 body 兼容写法。
 async fn search_asset_ids(
-    State(state): State<AppState>,
+    state: LibState,
     body: Bytes,
 ) -> Result<Json<SearchIdsResponse>, ApiError> {
     let request = parse_search_request(&body)?;
@@ -899,14 +906,14 @@ async fn search_asset_ids(
 
 /// `GET /api/watch-roots`：按创建时间排序，前端直接展示。
 async fn list_watch_roots(
-    State(state): State<AppState>,
+    state: LibState,
 ) -> Result<Json<Vec<WatchRootDTO>>, ApiError> {
     Ok(Json(watcher::list_roots(&state.db).await?))
 }
 
 /// `POST /api/watch-roots`：路径校验 → 落库 → 立即挂载，成功返回 201。
 async fn create_watch_root(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<CreateWatchRootRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<WatchRootDTO>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -916,7 +923,7 @@ async fn create_watch_root(
 
 /// `DELETE /api/watch-roots/{id}`：只停监控，不动已入库素材，幂等返回 204。
 async fn delete_watch_root(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     watcher::remove_root(&state.watch, &id).await?;
@@ -931,7 +938,7 @@ struct SubfoldersQuery {
 
 /// `GET /api/watch-roots/{id}/subfolders`：按已入库路径聚合下一级子目录。
 async fn list_watch_subfolders(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     query: Result<Query<SubfoldersQuery>, QueryRejection>,
 ) -> Result<Json<Vec<WatchSubfolderDTO>>, ApiError> {
@@ -944,13 +951,13 @@ async fn list_watch_subfolders(
 // ============ 虚拟文件夹 ============
 
 async fn list_virtual_folder_tree(
-    State(state): State<AppState>,
+    state: LibState,
 ) -> Result<Json<Vec<VirtualFolderNodeDTO>>, ApiError> {
     Ok(Json(virtual_folder::list_tree(&state.db).await?))
 }
 
 async fn create_virtual_folder(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<CreateVirtualFolderRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<VirtualFolderDTO>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -959,7 +966,7 @@ async fn create_virtual_folder(
 }
 
 async fn update_virtual_folder(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<UpdateVirtualFolderRequest>, JsonRejection>,
 ) -> Result<Json<VirtualFolderDTO>, ApiError> {
@@ -970,7 +977,7 @@ async fn update_virtual_folder(
 }
 
 async fn delete_virtual_folder(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     virtual_folder::delete_folder(&state.db, &id).await?;
@@ -978,7 +985,7 @@ async fn delete_virtual_folder(
 }
 
 async fn add_virtual_folder_members(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<VirtualFolderMembersRequest>, JsonRejection>,
 ) -> Result<Json<VirtualFolderMembersResponse>, ApiError> {
@@ -989,7 +996,7 @@ async fn add_virtual_folder_members(
 }
 
 async fn remove_virtual_folder_members(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     payload: Result<Json<VirtualFolderMembersRequest>, JsonRejection>,
 ) -> Result<Json<VirtualFolderMembersResponse>, ApiError> {
@@ -1003,7 +1010,7 @@ async fn remove_virtual_folder_members(
 
 /// `POST /api/assets/links`：按网址幂等。新建 201，已收藏过返回 200 + `deduped=true`。
 async fn create_link(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<CreateLinkRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CreateWebAssetResponse>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -1018,7 +1025,7 @@ async fn create_link(
 
 /// `POST /api/assets/texts`：存一段选中文字，正文进 `description`。
 async fn create_text(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<CreateTextRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CreateWebAssetResponse>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
@@ -1033,11 +1040,18 @@ async fn create_text(
 
 /// `POST /api/assets/clips`：网页剪藏（正文 markdown + 图片落地，迭代 24）。
 async fn create_clip(
-    State(state): State<AppState>,
+    state: LibState,
     payload: Result<Json<CreateClipRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ClipCreateResponse>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
-    let response = web::create_clip(&state.db, &state.config, request).await?;
+    let response = web::create_clip(
+        &state.db,
+        &state.global,
+        &state.library.id,
+        &state.config,
+        request,
+    )
+    .await?;
     let status = if response.deduped {
         StatusCode::OK
     } else {
@@ -1051,13 +1065,15 @@ async fn create_clip(
 /// 请求体是原始 PNG，元信息（页面地址 / 标题 / 整页还是区域）走 query：
 /// 不套 JSON + base64 是为了省掉 33% 膨胀，而自定义请求头会多一次 preflight。
 async fn create_screenshot(
-    State(state): State<AppState>,
+    state: LibState,
     query: Result<Query<ScreenshotQuery>, QueryRejection>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<ScreenshotCreateResponse>), ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
     let response = screenshot::create_screenshot(
         &state.db,
+        &state.global,
+        &state.library.id,
         &state.config,
         query.kind.unwrap_or(CaptureKind::Page),
         query.page_url.as_deref(),
@@ -1076,7 +1092,7 @@ async fn create_screenshot(
 
 /// SSE：广播通道容量 256，落后的客户端只记 warn，不断流。
 async fn events(
-    State(state): State<AppState>,
+    state: LibState,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let receiver = state.events.subscribe();
     let stream = BroadcastStream::new(receiver).filter_map(|message| async move {

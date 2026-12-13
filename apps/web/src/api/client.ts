@@ -1,8 +1,38 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/lib/env";
+import { libraryPrefix } from "@/store/libraryStore";
 import type { ErrorResponse } from "./types";
 
 let baseUrlPromise: Promise<string> | undefined;
+
+/**
+ * 跨库共享的接口：**不能**带库前缀。
+ *
+ * 硬编码白名单（与 `apps/server/src/router.rs` 里不带 `{library_id}` 的那组路由对应）。
+ * 新增全局路由必须同步这里，否则请求会被拼成 `/{lib}/api/...` 而 404——
+ * 和「新增 HTTP 方法要同步 allow_methods」是同一类坑。
+ */
+const GLOBAL_PATHS = [
+  "/api/health",
+  "/api/libraries",
+  "/api/models",
+  "/api/tools",
+  "/api/collect",
+  "/api/downloads",
+  "/api/tasks",
+];
+
+function isGlobalPath(path: string): boolean {
+  return GLOBAL_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
+
+/** 给库内请求补上 `/{library_id}` 前缀；全局接口原样返回。 */
+export function withLibrary(path: string): string {
+  if (isGlobalPath(path)) {
+    return path;
+  }
+  return `${libraryPrefix()}${path}`;
+}
 
 /** 服务端返回的统一错误体。`code` 用于分支，`message` 可直接展示。 */
 export class ApiError extends Error {
@@ -87,7 +117,7 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
     headers["Content-Type"] = "application/json";
   }
 
-  const response = await fetch(`${baseUrl}${path}${buildQueryString(options.query)}`, {
+  const response = await fetch(`${baseUrl}${withLibrary(path)}${buildQueryString(options.query)}`, {
     method: options.method ?? "GET",
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -125,7 +155,7 @@ export async function apiFetchRaw<T>(
   },
 ): Promise<T> {
   const baseUrl = await getApiBaseUrl();
-  const response = await fetch(`${baseUrl}${path}${buildQueryString(options.query)}`, {
+  const response = await fetch(`${baseUrl}${withLibrary(path)}${buildQueryString(options.query)}`, {
     method: options.method ?? "POST",
     headers: {
       "Content-Type": options.contentType ?? "application/octet-stream",

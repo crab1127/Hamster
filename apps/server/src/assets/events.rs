@@ -31,6 +31,7 @@ pub struct ScanDonePayload {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalysisDonePayload {
+    pub library_id: String,
     pub asset_id: String,
     /// 直接用数据库里的原值（`thumbnail` / `hash_full`），前端按字符串匹配。
     pub job_type: String,
@@ -38,6 +39,7 @@ pub struct AnalysisDonePayload {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalysisFailedPayload {
+    pub library_id: String,
     pub asset_id: String,
     pub job_type: String,
     pub error: String,
@@ -111,6 +113,7 @@ mod tests {
         assert!(json.contains("\"state\":\"done\""), "{json}");
 
         let event = SseEvent::AnalysisFailed(AnalysisFailedPayload {
+            library_id: "lib1".into(),
             asset_id: "a1".into(),
             job_type: "thumbnail".into(),
             error: "boom".into(),

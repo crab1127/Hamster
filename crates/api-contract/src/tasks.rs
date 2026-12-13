@@ -85,6 +85,9 @@ pub struct TaskItemDTO {
     /// 在各自域里的主键：download 是 task id、scan 是 scan_id、analysis 是 job id、
     /// model / tool 是模型或工具 id。
     pub id: String,
+    /// 所属库；扫描 / 模型 / 工具等非库任务为空串。
+    #[serde(default)]
+    pub library_id: String,
     pub source: TaskSource,
     pub state: TaskState,
     /// 主标题：文件名 / 目录 / 素材名 / 模型名。

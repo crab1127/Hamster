@@ -29,6 +29,7 @@ pub(crate) const ASSET_COLUMNS: &str =
      a.channels, a.color_dominant, a.color_palette, a.platform_source, a.source_url, \
      a.rating, a.description, a.capture_kind, \
      CASE WHEN a.content IS NOT NULL AND a.content <> '' THEN 1 ELSE 0 END AS has_content, \
+     a.storage_mode, a.rel_path, a.source_path, \
      a.usage_status, a.created_at, a.updated_at, a.deleted_at";
 
 /// 浏览用的可见性条件：软删的不算，剪藏正文里的内联附件也不算（迭代 26）。
@@ -38,12 +39,11 @@ pub(crate) const ASSET_COLUMNS: &str =
 pub(crate) const VISIBLE_FILTER: &str = "a.deleted_at IS NULL AND a.attachment_of IS NULL";
 
 #[derive(Debug, Clone, Copy)]
-pub struct AssetListParams<'a> {
+pub struct AssetListParams {
     pub page_size: i64,
     pub offset: i64,
     pub sort: SortField,
     pub order: SortOrder,
-    pub project_id: Option<&'a str>,
 }
 
 /// 排序子句。列名来自枚举，不接受外部字符串，因此可以安全 `format!`。
@@ -71,32 +71,20 @@ fn placeholders(count: usize) -> String {
 
 pub async fn list_assets(
     db: &Db,
-    params: AssetListParams<'_>,
+    params: AssetListParams,
 ) -> anyhow::Result<(Vec<AssetRow>, i64)> {
-    let mut filter = format!(" WHERE {VISIBLE_FILTER}");
-    let mut binds: Vec<String> = Vec::new();
-
-    if let Some(project_id) = params.project_id {
-        filter.push_str(" AND a.id IN (SELECT asset_id FROM asset_projects WHERE project_id = ?)");
-        binds.push(project_id.to_string());
-    }
+    let filter = format!(" WHERE {VISIBLE_FILTER}");
 
     let count_sql = format!("SELECT COUNT(*) FROM assets a{filter}");
-    let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
-    for value in &binds {
-        count_query = count_query.bind(value);
-    }
-    let total = count_query.fetch_one(db.pool()).await?;
+    let total = sqlx::query_scalar::<_, i64>(&count_sql)
+        .fetch_one(db.pool())
+        .await?;
 
     let items_sql = format!(
         "SELECT {ASSET_COLUMNS} FROM assets a{filter} ORDER BY {} LIMIT ? OFFSET ?",
         order_clause(params.sort, params.order)
     );
-    let mut items_query = sqlx::query_as::<_, AssetRow>(&items_sql);
-    for value in &binds {
-        items_query = items_query.bind(value);
-    }
-    let items = items_query
+    let items = sqlx::query_as::<_, AssetRow>(&items_sql)
         .bind(params.page_size)
         .bind(params.offset)
         .fetch_all(db.pool())
@@ -152,41 +140,16 @@ pub async fn load_tags_for_assets(
     Ok(result)
 }
 
-/// 素材 → 项目 ID 列表。
-pub async fn load_projects_for_assets(
-    db: &Db,
-    ids: &[String],
-) -> anyhow::Result<HashMap<String, Vec<String>>> {
-    let mut result: HashMap<String, Vec<String>> = HashMap::new();
-    if ids.is_empty() {
-        return Ok(result);
-    }
-
-    let sql = format!(
-        "SELECT asset_id, project_id FROM asset_projects WHERE asset_id IN ({})",
-        placeholders(ids.len())
-    );
-    let mut query = sqlx::query_as::<_, (String, String)>(&sql);
-    for id in ids {
-        query = query.bind(id);
-    }
-
-    for (asset_id, project_id) in query.fetch_all(db.pool()).await? {
-        result.entry(asset_id).or_default().push(project_id);
-    }
-    Ok(result)
-}
-
-/// 哪些素材已经有缩略图行。
+/// 哪些素材已经有缩略图（迭代 46：缩略图内联进 assets 单张）。
 ///
-/// 判断依据是 `thumbnails` 表而不是磁盘：列表刷新后状态才和缩略图接口一致。
+/// 判断依据是 `assets.thumbnail_path` 非空，而不是磁盘：列表刷新后状态才和缩略图接口一致。
 pub async fn assets_with_thumbnail(db: &Db, ids: &[String]) -> anyhow::Result<HashSet<String>> {
     if ids.is_empty() {
         return Ok(HashSet::new());
     }
 
     let sql = format!(
-        "SELECT DISTINCT asset_id FROM thumbnails WHERE asset_id IN ({})",
+        "SELECT id FROM assets WHERE thumbnail_path IS NOT NULL AND thumbnail_path <> '' AND id IN ({})",
         placeholders(ids.len())
     );
     let mut query = sqlx::query_scalar::<_, String>(&sql);
@@ -197,19 +160,30 @@ pub async fn assets_with_thumbnail(db: &Db, ids: &[String]) -> anyhow::Result<Ha
     Ok(query.fetch_all(db.pool()).await?.into_iter().collect())
 }
 
+/// 读素材的唯一缩略图（迭代 46）。`size_type` 参数仅为兼容旧调用保留，已忽略。
 pub async fn thumbnail_row(
     db: &Db,
     asset_id: &str,
-    size_type: &str,
+    _size_type: &str,
 ) -> anyhow::Result<Option<ThumbnailRow>> {
-    Ok(sqlx::query_as::<_, ThumbnailRow>(
-        "SELECT id, asset_id, size_type, width, height, format, file_path, created_at
-         FROM thumbnails WHERE asset_id = ? AND size_type = ?",
+    let row: Option<(String, Option<i64>, Option<i64>, String)> = sqlx::query_as(
+        "SELECT id, thumbnail_width, thumbnail_height, thumbnail_path
+         FROM assets WHERE id = ? AND thumbnail_path IS NOT NULL AND thumbnail_path <> ''",
     )
     .bind(asset_id)
-    .bind(size_type)
     .fetch_optional(db.pool())
-    .await?)
+    .await?;
+
+    Ok(row.map(
+        |(asset_id, width, height, file_path)| ThumbnailRow {
+            asset_id,
+            size_type: "large".to_string(),
+            width: width.unwrap_or(0) as i32,
+            height: height.unwrap_or(0) as i32,
+            format: "webp".to_string(),
+            file_path,
+        },
+    ))
 }
 
 /// `platform_source` 归一化：trim 后为空 = 清空（`Some(None)`），超长报 400。
@@ -436,7 +410,13 @@ pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Res
 /// 软删：`deleted_at` + 摘 FTS 行 + 删缩略图（行与文件）+ 撤回排队任务。
 ///
 /// `delete_file = true` 时才删源文件；删除失败只记日志，接口仍按成功返回。
-pub async fn delete_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), ApiError> {
+pub async fn delete_asset(
+    db: &Db,
+    global: &Db,
+    library_id: &str,
+    id: &str,
+    delete_file: bool,
+) -> Result<(), ApiError> {
     let existing: Option<(String, String, Option<String>)> =
         sqlx::query_as("SELECT file_path, asset_kind, deleted_at FROM assets WHERE id = ?")
             .bind(id)
@@ -453,6 +433,7 @@ pub async fn delete_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), Ap
     }
 
     let thumbnail_paths = soft_delete_row(db, id).await?;
+    let _ = crate::assets::analysis::delete_active_jobs_for_asset(global, library_id, id).await;
     remove_files(&thumbnail_paths).await;
 
     // 链接的 file_path 是 URL、摘录是空串：都不是磁盘文件，别去删。
@@ -470,7 +451,12 @@ pub async fn delete_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), Ap
 /// 按路径软删，供文件夹监控使用（磁盘上的文件已经没了，不删源文件）。
 ///
 /// 返回被软删的 `asset_id`；路径没有对应记录（或已软删）时返回 `None`，不算错误。
-pub async fn soft_delete_by_path(db: &Db, file_path: &str) -> anyhow::Result<Option<String>> {
+pub async fn soft_delete_by_path(
+    db: &Db,
+    global: &Db,
+    library_id: &str,
+    file_path: &str,
+) -> anyhow::Result<Option<String>> {
     let existing: Option<(String,)> =
         sqlx::query_as("SELECT id FROM assets WHERE file_path = ? AND deleted_at IS NULL")
             .bind(file_path)
@@ -482,8 +468,58 @@ pub async fn soft_delete_by_path(db: &Db, file_path: &str) -> anyhow::Result<Opt
     };
 
     let thumbnail_paths = soft_delete_row(db, &asset_id).await?;
+    let _ = crate::assets::analysis::delete_active_jobs_for_asset(global, library_id, &asset_id).await;
     remove_files(&thumbnail_paths).await;
     Ok(Some(asset_id))
+}
+
+/// 搬库后重定位：把位于旧库根下的绝对路径前缀换成新库根（迭代 40 / D-091）。
+///
+/// 处理 assets.file_path / assets.thumbnail_path / asset_subtitles.file_path 三类绝对路径。
+/// `reference` 素材在库外，前缀不匹配 → 天然不动，正好符合“真实文件夹忽略”的约定。
+///
+/// 前缀比较带结尾分隔符，避免 `D:\\lib` 误伤 `D:\\lib2`。
+pub async fn rebase_library_paths(
+    db: &Db,
+    old_root: &str,
+    new_root: &str,
+) -> anyhow::Result<u64> {
+    let sep = std::path::MAIN_SEPARATOR;
+    let old_prefix = format!("{}{sep}", old_root.trim_end_matches(['/', '\\']));
+    let new_prefix = format!("{}{sep}", new_root.trim_end_matches(['/', '\\']));
+    if old_prefix == new_prefix {
+        return Ok(0);
+    }
+
+    // (表, 列)：缩略图内联后从 thumbnails 表改为 assets.thumbnail_path。
+    let targets = [
+        ("assets", "file_path"),
+        ("assets", "thumbnail_path"),
+        ("asset_subtitles", "file_path"),
+    ];
+    let mut affected = 0u64;
+
+    for (table, column) in targets {
+        let statement = format!(
+            "UPDATE {table}
+             SET {column} = ?1 || substr({column}, length(?2) + 1)
+             WHERE substr({column}, 1, length(?2)) = ?2"
+        );
+        let old = old_prefix.clone();
+        let new = new_prefix.clone();
+        let count = db
+            .write(move |pool| async move {
+                let result = sqlx::query(&statement)
+                    .bind(&new)
+                    .bind(&old)
+                    .execute(&pool)
+                    .await?;
+                Ok(result.rows_affected() as u64)
+            })
+            .await?;
+        affected += count;
+    }
+    Ok(affected)
 }
 
 /// 软删的写事务部分，单条删除与监控删除共用。返回需要物理删除的缩略图文件。
@@ -503,23 +539,20 @@ async fn soft_delete_row(db: &Db, asset_id: &str) -> anyhow::Result<Vec<String>>
         // 软删必须摘掉 FTS 行，否则 MATCH 命中后 JOIN 落空。
         search::remove_from_fts_in(&pool, &asset_id).await?;
 
-        // 排队中的任务已无意义，别让 worker 给已删素材生成缩略图。
+        // analysis_jobs 在全局库，由调用方按 library_id 清理。
+
+        // 迭代 46：缩略图内联进 assets，软删时取出路径后清空该列。
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT thumbnail_path FROM assets WHERE id = ? AND thumbnail_path IS NOT NULL")
+                .bind(&asset_id)
+                .fetch_all(&pool)
+                .await?;
         sqlx::query(
-            "DELETE FROM analysis_jobs WHERE asset_id = ? AND state IN ('pending', 'running')",
+            "UPDATE assets SET thumbnail_path = NULL, thumbnail_width = NULL, thumbnail_height = NULL WHERE id = ?",
         )
         .bind(&asset_id)
         .execute(&pool)
         .await?;
-
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT file_path FROM thumbnails WHERE asset_id = ?")
-                .bind(&asset_id)
-                .fetch_all(&pool)
-                .await?;
-        sqlx::query("DELETE FROM thumbnails WHERE asset_id = ?")
-            .bind(&asset_id)
-            .execute(&pool)
-            .await?;
 
         // 字幕侧车一并摘掉（迭代 21 / D-066）：回收站还原时不恢复字幕，
         // 但检索命中不能落到已删素材上。

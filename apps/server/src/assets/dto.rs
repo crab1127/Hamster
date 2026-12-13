@@ -2,7 +2,7 @@
 //!
 //! 跨端传输的请求/响应一律定义在 `hdm_api_contract`，这里只放服务端自用的参数。
 
-use hdm_api_contract::{AssetDTO, AssetKind, CaptureKind, TagDTO};
+use hdm_api_contract::{AssetDTO, AssetKind, CaptureKind, StorageMode, TagDTO};
 
 use crate::db::Db;
 
@@ -29,12 +29,11 @@ impl Pagination {
 
 /// 把数据库行与关联数据组装成跨端 DTO。
 ///
-/// `tags` / `projects` 由调用方批量查好后传入（禁止在这里逐条查库），
+/// `tags` 由调用方批量查好后传入（禁止在这里逐条查库），
 /// `has_thumbnail` 以 `thumbnails` 表是否有行为准。
 pub fn asset_dto(
     row: &AssetRow,
     tags: Vec<TagDTO>,
-    projects: Vec<String>,
     has_thumbnail: bool,
 ) -> AssetDTO {
     AssetDTO {
@@ -42,6 +41,7 @@ pub fn asset_dto(
         kind: AssetKind::from_db(&row.asset_kind),
         file_path: row.file_path.clone(),
         file_name: row.file_name.clone(),
+        storage_mode: StorageMode::from_db(&row.storage_mode),
         extension: row.extension.clone(),
         mime_type: row.mime_type.clone(),
         file_size: row.file_size,
@@ -64,7 +64,6 @@ pub fn asset_dto(
         capture_kind: CaptureKind::from_db(row.capture_kind.as_deref()),
         usage_status: row.usage_status,
         tags,
-        projects,
         has_thumbnail,
         created_at: row.created_at.clone(),
         updated_at: row.updated_at.clone(),
@@ -88,11 +87,10 @@ fn parse_palette(raw: Option<&str>) -> Vec<String> {
     }
 }
 
-/// 批量查标签/项目/缩略图状态后再组装，列表与搜索共用，避免 N+1。
+/// 批量查标签/缩略图状态后再组装，列表与搜索共用，避免 N+1。
 pub async fn load_asset_dtos(db: &Db, rows: &[AssetRow]) -> anyhow::Result<Vec<AssetDTO>> {
     let ids = rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
     let tags = db::load_tags_for_assets(db, &ids).await?;
-    let projects = db::load_projects_for_assets(db, &ids).await?;
     let with_thumbnail = db::assets_with_thumbnail(db, &ids).await?;
 
     Ok(rows
@@ -101,7 +99,6 @@ pub async fn load_asset_dtos(db: &Db, rows: &[AssetRow]) -> anyhow::Result<Vec<A
             asset_dto(
                 row,
                 tags.get(&row.id).cloned().unwrap_or_default(),
-                projects.get(&row.id).cloned().unwrap_or_default(),
                 with_thumbnail.contains(&row.id),
             )
         })

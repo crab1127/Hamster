@@ -17,12 +17,39 @@ export interface ErrorResponse {
   error: ErrorBody;
 }
 
+// ============ 物理多库 ============
+export interface LibraryDTO {
+  id: string;
+  name: string;
+  root: string;
+  last_opened: string;
+  current: boolean;
+}
+
+export interface LibraryListResponse {
+  libraries: LibraryDTO[];
+  current_id?: string;
+}
+
+export interface CreateLibraryRequest {
+  name: string;
+  root: string;
+}
+
+export interface CreateLibraryResponse {
+  library: LibraryDTO;
+}
+
 // ============ 扫描 ============
 export type ScanState = "running" | "done" | "failed" | "cancelled";
 
+/** 添加文件夹/文件时的存储策略：原地索引 / 复制进库 / 移动进库。 */
+export type ScanMode = "index" | "copy" | "move" | "auto";
+
 export interface ScanRequest {
   paths: string[];
-  project_id?: string;
+  /** 缺省为原地索引；复制/移动会把文件拷进库内。 */
+  mode?: ScanMode;
 }
 
 export interface ScanResponse {
@@ -110,6 +137,14 @@ export type AssetKind = "file" | "link" | "text";
  */
 export type CaptureKind = "page" | "region";
 
+/**
+ * 存储归属：回答「搬库时这个素材跟不跟着走」（等价于服务端 `StorageMode`）。
+ *
+ * - `reference`：原地索引外部文件夹里的文件，库里只存路径，搬库时不动；
+ * - `managed`：复制/移动进库（或导入、截图、下载）的副本，随库搬迁。
+ */
+export type StorageMode = "reference" | "managed";
+
 export interface AssetDTO {
   id: string;
   /** 缺省按 file 处理（老数据没有这个字段）。 */
@@ -117,6 +152,8 @@ export interface AssetDTO {
   /** file 时是磁盘路径，link 时是网址，text 时是空串。 */
   file_path: string;
   file_name: string;
+  /** 缺省按 reference 处理：链接/摘录没有文件，不算托管。 */
+  storage_mode?: StorageMode;
   extension?: string;
   mime_type?: string;
   file_size?: number;
@@ -149,7 +186,6 @@ export interface AssetDTO {
   capture_kind?: CaptureKind;
   usage_status: number;
   tags: TagDTO[];
-  projects: string[];
   has_thumbnail: boolean;
   created_at: string;
   updated_at: string;
@@ -181,7 +217,6 @@ export interface AssetListQuery {
   page_size?: number;
   sort?: SortField;
   order?: SortOrder;
-  project_id?: string;
 }
 
 export interface UpdateAssetRequest {
@@ -260,13 +295,54 @@ export interface FilterCondition {
 // 节点模型对齐 Obsidian Canvas / JSON Canvas：
 // `type` 只有四种，坐标与尺寸都显式存储，前端与服务端都不做自动布局。
 
+/** 节点类型：与 JSON Canvas 一致，只有这四种。 */
+export type BoardNodeType = "text" | "file" | "link" | "group";
+
+/** 连线锚点：节点的四条边。 */
+export type BoardEdgeSide = "top" | "right" | "bottom" | "left";
+/** 连线端点样式。 */
+export type BoardEdgeEnd = "none" | "arrow";
+
 export interface BoardDTO {
   id: string;
   name: string;
+  /** 画板描述，可空串。 */
+  description: string;
   /** 节点数（不含 group 分组框）。 */
   item_count: number;
   created_at: string;
   updated_at: string;
+}
+
+/** 存进 boards.content 的画布文档（nodes + edges）。 */
+export interface BoardContent {
+  nodes: BoardContentNode[];
+  edges: BoardContentEdge[];
+}
+
+export interface BoardContentNode {
+  id: string;
+  type: BoardNodeType;
+  text?: string;
+  asset_id?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  z?: number;
+  color?: string;
+}
+
+export interface BoardContentEdge {
+  id: string;
+  source_node_id: string;
+  target_node_id: string;
+  from_side?: BoardEdgeSide;
+  to_side?: BoardEdgeSide;
+  from_end?: BoardEdgeEnd;
+  to_end?: BoardEdgeEnd;
+  label?: string;
+  color?: string;
 }
 
 /** 节点引用的素材摘要：画布渲染用，随节点一起返回。 */
@@ -280,14 +356,6 @@ export interface BoardAssetSummary {
   has_thumbnail: boolean;
   source_url?: string;
 }
-
-/** 节点类型：与 JSON Canvas 一致，只有这四种。 */
-export type BoardNodeType = "text" | "file" | "link" | "group";
-
-/** 连线锚点：节点的四条边。 */
-export type BoardEdgeSide = "top" | "right" | "bottom" | "left";
-/** 连线端点样式。 */
-export type BoardEdgeEnd = "none" | "arrow";
 
 export interface BoardNodeDTO {
   id: string;
@@ -325,10 +393,14 @@ export interface BoardDetailDTO {
 
 export interface CreateBoardRequest {
   name: string;
+  description?: string;
 }
 
 export interface UpdateBoardRequest {
   name?: string;
+  description?: string;
+  /** 整份画布 JSON；传了就整表替换 content。 */
+  content?: BoardContent;
 }
 
 /** 新建节点：text 传 text，file / link 传 asset_id。 */
@@ -601,6 +673,8 @@ export type DownloadState =
 
 export interface DownloadTaskDTO {
   id: string;
+  /** 目标资源库 */
+  library_id: string;
   source: string;
   provider?: string;
   video_id?: string;
@@ -627,6 +701,8 @@ export interface DownloadTaskDTO {
 }
 
 export interface CreateDownloadRequest {
+  /** 目标库；缺省用默认采集库 */
+  library_id?: string;
   url?: string;
   video_id?: string;
   provider?: string;
@@ -642,6 +718,8 @@ export interface CreateDownloadRequest {
 }
 
 export interface ResolveDownloadRequest {
+  /** 目标库；缺省用默认采集库 */
+  library_id?: string;
   url: string;
   quality?: string;
 }
@@ -657,6 +735,8 @@ export interface ResolveDownloadResponse {
 }
 
 export interface CreateDirectDownloadsRequest {
+  /** 目标库；缺省用默认采集库 */
+  library_id?: string;
   urls: string[];
 }
 
@@ -861,6 +941,8 @@ export type TaskState = "waiting" | "running" | "failed";
 export interface TaskItemDTO {
   /** 各自域里的主键：download 是 task id、scan 是 scan_id、analysis 是 job id。 */
   id: string;
+  /** 所属资源库；扫描/模型/工具等非库任务为空串。 */
+  library_id?: string;
   source: TaskSource;
   state: TaskState;
   title: string;

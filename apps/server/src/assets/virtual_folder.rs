@@ -1,4 +1,7 @@
-//! 虚拟文件夹 CRUD 与成员映射（迭代 12）。
+//! 虚拟文件夹 CRUD 与成员映射。
+//!
+//! 树结构存 `virtual_folder_tree.content` 的扁平 `nodes[]`；
+//! 素材归属仍在 `asset_folder_members`，供搜索 SQL 使用。
 
 use std::collections::{HashMap, HashSet};
 
@@ -6,9 +9,27 @@ use hdm_api_contract::{
     CreateVirtualFolderRequest, UpdateVirtualFolderRequest, VirtualFolderDTO,
     VirtualFolderMembersRequest, VirtualFolderMembersResponse, VirtualFolderNodeDTO,
 };
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{db::Db, error::ApiError, utils::now_rfc3339};
+
+/// 持久化节点（无 children；侧栏响应再组装成树）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredFolderNode {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
+    name: String,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct VirtualFolderTreeDoc {
+    #[serde(default)]
+    nodes: Vec<StoredFolderNode>,
+}
 
 fn normalize_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.trim().to_string();
@@ -19,6 +40,56 @@ fn normalize_name(raw: &str) -> Result<String, ApiError> {
         return Err(ApiError::InvalidRequest("文件夹名称过长".to_string()));
     }
     Ok(name)
+}
+
+fn parse_doc(raw: &str) -> Result<VirtualFolderTreeDoc, ApiError> {
+    if raw.trim().is_empty() {
+        return Ok(VirtualFolderTreeDoc::default());
+    }
+    serde_json::from_str(raw).map_err(|e| {
+        ApiError::Internal(anyhow::anyhow!("虚拟文件夹树 JSON 损坏: {e}"))
+    })
+}
+
+fn serialize_doc(doc: &VirtualFolderTreeDoc) -> Result<String, ApiError> {
+    serde_json::to_string(doc).map_err(|e| {
+        ApiError::Internal(anyhow::anyhow!("序列化虚拟文件夹树失败: {e}"))
+    })
+}
+
+async fn load_doc(db: &Db) -> Result<(VirtualFolderTreeDoc, String), ApiError> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT content, updated_at FROM virtual_folder_tree WHERE id = 1")
+            .fetch_optional(db.pool())
+            .await
+            .map_err(anyhow::Error::from)?;
+    let Some((content, updated_at)) = row else {
+        return Err(ApiError::Internal(anyhow::anyhow!(
+            "virtual_folder_tree 单例行缺失"
+        )));
+    };
+    Ok((parse_doc(&content)?, updated_at))
+}
+
+async fn save_doc(db: &Db, doc: &VirtualFolderTreeDoc, updated_at: &str) -> Result<(), ApiError> {
+    let content = serialize_doc(doc)?;
+    let bind_content = content.clone();
+    let bind_updated = updated_at.to_string();
+    db.write(move |pool| async move {
+        let result = sqlx::query(
+            "UPDATE virtual_folder_tree SET content = ?, updated_at = ? WHERE id = 1",
+        )
+        .bind(&bind_content)
+        .bind(&bind_updated)
+        .execute(&pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            anyhow::bail!("virtual_folder_tree 单例行缺失");
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(())
 }
 
 async fn asset_counts(db: &Db) -> anyhow::Result<HashMap<String, i64>> {
@@ -32,68 +103,39 @@ async fn asset_counts(db: &Db) -> anyhow::Result<HashMap<String, i64>> {
     Ok(rows.into_iter().collect())
 }
 
-async fn ensure_folder_exists(db: &Db, id: &str) -> Result<(), ApiError> {
-    let found: Option<(String,)> = sqlx::query_as("SELECT id FROM virtual_folders WHERE id = ?")
-        .bind(id)
-        .fetch_optional(db.pool())
-        .await
-        .map_err(anyhow::Error::from)?;
-    if found.is_none() {
+fn find_node<'a>(doc: &'a VirtualFolderTreeDoc, id: &str) -> Option<&'a StoredFolderNode> {
+    doc.nodes.iter().find(|n| n.id == id)
+}
+
+fn find_node_mut<'a>(
+    doc: &'a mut VirtualFolderTreeDoc,
+    id: &str,
+) -> Option<&'a mut StoredFolderNode> {
+    doc.nodes.iter_mut().find(|n| n.id == id)
+}
+
+fn ensure_folder_in_doc(doc: &VirtualFolderTreeDoc, id: &str) -> Result<(), ApiError> {
+    if find_node(doc, id).is_none() {
         return Err(ApiError::InvalidRequest("虚拟文件夹不存在".to_string()));
     }
     Ok(())
 }
 
-async fn sibling_name_taken(
-    db: &Db,
+fn sibling_name_taken(
+    doc: &VirtualFolderTreeDoc,
     parent_id: Option<&str>,
     name: &str,
     exclude_id: Option<&str>,
-) -> Result<bool, ApiError> {
-    let row: Option<(String,)> = match (parent_id, exclude_id) {
-        (Some(parent), Some(exclude)) => {
-            sqlx::query_as(
-                "SELECT id FROM virtual_folders WHERE parent_id = ? AND name = ? AND id <> ? LIMIT 1",
-            )
-            .bind(parent)
-            .bind(name)
-            .bind(exclude)
-            .fetch_optional(db.pool())
-            .await
-        }
-        (Some(parent), None) => {
-            sqlx::query_as(
-                "SELECT id FROM virtual_folders WHERE parent_id = ? AND name = ? LIMIT 1",
-            )
-            .bind(parent)
-            .bind(name)
-            .fetch_optional(db.pool())
-            .await
-        }
-        (None, Some(exclude)) => {
-            sqlx::query_as(
-                "SELECT id FROM virtual_folders WHERE parent_id IS NULL AND name = ? AND id <> ? LIMIT 1",
-            )
-            .bind(name)
-            .bind(exclude)
-            .fetch_optional(db.pool())
-            .await
-        }
-        (None, None) => {
-            sqlx::query_as(
-                "SELECT id FROM virtual_folders WHERE parent_id IS NULL AND name = ? LIMIT 1",
-            )
-            .bind(name)
-            .fetch_optional(db.pool())
-            .await
-        }
-    }
-    .map_err(anyhow::Error::from)?;
-    Ok(row.is_some())
+) -> bool {
+    doc.nodes.iter().any(|n| {
+        n.parent_id.as_deref() == parent_id
+            && n.name == name
+            && exclude_id.is_none_or(|ex| n.id != ex)
+    })
 }
 
 /// 防止把节点挂到自己的子孙下。
-async fn would_create_cycle(db: &Db, id: &str, new_parent: &str) -> Result<bool, ApiError> {
+fn would_create_cycle(doc: &VirtualFolderTreeDoc, id: &str, new_parent: &str) -> Result<bool, ApiError> {
     if id == new_parent {
         return Ok(true);
     }
@@ -107,39 +149,53 @@ async fn would_create_cycle(db: &Db, id: &str, new_parent: &str) -> Result<bool,
         if cursor == id {
             return Ok(true);
         }
-        let parent: Option<(Option<String>,)> =
-            sqlx::query_as("SELECT parent_id FROM virtual_folders WHERE id = ?")
-                .bind(&cursor)
-                .fetch_optional(db.pool())
-                .await
-                .map_err(anyhow::Error::from)?;
-        current = parent.and_then(|(p,)| p);
+        current = find_node(doc, &cursor).and_then(|n| n.parent_id.clone());
     }
     Ok(false)
 }
 
-pub async fn list_tree(db: &Db) -> Result<Vec<VirtualFolderNodeDTO>, ApiError> {
-    let rows: Vec<(String, Option<String>, String, String, String)> = sqlx::query_as(
-        "SELECT id, parent_id, name, created_at, updated_at FROM virtual_folders
-         ORDER BY name COLLATE NOCASE, id",
-    )
-    .fetch_all(db.pool())
-    .await
-    .map_err(anyhow::Error::from)?;
-    let counts = asset_counts(db).await?;
+/// 收集某节点及其全部子孙 id（含自身）。
+fn collect_subtree_ids(doc: &VirtualFolderTreeDoc, root_id: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    ids.insert(root_id.to_string());
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for n in &doc.nodes {
+            if let Some(parent) = n.parent_id.as_deref() {
+                if ids.contains(parent) && ids.insert(n.id.clone()) {
+                    changed = true;
+                }
+            }
+        }
+    }
+    ids
+}
 
+fn build_api_tree(
+    doc: &VirtualFolderTreeDoc,
+    counts: &HashMap<String, i64>,
+) -> Vec<VirtualFolderNodeDTO> {
     let mut by_parent: HashMap<Option<String>, Vec<VirtualFolderNodeDTO>> = HashMap::new();
-    for (id, parent_id, name, created_at, updated_at) in rows {
-        let asset_count = counts.get(&id).copied().unwrap_or(0);
+    let mut nodes: Vec<StoredFolderNode> = doc.nodes.clone();
+    nodes.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    for n in nodes {
+        let asset_count = counts.get(&n.id).copied().unwrap_or(0);
         by_parent
-            .entry(parent_id.clone())
+            .entry(n.parent_id.clone())
             .or_default()
             .push(VirtualFolderNodeDTO {
-                id,
-                parent_id,
-                name,
-                created_at,
-                updated_at,
+                id: n.id,
+                parent_id: n.parent_id,
+                name: n.name,
+                created_at: n.created_at,
+                updated_at: n.updated_at,
                 asset_count,
                 children: Vec::new(),
             });
@@ -156,7 +212,13 @@ pub async fn list_tree(db: &Db) -> Result<Vec<VirtualFolderNodeDTO>, ApiError> {
         nodes
     }
 
-    Ok(attach(None, &mut by_parent))
+    attach(None, &mut by_parent)
+}
+
+pub async fn list_tree(db: &Db) -> Result<Vec<VirtualFolderNodeDTO>, ApiError> {
+    let (doc, _) = load_doc(db).await?;
+    let counts = asset_counts(db).await?;
+    Ok(build_api_tree(&doc, &counts))
 }
 
 pub async fn create_folder(
@@ -164,36 +226,25 @@ pub async fn create_folder(
     request: CreateVirtualFolderRequest,
 ) -> Result<VirtualFolderDTO, ApiError> {
     let name = normalize_name(&request.name)?;
+    let (mut doc, _) = load_doc(db).await?;
     if let Some(parent_id) = request.parent_id.as_deref() {
-        ensure_folder_exists(db, parent_id).await?;
+        ensure_folder_in_doc(&doc, parent_id)?;
     }
-    if sibling_name_taken(db, request.parent_id.as_deref(), &name, None).await? {
+    if sibling_name_taken(&doc, request.parent_id.as_deref(), &name, None) {
         return Err(ApiError::InvalidRequest("同级已有同名文件夹".to_string()));
     }
 
     let id = Uuid::now_v7().to_string();
     let now = now_rfc3339();
     let parent_id = request.parent_id.clone();
-    let insert_id = id.clone();
-    let insert_name = name.clone();
-    let insert_now = now.clone();
-    let insert_parent = parent_id.clone();
-
-    db.write(move |pool| async move {
-        sqlx::query(
-            "INSERT INTO virtual_folders (id, parent_id, name, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(&insert_id)
-        .bind(&insert_parent)
-        .bind(&insert_name)
-        .bind(&insert_now)
-        .bind(&insert_now)
-        .execute(&pool)
-        .await?;
-        Ok(())
-    })
-    .await?;
+    doc.nodes.push(StoredFolderNode {
+        id: id.clone(),
+        parent_id: parent_id.clone(),
+        name: name.clone(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    });
+    save_doc(db, &doc, &now).await?;
 
     Ok(VirtualFolderDTO {
         id,
@@ -210,17 +261,13 @@ pub async fn update_folder(
     id: &str,
     request: UpdateVirtualFolderRequest,
 ) -> Result<VirtualFolderDTO, ApiError> {
-    let existing: Option<(Option<String>, String, String, String)> = sqlx::query_as(
-        "SELECT parent_id, name, created_at, updated_at FROM virtual_folders WHERE id = ?",
-    )
-    .bind(id)
-    .fetch_optional(db.pool())
-    .await
-    .map_err(anyhow::Error::from)?;
-
-    let Some((mut parent_id, mut name, created_at, _)) = existing else {
+    let (mut doc, _) = load_doc(db).await?;
+    let Some(existing) = find_node(&doc, id).cloned() else {
         return Err(ApiError::InvalidRequest("虚拟文件夹不存在".to_string()));
     };
+
+    let mut parent_id = existing.parent_id.clone();
+    let mut name = existing.name.clone();
 
     if let Some(next_name) = request.name.as_deref() {
         name = normalize_name(next_name)?;
@@ -228,8 +275,8 @@ pub async fn update_folder(
 
     if let Some(next_parent) = request.parent_id {
         if let Some(ref parent) = next_parent {
-            ensure_folder_exists(db, parent).await?;
-            if would_create_cycle(db, id, parent).await? {
+            ensure_folder_in_doc(&doc, parent)?;
+            if would_create_cycle(&doc, id, parent)? {
                 return Err(ApiError::InvalidRequest(
                     "不能把文件夹移动到自己的子文件夹下".to_string(),
                 ));
@@ -238,28 +285,17 @@ pub async fn update_folder(
         parent_id = next_parent;
     }
 
-    if sibling_name_taken(db, parent_id.as_deref(), &name, Some(id)).await? {
+    if sibling_name_taken(&doc, parent_id.as_deref(), &name, Some(id)) {
         return Err(ApiError::InvalidRequest("同级已有同名文件夹".to_string()));
     }
 
     let now = now_rfc3339();
-    let bind_id = id.to_string();
-    let bind_parent = parent_id.clone();
-    let bind_name = name.clone();
-    let bind_now = now.clone();
-    db.write(move |pool| async move {
-        sqlx::query(
-            "UPDATE virtual_folders SET parent_id = ?, name = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(&bind_parent)
-        .bind(&bind_name)
-        .bind(&bind_now)
-        .bind(&bind_id)
-        .execute(&pool)
-        .await?;
-        Ok(())
-    })
-    .await?;
+    let node = find_node_mut(&mut doc, id).expect("上面已确认存在");
+    node.parent_id = parent_id.clone();
+    node.name = name.clone();
+    node.updated_at = now.clone();
+    let created_at = node.created_at.clone();
+    save_doc(db, &doc, &now).await?;
 
     let counts = asset_counts(db).await?;
     Ok(VirtualFolderDTO {
@@ -273,14 +309,35 @@ pub async fn update_folder(
 }
 
 pub async fn delete_folder(db: &Db, id: &str) -> Result<(), ApiError> {
-    ensure_folder_exists(db, id).await?;
-    let bind_id = id.to_string();
+    let (mut doc, _) = load_doc(db).await?;
+    ensure_folder_in_doc(&doc, id)?;
+
+    let remove_ids = collect_subtree_ids(&doc, id);
+    doc.nodes.retain(|n| !remove_ids.contains(&n.id));
+    let now = now_rfc3339();
+    let content = serialize_doc(&doc)?;
+    let folder_ids: Vec<String> = remove_ids.into_iter().collect();
+
     db.write(move |pool| async move {
-        // ON DELETE CASCADE 会清子孙与 members。
-        sqlx::query("DELETE FROM virtual_folders WHERE id = ?")
-            .bind(&bind_id)
-            .execute(&pool)
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE virtual_folder_tree SET content = ?, updated_at = ? WHERE id = 1")
+            .bind(&content)
+            .bind(&now)
+            .execute(&mut *tx)
             .await?;
+
+        if !folder_ids.is_empty() {
+            let mut qb =
+                sqlx::QueryBuilder::new("DELETE FROM asset_folder_members WHERE folder_id IN (");
+            let mut separated = qb.separated(", ");
+            for fid in &folder_ids {
+                separated.push_bind(fid.clone());
+            }
+            separated.push_unseparated(")");
+            qb.build().execute(&mut *tx).await?;
+        }
+
+        tx.commit().await?;
         Ok(())
     })
     .await?;
@@ -292,7 +349,8 @@ pub async fn add_members(
     folder_id: &str,
     request: VirtualFolderMembersRequest,
 ) -> Result<VirtualFolderMembersResponse, ApiError> {
-    ensure_folder_exists(db, folder_id).await?;
+    let (doc, _) = load_doc(db).await?;
+    ensure_folder_in_doc(&doc, folder_id)?;
     let mut ids: Vec<String> = request
         .asset_ids
         .into_iter()
@@ -358,7 +416,8 @@ pub async fn remove_members(
     folder_id: &str,
     request: VirtualFolderMembersRequest,
 ) -> Result<VirtualFolderMembersResponse, ApiError> {
-    ensure_folder_exists(db, folder_id).await?;
+    let (doc, _) = load_doc(db).await?;
+    ensure_folder_in_doc(&doc, folder_id)?;
     let ids: Vec<String> = request
         .asset_ids
         .into_iter()
@@ -469,11 +528,10 @@ mod tests {
 
         delete_folder(&db, &root.id).await.unwrap();
         assert!(list_tree(&db).await.unwrap().is_empty());
-        let members: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM asset_folder_members")
-                .fetch_one(db.pool())
-                .await
-                .unwrap();
+        let members: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_folder_members")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
         assert_eq!(members, 0);
     }
 
@@ -509,5 +567,38 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, ApiError::InvalidRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn flat_nodes_roundtrip_in_db() {
+        let (db, _dir) = fixture().await;
+        let root = create_folder(
+            &db,
+            CreateVirtualFolderRequest {
+                name: "根".into(),
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        create_folder(
+            &db,
+            CreateVirtualFolderRequest {
+                name: "子".into(),
+                parent_id: Some(root.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let content: String =
+            sqlx::query_scalar("SELECT content FROM virtual_folder_tree WHERE id = 1")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let doc: VirtualFolderTreeDoc = serde_json::from_str(&content).unwrap();
+        assert_eq!(doc.nodes.len(), 2);
+        assert!(doc.nodes.iter().any(|n| n.parent_id.is_none()));
+        assert!(doc.nodes.iter().any(|n| n.parent_id.as_deref() == Some(root.id.as_str())));
     }
 }

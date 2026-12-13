@@ -47,6 +47,8 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// 也能截（用户自己的系统截图本来就该能存）。
 pub async fn create_screenshot(
     db: &Db,
+    global: &Db,
+    library_id: &str,
     config: &ServerConfig,
     kind: CaptureKind,
     page_url: Option<&str>,
@@ -58,6 +60,7 @@ pub async fn create_screenshot(
     let page = page_url.and_then(|raw| super::web::normalize_url(raw).ok());
     let stem = file_stem(kind, title, page.as_deref());
 
+    // staging 目录写 PNG（先落 imports，再由 ingest_staged 归位到独占 assets/{id}/）。
     let dir = config.imports_dir().join(import::month_dir());
     tokio::fs::create_dir_all(&dir).await.map_err(|error| {
         ApiError::Internal(anyhow::anyhow!("创建截图目录失败 {}: {error}", dir.display()))
@@ -65,20 +68,15 @@ pub async fn create_screenshot(
 
     let (path, _file_name) = write_png(&dir, &stem, bytes).await?;
     let fast_hash = fast_hash_of(&path).await?;
-    let outcome = scanner::process_file(db, &path, &None)
+    // 归位：素材独占 assets/{id}/原名，缩略图同目录；判重时归位目录自动清理。
+    let settled = scanner::ingest_staged(db, global, library_id, config, &path)
         .await
         .map_err(ApiError::Internal)?;
-    let resolved = import::resolve_asset(db, &path, &fast_hash, outcome).await?;
+    let settled_path = PathBuf::from(&settled.file_path);
+    let resolved = import::resolve_asset(db, &settled_path, &fast_hash, settled.outcome).await?;
 
-    // 判重命中：库里已有同内容素材，本次写的这份是库外副本，删掉免得数据目录堆垃圾。
-    if resolved.deduped {
-        if let Some(tracked) = &resolved.tracked_path {
-            let tracked = utils::path::normalize_for_db(Path::new(tracked));
-            if tracked != utils::path::normalize_for_db(&path) {
-                let _ = tokio::fs::remove_file(&path).await;
-            }
-        }
-    } else {
+    // 判重命中时 ingest_staged 已删掉归位目录（含本次副本），这里无需再删文件。
+    if !resolved.deduped {
         // 只有新记录才打来源标记：判重说明库里那张图可能是别处导入的，
         // 不该因为这次截图顺手给它贴上「截图」标签。
         mark_capture(db, &resolved.asset_id, kind, width, height).await?;
@@ -251,14 +249,6 @@ mod tests {
         buffer.into_inner()
     }
 
-    fn config(dir: &Path) -> ServerConfig {
-        ServerConfig {
-            data_dir: dir.to_path_buf(),
-            db_path: dir.join("shot.db"),
-            ..ServerConfig::default()
-        }
-    }
-
     #[test]
     fn png_validation_and_stem() {
         let bytes = png_bytes(40, 30);
@@ -288,12 +278,16 @@ mod tests {
 
     #[tokio::test]
     async fn screenshot_is_a_file_asset_with_capture_kind() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let config = config(dir.path());
-        let db = Db::connect(&config.db_path).await?;
+        let fx = crate::test_support::dual_db().await;
+        let config = (*fx.config).clone();
+        let db = fx.library.clone();
+        let global = fx.global.clone();
+        let library_id = fx.library_id.clone();
 
         let created = create_screenshot(
             &db,
+            &global,
+            &library_id,
             &config,
             CaptureKind::Page,
             Some("https://example.com/post/1"),
@@ -313,14 +307,21 @@ mod tests {
         // 正文标记只对剪藏有意义，截图不该被当成「带正文的链接」。
         assert!(!created.asset.has_content);
 
-        // 文件真的落盘了，且在 imports 目录下（与导入图片同一个池子）。
+        // 迭代 48：截图归位到独占 assets/{id}/，父目录名 == 素材 id。
         let path = Path::new(&created.asset.file_path);
         assert!(path.exists(), "截图文件应该已经落盘: {}", path.display());
-        assert!(path.starts_with(config.imports_dir()));
+        assert!(path.starts_with(config.assets_dir()));
+        assert_eq!(
+            path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            Some(created.asset.id.as_str()),
+            "父目录名应等于素材 id"
+        );
 
         // 同内容再截一次：命中 fast_hash 判重，不新增素材，也不多留一份文件。
         let again = create_screenshot(
             &db,
+            &global,
+            &library_id,
             &config,
             CaptureKind::Page,
             Some("https://example.com/post/1"),
@@ -341,13 +342,17 @@ mod tests {
 
     #[tokio::test]
     async fn region_shots_from_same_page_do_not_collide() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let config = config(dir.path());
-        let db = Db::connect(&config.db_path).await?;
+        let fx = crate::test_support::dual_db().await;
+        let config = (*fx.config).clone();
+        let db = fx.library.clone();
+        let global = fx.global.clone();
+        let library_id = fx.library_id.clone();
 
         // 同一页面连截两张不同区域：文件名相同但内容不同，必须并存。
         let first = create_screenshot(
             &db,
+            &global,
+            &library_id,
             &config,
             CaptureKind::Region,
             Some("https://example.com/doc"),
@@ -357,6 +362,8 @@ mod tests {
         .await?;
         let second = create_screenshot(
             &db,
+            &global,
+            &library_id,
             &config,
             CaptureKind::Region,
             Some("https://example.com/doc"),
@@ -368,19 +375,24 @@ mod tests {
         assert!(!first.deduped && !second.deduped);
         assert_ne!(first.asset.id, second.asset.id);
         assert_ne!(first.asset.file_path, second.asset.file_path);
-        assert_eq!(second.asset.file_name, "文档 - 区域截图 (2).png");
+        // 迭代 48：两素材各占 assets/{id}/ 独占目录，不再共用目录撞名，故无「(2)」后缀。
+        assert_eq!(second.asset.file_name, "文档 - 区域截图.png");
         assert_eq!(second.asset.capture_kind, Some(CaptureKind::Region));
         Ok(())
     }
 
     #[tokio::test]
     async fn bad_page_url_does_not_block_the_shot() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let config = config(dir.path());
-        let db = Db::connect(&config.db_path).await?;
+        let fx = crate::test_support::dual_db().await;
+        let config = (*fx.config).clone();
+        let db = fx.library.clone();
+        let global = fx.global.clone();
+        let library_id = fx.library_id.clone();
 
         let created = create_screenshot(
             &db,
+            &global,
+            &library_id,
             &config,
             CaptureKind::Page,
             Some("chrome://extensions"),

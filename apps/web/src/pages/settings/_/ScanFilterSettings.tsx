@@ -4,7 +4,7 @@ import { Button } from "@hdm/ui/components/button";
 import { toast } from "@hdm/ui/components/toast";
 import { assetsApi } from "@/api/assets";
 import type { ScanFilterResponse } from "@/api/types";
-import { useWatchRoots } from "@/pages/assets/_/hooks";
+import { useWatchRoots } from "@assets/_/hooks";
 import { describeError } from "@/lib/errors";
 
 const QUERY_KEY = ["scan-filter"] as const;

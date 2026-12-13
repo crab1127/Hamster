@@ -20,6 +20,7 @@ pub const ENGINE_GALLERYDL: &str = "gallerydl";
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TaskRow {
     pub id: String,
+    pub library_id: String,
     pub source: String,
     pub provider: Option<String>,
     pub video_id: Option<String>,
@@ -51,6 +52,7 @@ pub struct TaskRow {
 /// 新建任务的入参。`id` 由调用方生成（`Uuid::now_v7`，与其它表一致）。
 pub struct NewTask {
     pub id: String,
+    pub library_id: String,
     pub source: String,
     pub provider: Option<String>,
     pub video_id: Option<String>,
@@ -69,11 +71,12 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         let now = now_rfc3339();
         sqlx::query(
             "INSERT INTO download_tasks
-                 (id, source, provider, video_id, url, title, uploader, duration_ms,
+                 (id, library_id, source, provider, video_id, url, title, uploader, duration_ms,
                   thumbnail_url, quality, format_id, engine, state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         )
         .bind(&task.id)
+        .bind(&task.library_id)
         .bind(&task.source)
         .bind(&task.provider)
         .bind(&task.video_id)
@@ -99,13 +102,19 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
     .await
 }
 
-/// 按 URL 找尚未终结的任务，避免同一直链反复入队。
-pub async fn find_active_by_url(db: &Db, url: &str) -> anyhow::Result<Option<TaskRow>> {
+/// 按 URL 找尚未终结的任务，避免同一库内直链反复入队。
+pub async fn find_active_by_url(
+    db: &Db,
+    library_id: &str,
+    url: &str,
+) -> anyhow::Result<Option<TaskRow>> {
     let row = sqlx::query_as::<_, TaskRow>(
         "SELECT * FROM download_tasks
-         WHERE url = ? AND state NOT IN ('completed', 'failed', 'cancelled')
+         WHERE library_id = ? AND url = ?
+           AND state NOT IN ('completed', 'failed', 'cancelled')
          ORDER BY created_at DESC LIMIT 1",
     )
+    .bind(library_id)
     .bind(url)
     .fetch_optional(db.pool())
     .await?;

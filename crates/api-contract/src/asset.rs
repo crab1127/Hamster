@@ -35,6 +35,37 @@ impl AssetKind {
     }
 }
 
+/// 存储归属（迭代 40）：回答「搬库时这个素材跟不跟着走」。
+///
+/// 与 `AssetKind` 正交：`kind` 说的是内容类型（文件/链接/摘录），
+/// `storage_mode` 说的是文件存在哪。`link` / `text` 没有文件，一律按 `reference` 给。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageMode {
+    /// 原地索引的外部文件：库里只存路径，搬库时**不动**（源文件夹还在原处）。
+    #[default]
+    Reference,
+    /// 托管副本：文件在库内（`assets/`、`imports/`、`downloads/`），随库搬迁。
+    Managed,
+}
+
+impl StorageMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reference => "reference",
+            Self::Managed => "managed",
+        }
+    }
+
+    /// 库里读出来的字符串转枚举；脏数据按 `reference` 处理（引用比托管更保守）。
+    pub fn from_db(raw: &str) -> Self {
+        match raw {
+            "managed" => Self::Managed,
+            _ => Self::Reference,
+        }
+    }
+}
+
 /// 截图来源（迭代 25）。**不是** `AssetKind`：截图仍是 `file` 素材，
 /// 这一列只回答「这张图是从页面上截下来的吗、怎么截的」（D-076）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +105,11 @@ pub struct AssetDTO {
     pub kind: AssetKind,
     pub file_path: String,
     pub file_name: String,
+    /// 存储归属：`reference` 是原地索引的外部文件（搬库不动），`managed` 是库内副本。
+    ///
+    /// 缺省按 `reference`：链接/摘录素材没有文件，旧客户端读不到这个字段也不该当成托管。
+    #[serde(default)]
+    pub storage_mode: StorageMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,8 +162,6 @@ pub struct AssetDTO {
     pub capture_kind: Option<CaptureKind>,
     pub usage_status: i32,
     pub tags: Vec<TagDTO>,
-    /// 项目 ID 列表。
-    pub projects: Vec<String>,
     pub has_thumbnail: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -191,7 +225,6 @@ pub struct AssetListQuery {
     pub page_size: Option<i64>,
     pub sort: Option<SortField>,
     pub order: Option<SortOrder>,
-    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

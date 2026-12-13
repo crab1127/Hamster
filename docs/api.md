@@ -1,0 +1,54 @@
+# HTTP API 概览
+
+**契约唯一来源**：`crates/api-contract`（`paths.rs` + DTO）。  
+服务端注册：`apps/server/src/router.rs`、`assets/routes.rs`。  
+前端客户端：`apps/web/src/api/`（库相关请求经 `withLibrary()` 加 `/{library_id}` 前缀）。
+
+下文只列分组，不复制字段定义——改接口时改契约三处：`api-contract` → `server` → `web/src/api`。
+
+## 1. 路由前缀
+
+| 形式 | 含义 |
+|---|---|
+| `/api/...` | 全局接口，或落到**默认库**的库接口 |
+| `/{library_id}/api/...` | 明确指定库；中间件剥前缀并注入 `LibraryContext` |
+| `/api/health` | 健康检查（全局） |
+
+## 2. 全局组
+
+| 前缀 / 路径 | 能力 |
+|---|---|
+| `/api/libraries` | 列出、创建/导入、删除登记、设默认库 |
+| `/api/models` | 本地模型列表、安装、取消、状态、卸载、偏好 |
+| `/api/tools` | ffmpeg / yt-dlp / whisper / aria2 等同理 |
+| `/api/collect`、`/search`、`/probe`、`/resolve`、`/tasks` | 采集搜索、探测、解析、任务控制 |
+| `/api/downloads` | 通用直链下载入队 |
+| `/api/tasks` | 任务中心聚合；`/{source}/{id}/cancel|retry` |
+
+## 3. 库内组（可带 library 前缀）
+
+| 前缀 / 路径 | 能力 |
+|---|---|
+| `/api/assets/scan` | 扫描启动 / 状态 / 取消 |
+| `/api/scan-filter` | GET/PUT 导入过滤规则 |
+| `/api/assets` | 列表、详情、更新、内容流（Range）、缩略图 |
+| `/api/assets/batch` | 批量 |
+| `/api/assets/duplicates` | 重复分组 |
+| `/api/assets/{id}/tags` | 素材标签 |
+| `/api/assets/{id}/subtitles` | 字幕列表、按语言、fetch、transcribe |
+| `/api/subtitles/search` | 字幕检索 |
+| `/api/assets/links`、`/texts`、`/clips`、`/screenshots` | 网页素材写入 |
+| `/api/import/url` | 远程 URL 落盘入库（扩展图片等） |
+| `/api/tags` | 标签 CRUD、合并、关联 |
+| `/api/search`、`/api/search/ids` | 全文 + 筛选 + 语义参数 |
+| `/api/watch-roots` | 监控根与子文件夹 |
+| `/api/virtual-folders` | 虚拟夹树与成员 |
+| `/api/boards` | 画板及 nodes/edges |
+| `/api/trash` | 回收站列表、还原、清空、彻底删除 |
+| `/api/events` | SSE 进度与变更 |
+
+## 4. 客户端注意点
+
+- 浏览器扩展与桌面内嵌共用端口探测区间 **18321–18331**（与 `config.rs`、`browser-extension/.../config.ts` 同步）。
+- 无库上下文的客户端应使用默认库，或先调 `/api/libraries` 再带前缀。
+- 错误体与状态码约定以实现与 `api-contract` 为准；本地阶段 CORS 可为 `*`，远程部署前应收紧。

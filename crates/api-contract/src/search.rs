@@ -59,7 +59,7 @@ pub struct FilterCondition {
     pub virtual_folder_id: Option<String>,
     /// 只看未分类素材：无标签、无虚拟文件夹，且不在任何真实文件夹（watch_roots）下。
     /// `Some(true)` 生效，与 `tags` / `virtual_folder_id` 条件互斥；`path_prefix` 可叠加。
-    #[serde(alias = "untagged", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unclassified: Option<bool>,
 }
 
@@ -98,7 +98,6 @@ pub struct SearchRequest {
     pub virtual_folder_id: Option<String>,
     /// 只看未分类素材：无标签、无虚拟文件夹，且不在任何真实文件夹（watch_roots）下。
     /// 与 `tags` / `virtual_folder_id` 同时传时结果为空；`path_prefix` 可叠加。
-    #[serde(alias = "untagged")]
     pub unclassified: Option<bool>,
     /// 自然语言语义检索（D-057）。与 `query` 同时传时优先语义，忽略 FTS。
     pub semantic_query: Option<String>,

@@ -3,7 +3,7 @@
 MV3 扩展，用 [CRXJS](https://crxjs.dev/vite-plugin) v3 + Vite 8 + React 19 开发。
 当前进度：开发环境 + 端口发现 + **侧栏嗅探（DOM + 网络 + 持续采集三路合并）** + **卡片网格与多维度筛选** + **链接解析（服务端 yt-dlp）** + **一键入库（图片 import / 音视频采集 / 右键）**。
 点工具栏图标**直接打开侧栏**（没有 popup 浮层，D-075）。
-整体计划见 `docs/iterations/20-*.md`（嗅探与入库）与 `23-*.md`（链接解析与嗅探增强）；两者均已完成。
+产品能力见仓库 `docs/features.md`（浏览器扩展一节）与 `docs/architecture.md`。
 
 ## 目录
 
@@ -24,7 +24,7 @@ src/
   content/index.ts      # 内容脚本（顶层）：应答 DOM 嗅探，不注入 UI
   content/collector.ts  # 内容脚本（全帧）：持续上报 performance 条目，顺带唤醒 worker
   content/sniff.ts      # DOM 嗅探 + performance 资源条目
-  shared/config.ts      # 候选地址（3000–3010）+ 超时 + 入库路径
+  shared/config.ts      # 候选地址（18321–18331）+ 超时 + 入库路径
   shared/server.ts      # 端口探测与「上次连上的地址」记忆
   shared/client.ts      # 扩展页面 → 后台 / 内容脚本的消息封装
   shared/importer.ts    # 图片并发 3 队列 + 单条状态机（纯逻辑）

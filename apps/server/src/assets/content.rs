@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::Path,
     http::{
         header::{self},
         HeaderMap, HeaderValue, StatusCode,
@@ -21,7 +21,7 @@ use axum::{
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio_util::io::ReaderStream;
 
-use crate::{assets::db, error::ApiError, AppState};
+use crate::{assets::db, error::ApiError, LibState};
 
 /// 单段字节范围（闭区间）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +165,7 @@ fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
 }
 
 pub async fn asset_content(
-    State(state): State<AppState>,
+    state: LibState,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {

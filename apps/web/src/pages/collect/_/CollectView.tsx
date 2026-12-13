@@ -12,6 +12,7 @@ import {
 import { Button } from "@hdm/ui/components/button";
 import { Progress } from "@hdm/ui/components/progress";
 import { collectApi } from "@/api/assets";
+import { useLibraries, useResolvedLibraryId } from "@/api/useCurrentLibrary";
 import type {
   DownloadState,
   DownloadTaskDTO,
@@ -102,6 +103,14 @@ function defaultSelector(probe: ProbeResultDTO): string {
  */
 export function CollectView() {
   const queryClient = useQueryClient();
+  const librariesQuery = useLibraries();
+  // 落点：当前打开的库 → 默认采集库 → 列表第一个。
+  const resolvedId = useResolvedLibraryId();
+  const targetLibraryId =
+    resolvedId ??
+    librariesQuery.data?.current_id ??
+    librariesQuery.data?.libraries[0]?.id ??
+    null;
   const [tab, setTab] = useState<CollectTab>("download");
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -204,9 +213,17 @@ export function CollectView() {
       setError("先粘贴链接");
       return;
     }
+    if (!targetLibraryId) {
+      setError("先建一个资源库再采集");
+      return;
+    }
     setHint(null);
     setProbe(null);
-    resolveMutation.mutate({ url: trimmed, quality: "best" });
+    resolveMutation.mutate({
+      url: trimmed,
+      quality: "best",
+      library_id: targetLibraryId,
+    });
   };
 
   const submitSelected = () => {
@@ -214,10 +231,15 @@ export function CollectView() {
       setError("先选择要下载的项");
       return;
     }
+    if (!targetLibraryId) {
+      setError("先建一个资源库再采集");
+      return;
+    }
 
     if (probe.route === "gallery") {
       if (selector === "__gallery__") {
         createMutation.mutate({
+          library_id: targetLibraryId,
           url: probe.canonical_url || probe.url,
           title: probe.title,
           thumbnail_url: probe.thumbnail_url ?? undefined,
@@ -228,6 +250,7 @@ export function CollectView() {
       }
       // 单图：走 aria2 直链
       createMutation.mutate({
+        library_id: targetLibraryId,
         url: selector,
         title: probe.formats.find((f) => f.selector === selector)?.label ?? probe.title,
         engine: "aria2",
@@ -237,6 +260,7 @@ export function CollectView() {
 
     // yt-dlp：选格式后下载
     createMutation.mutate({
+      library_id: targetLibraryId,
       url: probe.canonical_url || probe.url,
       title: probe.title,
       uploader: probe.uploader ?? undefined,

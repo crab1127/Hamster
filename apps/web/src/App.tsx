@@ -1,27 +1,29 @@
 import { BrowserRouter, HashRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@hdm/ui/components/toast";
 import { TooltipProvider } from "@hdm/ui/components/tooltip";
 import { AppRouter } from "@/router/appRouter.tsx";
 import { KeepAliveProvider } from "@/router/keepAlive";
+import { rootQueryClient } from "@/lib/queryClient";
 import { ThemeProvider } from "@/theme/ThemeProvider";
 import { isTauri } from "@/lib/env";
 
 const pages = import.meta.glob("./pages/**/*.tsx", { eager: false });
-const queryClient = new QueryClient();
 
 // Tauri 的自定义协议不保证把未知路径回退到 index.html，桌面端用 hash 路由更稳。
 const Router = isTauri() ? HashRouter : BrowserRouter;
 
+// `/library` 会挑「上次打开的库 / 默认库」再跳到 `/library/:id/assets`（迭代 43 / D-094）。
+// 这里不能写死某个库的路径：库 id 是运行期才知道的。
 const defaultPage = {
-  index: "/assets",
+  index: "/library",
   login: "/login",
 };
 
 function App() {
   return (
     <ThemeProvider>
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={rootQueryClient}>
         <TooltipProvider>
           <Toaster>
             <Router>

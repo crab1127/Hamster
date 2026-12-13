@@ -104,7 +104,12 @@ fn map_prefs(prefs: ModelPreferences) -> ModelPreferencesDTO {
 }
 
 async fn list_models(State(state): State<AppState>) -> Result<Json<Vec<ModelStatusDTO>>, ApiError> {
-    let list = state.models.list().map_err(map_error)?;
+    // 列表会摸磁盘；放到 blocking 池，避免占满 tokio worker。
+    let models = Arc::clone(&state.models);
+    let list = tokio::task::spawn_blocking(move || models.list())
+        .await
+        .map_err(|error| ApiError::Internal(anyhow::anyhow!("模型列表任务失败: {error}")))?
+        .map_err(map_error)?;
     Ok(Json(list.into_iter().map(map_status).collect()))
 }
 
@@ -135,16 +140,20 @@ async fn patch_preferences(
         .map_err(map_error)?;
 
     // 启用/切换模型后丢掉旧会话并补回填（CLIP 走图片向量，文本走向量描述）。
+    // 模型是全局的，回填要覆盖所有已打开的库（迭代 42）。
     state.clip.invalidate();
     state.text.invalidate();
+    let libraries = state.registry.all();
     if let Some(model_id) = prefs
         .enabled
         .get(model_runtime::ModelRole::EmbeddingClip.as_str())
     {
-        if let Err(error) =
-            crate::assets::embed::enqueue_embed_backfill(&state.db, model_id, 1000).await
-        {
-            tracing::warn!(%error, "启用 CLIP 后 embed 回填失败");
+        for ctx in &libraries {
+            if let Err(error) =
+                crate::assets::embed::enqueue_embed_backfill(&ctx.db, &state.global, ctx.id(), model_id, 1000).await
+            {
+                tracing::warn!(library = %ctx.id(), %error, "启用 CLIP 后 embed 回填失败");
+            }
         }
     }
 
@@ -152,10 +161,12 @@ async fn patch_preferences(
         .enabled
         .get(model_runtime::ModelRole::EmbeddingText.as_str())
     {
-        if let Err(error) =
-            crate::assets::text_embed::enqueue_text_backfill(&state.db, model_id, 1000).await
-        {
-            tracing::warn!(%error, "启用文本模型后 embed_text 回填失败");
+        for ctx in &libraries {
+            if let Err(error) =
+                crate::assets::text_embed::enqueue_text_backfill(&ctx.db, &state.global, ctx.id(), model_id, 1000).await
+            {
+                tracing::warn!(library = %ctx.id(), %error, "启用文本模型后 embed_text 回填失败");
+            }
         }
     }
 

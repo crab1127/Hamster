@@ -109,15 +109,42 @@ type KeepAliveOutletProps = {
 };
 
 /**
+ * 根层只保留**当前库**的分支（迭代 43 / D-094）。
+ *
+ * 从 `/library/a/assets` 切到 `/library/b/assets` 不是"切走一个模块"，是换了一份
+ * 数据：库 A 的 DOM 留在后台只会拿着新前缀继续轮询，选中态也会被带过去。
+ * 切到 `/browser`、`/settings` 时 `liveLibraryKey` 为 null，库分支照常保留。
+ */
+function isForeignLibraryBranch(
+  depth: number,
+  key: string,
+  liveLibraryKey: string | null,
+): boolean {
+  return (
+    depth === 0 &&
+    liveLibraryKey !== null &&
+    key.startsWith("/library/") &&
+    key !== liveLibraryKey
+  );
+}
+
+/**
  * 声明式 Router（Browser/Hash）没有 useMatches，用 pathname 推 cacheKey：
- * - 根 Outlet（depth 0）：取首段 → `/assets`、`/browser`（模块级，子路由不拆份）
- * - 嵌套 Outlet：用完整 pathname（叶子页级）
+ * - 根 Outlet（depth 0）：`/library/:id` 按**库**取（切库即重建整棵树）、
+ *   其余取首段（`/browser`、`/settings`，模块级，子路由不拆份）
+ * - 嵌套 Outlet：用完整 pathname（模块 / 叶子页级）
+ *
+ * 根 Outlet 不能按 `/library` 取 key：那样所有库共用一个分支，切库后
+ * 旧库的 DOM 与滚动位置会被当成新库继续复用。
  */
 function useOutletCacheKey(depth: number): string {
   const { pathname } = useLocation();
   const segments = pathname.split("/").filter(Boolean);
   if (segments.length === 0) return "/";
-  if (depth === 0) return `/${segments[0]}`;
+  if (depth === 0) {
+    if (segments[0] === "library" && segments[1]) return `/library/${segments[1]}`;
+    return `/${segments[0]}`;
+  }
   return pathname.startsWith("/") ? pathname : `/${pathname}`;
 }
 
@@ -136,6 +163,19 @@ export function KeepAliveOutlet({ max = 8 }: KeepAliveOutletProps) {
   const orderRef = useRef<string[]>(cacheKey ? [cacheKey] : []);
   const prevKeyRef = useRef(cacheKey);
 
+  /**
+   * 根层只保留**当前库**的分支（迭代 43 / D-094）。
+   *
+   * 从 `/library/a/assets` 切到 `/library/b/assets` 不是"切走一个模块"，是换了一份
+   * 数据：库 A 的 DOM 留在后台只会拿着新前缀继续轮询，还会把选中态带过去。
+   * 切到 `/browser`、`/settings` 时 `liveLibraryKey` 为 null，库分支照常保留。
+   */
+  const { pathname } = useLocation();
+  const liveLibraryKey = (() => {
+    const segments = pathname.split("/").filter(Boolean);
+    return segments[0] === "library" && segments[1] ? `/library/${segments[1]}` : null;
+  })();
+
   useLayoutEffect(() => {
     if (parent.activeRequested) {
       parent.include(cacheKey);
@@ -152,13 +192,22 @@ export function KeepAliveOutlet({ max = 8 }: KeepAliveOutletProps) {
     setKeys((current) => {
       let next = current.includes(cacheKey) ? [...current] : [...current, cacheKey];
 
-      if (prevKey !== cacheKey && !parent.shouldKeep(prevKey)) {
+      if (
+        prevKey !== cacheKey &&
+        (!parent.shouldKeep(prevKey) ||
+          isForeignLibraryBranch(depth, prevKey, liveLibraryKey))
+      ) {
         next = next.filter((key) => key !== prevKey);
         const idx = order.indexOf(prevKey);
         if (idx >= 0) order.splice(idx, 1);
       }
 
-      next = next.filter((key) => key === cacheKey || parent.shouldKeep(key));
+      next = next.filter(
+        (key) =>
+          key === cacheKey ||
+          (parent.shouldKeep(key) &&
+            !isForeignLibraryBranch(depth, key, liveLibraryKey)),
+      );
 
       while (next.length > max) {
         const victim =
@@ -173,7 +222,7 @@ export function KeepAliveOutlet({ max = 8 }: KeepAliveOutletProps) {
       if (sameKeys(current, next)) return current;
       return next;
     });
-  }, [cacheKey, max, parent]);
+  }, [cacheKey, max, parent, depth, liveLibraryKey]);
 
   return (
     <OutletDepthContext.Provider value={depth + 1}>

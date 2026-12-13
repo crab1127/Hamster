@@ -141,50 +141,114 @@ struct Inner {
 }
 
 pub struct CollectService {
-    db: Db,
+    /// 全局库：download_tasks 队列。
+    global: Db,
     tools: Arc<ToolManager>,
-    download_dir: PathBuf,
-    /// 字幕终态目录 `{data_dir}/subtitles`（迭代 21 / D-066）。
-    subtitles_dir: PathBuf,
+    /// 按 library_id 解析库根 / 下载目录 / 字幕目录 / 库内 Db。
+    registry: Arc<crate::LibraryRegistry>,
     sem: Arc<Semaphore>,
     inner: Mutex<Inner>,
 }
 
 impl CollectService {
     pub fn new(
-        db: Db,
+        global: Db,
         tools: Arc<ToolManager>,
-        download_dir: PathBuf,
-        subtitles_dir: PathBuf,
+        registry: Arc<crate::LibraryRegistry>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            db,
+            global,
             tools,
-            download_dir,
-            subtitles_dir,
+            registry,
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT)),
             inner: Mutex::new(Inner::default()),
         })
     }
 
-    pub fn download_dir(&self) -> &FsPath {
-        &self.download_dir
+    pub async fn resolve_library(
+        &self,
+        library_id: &str,
+    ) -> Result<Arc<crate::LibraryContext>, ApiError> {
+        self.registry
+            .resolve(library_id)
+            .await
+            .map_err(|error| error.into_api_error())
+    }
+
+    /// 请求体里的 library_id，缺省回落到默认库。
+    pub async fn resolve_target_library_id(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<String, ApiError> {
+        if let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) {
+            // 确认库存在（或可打开）
+            let _ = self.resolve_library(id).await?;
+            return Ok(id.to_string());
+        }
+        self.registry
+            .default_library_id()
+            .await
+            .ok_or(ApiError::LibraryNotFound)
+    }
+
+    pub fn download_dir_for(&self, lib: &crate::LibraryContext) -> PathBuf {
+        lib.config.downloads_dir()
     }
 
     /// aria2 每任务独立目录：`downloads/{task_id}/`，便于续传控制文件与取消清理。
-    pub fn aria2_task_dir(&self, task_id: &str) -> PathBuf {
-        self.download_dir.join(task_id)
+    pub fn aria2_task_dir_for(&self, lib: &crate::LibraryContext, task_id: &str) -> PathBuf {
+        self.download_dir_for(lib).join(task_id)
     }
 
-    pub fn subtitles_dir(&self) -> &FsPath {
-        &self.subtitles_dir
+    pub fn aria2_task_dir(&self, task_id: &str) -> PathBuf {
+        self.registry
+            .all()
+            .into_iter()
+            .next()
+            .map(|lib| self.download_dir_for(&lib).join(task_id))
+            .unwrap_or_else(|| PathBuf::from("downloads").join(task_id))
+    }
+
+    pub fn subtitles_dir_for(&self, lib: &crate::LibraryContext) -> PathBuf {
+        lib.config.subtitles_dir()
     }
 
     /// 下载期间字幕先落这里：yt-dlp 用 video id 命名，拿到 `asset_id` 前定不了终名。
     ///
     /// 与缩略图的 `.tmp` 同理，失败/取消时整目录删掉即可，不会污染终态目录。
+    pub fn subtitle_staging_dir_for(
+        &self,
+        lib: &crate::LibraryContext,
+        task_id: &str,
+    ) -> PathBuf {
+        self.subtitles_dir_for(lib).join("tmp").join(task_id)
+    }
+
     pub fn subtitle_staging_dir(&self, task_id: &str) -> PathBuf {
-        self.subtitles_dir.join("tmp").join(task_id)
+        self.registry
+            .all()
+            .into_iter()
+            .next()
+            .map(|lib| self.subtitles_dir_for(&lib).join("tmp").join(task_id))
+            .unwrap_or_else(|| PathBuf::from("subtitles").join("tmp").join(task_id))
+    }
+
+    pub fn download_dir(&self) -> PathBuf {
+        self.registry
+            .all()
+            .into_iter()
+            .next()
+            .map(|lib| self.download_dir_for(&lib))
+            .unwrap_or_default()
+    }
+
+    pub fn subtitles_dir(&self) -> PathBuf {
+        self.registry
+            .all()
+            .into_iter()
+            .next()
+            .map(|lib| self.subtitles_dir_for(&lib))
+            .unwrap_or_default()
     }
 
     pub fn tools(&self) -> &Arc<ToolManager> {
@@ -192,18 +256,20 @@ impl CollectService {
     }
 
     pub fn db(&self) -> &Db {
-        &self.db
+        &self.global
     }
 
     /// 启动时要做的两件事：收回残留任务 + 起进度落库循环。
     pub fn start(self: &Arc<Self>) {
         let svc = Arc::clone(self);
         tokio::spawn(async move {
-            if let Err(error) = task::recover_stale(&svc.db).await {
+            if let Err(error) = task::recover_stale(&svc.global).await {
                 tracing::warn!(error = %format!("{error:#}"), "恢复中断下载任务失败");
             }
-            // 上次进程崩溃残留的字幕暂存目录：里面都是没入库的半成品
-            remove_dir_quiet(&svc.subtitles_dir.join("tmp")).await;
+            // 上次进程崩溃残留的字幕暂存目录：每个已打开库清一次
+            for lib in svc.registry.all() {
+                remove_dir_quiet(&lib.config.subtitles_dir().join("tmp")).await;
+            }
             // 恢复出来的 paused 不进队列，等用户点继续；但队列里可能还有 queued
             svc.pump();
             let mut ticker = tokio::time::interval(PROGRESS_FLUSH_INTERVAL);
@@ -325,7 +391,7 @@ impl CollectService {
                 })
                 .collect()
         };
-        if let Err(error) = task::save_progress(&self.db, updates).await {
+        if let Err(error) = task::save_progress(&self.global, updates).await {
             tracing::warn!(error = %format!("{error:#}"), "下载进度落库失败");
         }
     }
@@ -341,7 +407,7 @@ impl CollectService {
             })
         };
         if let Some(update) = update {
-            let _ = task::save_progress(&self.db, vec![update]).await;
+            let _ = task::save_progress(&self.global, vec![update]).await;
         }
     }
 
@@ -355,7 +421,7 @@ impl CollectService {
             };
             let svc = Arc::clone(self);
             tokio::spawn(async move {
-                match task::claim_next_queued(&svc.db).await {
+                match task::claim_next_queued(&svc.global).await {
                     Ok(Some(row)) => runner::run(&svc, row, permit).await,
                     Ok(None) => drop(permit),
                     Err(error) => {
@@ -371,7 +437,7 @@ impl CollectService {
 
     pub async fn fail(&self, task_id: &str, message: &str) {
         tracing::warn!(task_id, message, "下载任务失败");
-        if let Err(error) = task::fail(&self.db, task_id, message).await {
+        if let Err(error) = task::fail(&self.global, task_id, message).await {
             tracing::warn!(error = %format!("{error:#}"), "写入下载失败状态出错");
         }
         // 失败也清字幕暂存：半截字幕没有用，留着只会攒空目录
@@ -380,24 +446,37 @@ impl CollectService {
     }
 
     pub async fn set_state(&self, task_id: &str, state: &str) {
-        if let Err(error) = task::set_state(&self.db, task_id, state, false).await {
+        if let Err(error) = task::set_state(&self.global, task_id, state, false).await {
             tracing::warn!(error = %format!("{error:#}"), "写入下载状态出错");
         }
     }
 
     /// 下载成功后的入库。回收站/重复/超限都不算失败，只是没新增素材。
     pub async fn ingest(&self, task_id: &str, file_path: &str) {
+        let row = match task::get(&self.global, task_id).await {
+            Ok(Some(row)) => row,
+            _ => return,
+        };
+        let Ok(lib) = self.resolve_library(&row.library_id).await else {
+            return;
+        };
         let path = PathBuf::from(file_path);
-        let outcome = scanner::process_file(&self.db, &path, &None).await;
+        // 归位：下载产物从 downloads/{task_id}/ 搬到独占 assets/{id}/原名，
+        // 缩略图同目录。判重时归位目录自动清理。
+        let settled = scanner::ingest_staged(&lib.db, &self.global, &row.library_id, &lib.config, &path).await;
 
-        match outcome {
-            Ok(outcome) => {
-                let asset_id = find_asset_id_by_path(&self.db, file_path).await;
+        match settled {
+            Ok(settled) => {
+                // 按归位后的路径找素材（不再是原下载路径）。
+                // 判重时归位路径已被清理、库里没有该路径，asset_id 为 None，
+                // 与原行为一致（旧代码按原下载路径同样找不到）。
+                let settled_path = PathBuf::from(&settled.file_path);
+                let asset_id = find_asset_id_by_path(&lib.db, &settled.file_path).await;
                 if let Some(asset_id) = asset_id.as_deref() {
                     self.backfill_source(task_id, asset_id).await;
                     self.ingest_subtitles(task_id, asset_id).await;
                 }
-                let note = match (outcome, asset_id.as_deref()) {
+                let note = match (settled.outcome, asset_id.as_deref()) {
                     (scanner::ProcessOutcome::Inserted, Some(_))
                     | (scanner::ProcessOutcome::Updated, Some(_))
                     | (scanner::ProcessOutcome::Unchanged, Some(_)) => None,
@@ -406,9 +485,14 @@ impl CollectService {
                     }
                     (other, _) => Some(format!("已下载但未新增素材（{other:?}）")),
                 };
-                if let Err(error) =
-                    task::complete(&self.db, task_id, file_path, asset_id.as_deref(), note.as_deref())
-                        .await
+                if let Err(error) = task::complete(
+                    &self.global,
+                    task_id,
+                    &settled_path.to_string_lossy(),
+                    asset_id.as_deref(),
+                    note.as_deref(),
+                )
+                .await
                 {
                     tracing::warn!(error = %format!("{error:#}"), "写入下载完成状态出错");
                 }
@@ -416,7 +500,7 @@ impl CollectService {
             Err(error) => {
                 let message = format!("已下载但入库失败: {error:#}");
                 tracing::warn!(task_id, %message, "下载完成但入库失败");
-                if let Err(error) = task::fail(&self.db, task_id, &message).await {
+                if let Err(error) = task::fail(&self.global, task_id, &message).await {
                     tracing::warn!(error = %format!("{error:#}"), "写入下载失败状态出错");
                 }
             }
@@ -426,19 +510,27 @@ impl CollectService {
 
     /// gallery-dl 多文件入库：逐个 `process_file`，任务挂第一条成功入库的素材。
     pub async fn ingest_many(&self, task_id: &str, files: &[PathBuf]) {
+        let row = match task::get(&self.global, task_id).await {
+            Ok(Some(row)) => row,
+            _ => return,
+        };
+        let Ok(lib) = self.resolve_library(&row.library_id).await else {
+            return;
+        };
         let mut first_asset: Option<String> = None;
         let mut first_path: Option<String> = None;
         let mut ok = 0usize;
         for path in files {
-            match scanner::process_file(&self.db, path, &None).await {
-                Ok(_) => {
+            // 每个图集文件都归位到独占 assets/{id}/ 目录。
+            match scanner::ingest_staged(&lib.db, &self.global, &row.library_id, &lib.config, path).await {
+                Ok(settled) => {
                     ok += 1;
                     if first_asset.is_none() {
-                        let file_path = path.to_string_lossy().to_string();
-                        if let Some(asset_id) = find_asset_id_by_path(&self.db, &file_path).await {
+                        // 用归位后的路径定位素材，回填来源 / 任务挂第一条。
+                        if let Some(asset_id) = find_asset_id_by_path(&lib.db, &settled.file_path).await {
                             self.backfill_source(task_id, &asset_id).await;
                             first_asset = Some(asset_id);
-                            first_path = Some(file_path);
+                            first_path = Some(settled.file_path);
                         }
                     }
                 }
@@ -470,7 +562,7 @@ impl CollectService {
                 .unwrap_or_default()
         });
         if let Err(error) = task::complete(
-            &self.db,
+            &self.global,
             task_id,
             &path,
             first_asset.as_deref(),
@@ -501,9 +593,22 @@ impl CollectService {
             return;
         };
 
+        let row = match task::get(&self.global, task_id).await {
+            Ok(Some(row)) => row,
+            _ => {
+                remove_dir_quiet(&staging).await;
+                return;
+            }
+        };
+        let Ok(lib) = self.resolve_library(&row.library_id).await else {
+            remove_dir_quiet(&staging).await;
+            return;
+        };
         match subtitle::ingest_file(
-            &self.db,
-            &self.subtitles_dir,
+            &lib.db,
+            &self.global,
+            &row.library_id,
+            &lib.config.subtitles_dir(),
             asset_id,
             &lang,
             subtitle::SOURCE_DOWNLOADED,
@@ -524,7 +629,7 @@ impl CollectService {
     /// 只在字段为空时写（`COALESCE(原值, 新值)`）：用户手改过的平台名与来源不能被覆盖。
     /// 直链任务没有识别出 provider 时只写 `source_url`，平台名保持 NULL。
     async fn backfill_source(&self, task_id: &str, asset_id: &str) {
-        let row = match task::get(&self.db, task_id).await {
+        let row = match task::get(&self.global, task_id).await {
             Ok(Some(row)) => row,
             Ok(None) => return,
             Err(error) => {
@@ -541,7 +646,10 @@ impl CollectService {
 
         let asset_id = asset_id.to_string();
         let now = now_rfc3339();
-        if let Err(error) = self
+        let Ok(lib) = self.resolve_library(&row.library_id).await else {
+            return;
+        };
+        if let Err(error) = lib
             .db
             .write(move |pool| async move {
                 sqlx::query(
@@ -587,7 +695,7 @@ impl CollectService {
 
         if names.is_empty() {
             if let Some(video_id) = &row.video_id {
-                names = scan_by_prefix(&self.download_dir, video_id).await;
+                names = scan_by_prefix(&self.download_dir(), video_id).await;
             }
         }
 
@@ -595,7 +703,7 @@ impl CollectService {
             let path = if FsPath::new(&name).is_absolute() {
                 PathBuf::from(&name)
             } else {
-                self.download_dir.join(&name)
+                self.download_dir().join(&name)
             };
             remove_file_quiet(&path).await;
             remove_file_quiet(&PathBuf::from(format!("{}.part", path.display()))).await;
@@ -608,6 +716,10 @@ impl CollectService {
     // ---------------- 查询 ----------------
 
     pub async fn status(&self) -> CollectStatusDTO {
+        let download_dir = match self.registry.default_library().await {
+            Some(lib) => lib.config.downloads_dir().display().to_string(),
+            None => String::new(),
+        };
         let ytdlp = self.tools.resolve(ToolId::YtDlp);
         let version = match &ytdlp {
             Some(tool) => {
@@ -641,7 +753,7 @@ impl CollectService {
             gallerydl_ready: gallerydl.is_some(),
             gallerydl_version,
             ffmpeg_ready,
-            download_dir: self.download_dir.to_string_lossy().to_string(),
+            download_dir,
             providers: CollectProvider::ALL
                 .iter()
                 .map(|provider| provider.as_str().to_string())
@@ -778,6 +890,9 @@ impl CollectService {
     }
 
     pub async fn create(&self, request: CreateDownloadRequest) -> Result<DownloadTaskDTO, ApiError> {
+        let library_id = self
+            .resolve_target_library_id(request.library_id.as_deref())
+            .await?;
         let quality = CollectQuality::parse_loose(request.quality.as_deref());
         let engine = match request.engine.as_deref().map(str::trim) {
             Some("aria2") => task::ENGINE_ARIA2,
@@ -877,9 +992,10 @@ impl CollectService {
 
         let id = uuid::Uuid::now_v7().to_string();
         let row = task::insert(
-            &self.db,
+            &self.global,
             task::NewTask {
                 id,
+                library_id: library_id.to_string(),
                 source: if request.url.is_some() { "url" } else { "search" }.to_string(),
                 provider: provider.map(|value| value.as_str().to_string()),
                 video_id,
@@ -904,6 +1020,9 @@ impl CollectService {
         &self,
         request: CreateDirectDownloadsRequest,
     ) -> Result<CreateDirectDownloadsResponse, ApiError> {
+        let library_id = self
+            .resolve_target_library_id(request.library_id.as_deref())
+            .await?;
         if self.tools.executable(ToolId::Aria2).is_none() {
             return Err(ApiError::ToolNotReady {
                 tool: "aria2-next".to_string(),
@@ -929,7 +1048,7 @@ impl CollectService {
         let mut tasks = Vec::new();
         let mut skipped = Vec::new();
         for raw in urls {
-            match self.enqueue_aria2(&raw, None).await {
+            match self.enqueue_aria2(&library_id, &raw, None).await {
                 Ok(EnqueueOutcome::Created(dto)) => tasks.push(dto),
                 Ok(EnqueueOutcome::Skipped {
                     url,
@@ -961,6 +1080,9 @@ impl CollectService {
         &self,
         request: ResolveDownloadRequest,
     ) -> Result<ResolveDownloadResponse, ApiError> {
+        let library_id = self
+            .resolve_target_library_id(request.library_id.as_deref())
+            .await?;
         let raw = request.url.trim();
         if raw.is_empty() {
             return Err(ApiError::InvalidRequest("先粘贴链接".to_string()));
@@ -970,7 +1092,7 @@ impl CollectService {
         let url = target.to_string();
 
         if probe::looks_like_direct_file(&url) {
-            match self.enqueue_aria2(&url, None).await? {
+            match self.enqueue_aria2(&library_id, &url, None).await? {
                 EnqueueOutcome::Created(dto) => {
                     return Ok(ResolveDownloadResponse {
                         status: "started".to_string(),
@@ -1022,7 +1144,7 @@ impl CollectService {
                         || probe::looks_like_image(&url) =>
                 {
                     // 单图结果仍按直链走 aria2（无需再选格式）
-                    match self.enqueue_aria2(&url, Some(probed.title.clone())).await? {
+                    match self.enqueue_aria2(&library_id, &url, Some(probed.title.clone())).await? {
                         EnqueueOutcome::Created(dto) => {
                             return Ok(ResolveDownloadResponse {
                                 status: "started".to_string(),
@@ -1100,6 +1222,7 @@ impl CollectService {
 
     async fn enqueue_aria2(
         &self,
+        library_id: &str,
         raw_url: &str,
         title: Option<String>,
     ) -> Result<EnqueueOutcome, ApiError> {
@@ -1113,7 +1236,7 @@ impl CollectService {
         let target = crate::assets::import::ensure_public_url(raw_url).await?;
         let url = target.to_string();
 
-        if let Some(asset_id) = find_asset_id_by_source_url(&self.db, &url).await {
+        if let Some(asset_id) = find_asset_id_by_source_url(&self.global, &url).await {
             return Ok(EnqueueOutcome::Skipped {
                 url: url.clone(),
                 reason: "素材库已有相同来源，已跳过".to_string(),
@@ -1122,7 +1245,7 @@ impl CollectService {
             });
         }
 
-        if let Some(existing) = task::find_active_by_url(&self.db, &url)
+        if let Some(existing) = task::find_active_by_url(&self.global, library_id, &url)
             .await
             .map_err(ApiError::Internal)?
         {
@@ -1146,9 +1269,10 @@ impl CollectService {
             });
 
         let row = task::insert(
-            &self.db,
+            &self.global,
             task::NewTask {
                 id,
+                library_id: library_id.to_string(),
                 source: "url".to_string(),
                 provider: None,
                 video_id: None,
@@ -1169,7 +1293,7 @@ impl CollectService {
     }
 
     pub async fn list(&self) -> Result<Vec<DownloadTaskDTO>, ApiError> {
-        let rows = task::list(&self.db, LIST_LIMIT)
+        let rows = task::list(&self.global, LIST_LIMIT)
             .await
             .map_err(ApiError::Internal)?;
         Ok(rows.iter().map(|row| self.to_dto(row.clone())).collect())
@@ -1214,6 +1338,7 @@ impl CollectService {
 
         DownloadTaskDTO {
             id: row.id,
+            library_id: row.library_id,
             source: row.source,
             provider: row.provider,
             video_id: row.video_id,
@@ -1299,7 +1424,7 @@ impl CollectService {
                 }
             }
         }
-        let requeued = task::requeue(&self.db, id)
+        let requeued = task::requeue(&self.global, id)
             .await
             .map_err(ApiError::Internal)?;
         if !requeued {
@@ -1333,7 +1458,7 @@ impl CollectService {
 
         // 排队中 / 已暂停：没有进程，直接收尾
         self.cleanup_partials(&row).await;
-        task::set_state(&self.db, id, task::STATE_CANCELLED, true)
+        task::set_state(&self.global, id, task::STATE_CANCELLED, true)
             .await
             .map_err(ApiError::Internal)?;
         self.drop_control(id);
@@ -1342,7 +1467,7 @@ impl CollectService {
 
     pub async fn remove(&self, id: &str) -> Result<(), ApiError> {
         let row = self.fetch(id).await?;
-        let removed = task::remove(&self.db, id).await.map_err(ApiError::Internal)?;
+        let removed = task::remove(&self.global, id).await.map_err(ApiError::Internal)?;
         if !removed {
             return Err(ApiError::DownloadTaskState(
                 "正在下载的任务不能删除，请先取消".to_string(),
@@ -1354,7 +1479,7 @@ impl CollectService {
     }
 
     async fn fetch(&self, id: &str) -> Result<task::TaskRow, ApiError> {
-        task::get(&self.db, id)
+        task::get(&self.global, id)
             .await
             .map_err(ApiError::Internal)?
             .ok_or(ApiError::DownloadTaskNotFound)
@@ -1677,17 +1802,38 @@ mod tests {
     use std::path::Path as StdPath;
 
     async fn service(dir: &StdPath) -> Arc<CollectService> {
-        let db = Db::connect(&dir.join("test.db")).await.unwrap();
-        // 关掉 sidecars / PATH 兜底，保证「没装工具」这件事是可控的
+        // 采集任务在全局库，目录/库身份由 registry 解析。
+        let app_dir = dir.join("app");
+        let lib_root = dir.join("lib");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::create_dir_all(&lib_root).unwrap();
+        let global = Db::connect_global(&app_dir.join("mediaforge.db")).await.unwrap();
+        let meta = crate::library::ensure_meta(&lib_root, Some("test")).unwrap();
+        let root = crate::utils::path::normalize_for_db(&lib_root);
+        crate::library::register(&global, &meta, &root).await.unwrap();
+        let app_config = Arc::new(crate::config::ServerConfig {
+            app_dir: Some(app_dir.clone()),
+            data_dir: app_dir.clone(),
+            db_path: app_dir.join("mediaforge.db"),
+            ..crate::config::ServerConfig::default()
+        });
+        let (events, _) = tokio::sync::broadcast::channel(16);
         let tools = Arc::new(
             model_runtime::ToolManager::new(dir.join("tools"), None).with_system_lookup(false),
         );
-        CollectService::new(db, tools, dir.join("downloads"), dir.join("subtitles"))
+        let registry = Arc::new(crate::LibraryRegistry::new(
+            global.clone(),
+            app_config,
+            events,
+        ));
+        registry.open(&lib_root, Some("test")).await.unwrap();
+        CollectService::new(global, tools, registry)
     }
 
     fn new_task(url: &str) -> task::NewTask {
         task::NewTask {
             id: uuid::Uuid::now_v7().to_string(),
+            library_id: "test-lib".into(),
             source: "url".into(),
             provider: Some("bilibili".into()),
             video_id: Some("BV1xx".into()),
@@ -2000,6 +2146,7 @@ mod tests {
     #[test]
     fn dto_maps_state_and_eta() {        let row = task::TaskRow {
             id: "id".into(),
+            library_id: "test-lib".into(),
             source: "url".into(),
             provider: Some("bilibili".into()),
             video_id: None,

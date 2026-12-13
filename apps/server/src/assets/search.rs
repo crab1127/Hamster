@@ -741,9 +741,7 @@ pub async fn reindex_asset_in(pool: &SqlitePool, asset_id: &str) -> Result<(), s
                 COALESCE((SELECT GROUP_CONCAT(t.name, ' ')
                           FROM asset_tags at JOIN tags t ON t.id = at.tag_id
                           WHERE at.asset_id = a.id), ''),
-                COALESCE((SELECT result_json FROM analysis_jobs
-                          WHERE asset_id = a.id AND job_type = 'transcribe' AND state = 'done'
-                          LIMIT 1), ''),
+                '',
                 COALESCE(a.description, ''),
                 COALESCE(a.content, '')
          FROM assets a
@@ -806,9 +804,7 @@ pub async fn reindex_all(db: &Db) -> anyhow::Result<()> {
                     COALESCE((SELECT GROUP_CONCAT(t.name, ' ')
                               FROM asset_tags at JOIN tags t ON t.id = at.tag_id
                               WHERE at.asset_id = a.id), ''),
-                    COALESCE((SELECT result_json FROM analysis_jobs
-                              WHERE asset_id = a.id AND job_type = 'transcribe' AND state = 'done'
-                              LIMIT 1), ''),
+                    '',
                     COALESCE(a.description, ''),
                     COALESCE(a.content, '')
              FROM assets a
@@ -904,19 +900,17 @@ mod tests {
     }
 
     async fn insert_virtual_folder(db: &Db, name: &str) -> String {
-        let id = Uuid::now_v7().to_string();
-        let now = now_rfc3339();
-        sqlx::query(
-            "INSERT INTO virtual_folders (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+        // 走正式 API，写入 virtual_folder_tree 的扁平 nodes[]。
+        let folder = crate::assets::virtual_folder::create_folder(
+            db,
+            hdm_api_contract::CreateVirtualFolderRequest {
+                name: name.into(),
+                parent_id: None,
+            },
         )
-        .bind(&id)
-        .bind(name)
-        .bind(&now)
-        .bind(&now)
-        .execute(db.pool())
         .await
         .unwrap();
-        id
+        folder.id
     }
 
     async fn join_virtual_folder(db: &Db, asset_id: &str, folder_id: &str) {
@@ -1102,7 +1096,7 @@ mod tests {
         assert_eq!(response.total, 2);
 
         // 旧字段名别名也按新语义工作。
-        let response = search(&fx.db, r#"{"untagged":true}"#).await;
+        let response = search(&fx.db, r#"{"unclassified":true}"#).await;
         assert_eq!(response.total, 2);
 
         // 缺省 / false 不生效；与 tags / virtual_folder_id 互斥，path_prefix 可叠加。

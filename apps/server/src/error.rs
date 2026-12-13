@@ -11,6 +11,12 @@ use hdm_api_contract::{ErrorBody, ErrorResponse};
 pub enum ApiError {
     #[error("asset not found")]
     AssetNotFound,
+    /// 请求前缀里的库 id 不在注册表里（迭代 42）。
+    #[error("library not found")]
+    LibraryNotFound,
+    /// 库在注册表里，但本地库文件打不开（migration checksum 对不上、目录损坏等）。
+    #[error("{0}")]
+    LibraryUnavailable(String),
     #[error("tag not found")]
     TagNotFound,
     #[error("scan not found")]
@@ -95,6 +101,7 @@ impl ApiError {
             | Self::FetchFailed(_)
             | Self::SubtitleFetchFailed(_) => StatusCode::BAD_GATEWAY,
             Self::AssetNotFound
+            | Self::LibraryNotFound
             | Self::TagNotFound
             | Self::ScanNotFound
             | Self::BoardNotFound
@@ -109,9 +116,10 @@ impl ApiError {
             | Self::DownloadTaskState(_)
             | Self::NoSourceUrl => StatusCode::CONFLICT,
             Self::UnsupportedFormat | Self::UnsupportedType => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::FfmpegUnavailable | Self::DatabaseUnavailable | Self::ModelNotReady => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::FfmpegUnavailable
+            | Self::DatabaseUnavailable
+            | Self::ModelNotReady
+            | Self::LibraryUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::RangeNotSatisfiable => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -121,6 +129,8 @@ impl ApiError {
     fn code(&self) -> &'static str {
         match self {
             Self::AssetNotFound => "ASSET_NOT_FOUND",
+            Self::LibraryNotFound => "LIBRARY_NOT_FOUND",
+            Self::LibraryUnavailable(_) => "LIBRARY_UNAVAILABLE",
             Self::TagNotFound => "TAG_NOT_FOUND",
             Self::ScanNotFound => "SCAN_NOT_FOUND",
             Self::BoardNotFound => "BOARD_NOT_FOUND",

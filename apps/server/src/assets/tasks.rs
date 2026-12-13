@@ -13,6 +13,8 @@
 //! **不返回已完成的任务**：历史留在采集页 / 设置页里看，否则任务页会退化成
 //! 日志查看器。`failed` 保留，因为它是「需要人处理」而不是「历史」。
 
+use std::sync::Arc;
+
 use axum::{
     extract::{Path as AxumPath, State},
     http::StatusCode,
@@ -56,7 +58,7 @@ pub async fn summary(State(state): State<AppState>) -> Result<Json<TaskSummaryDT
     if let Some(group) = analysis_group(&state).await? {
         groups.push(group);
     }
-    if let Some(group) = model_group(&state)? {
+    if let Some(group) = model_group(&state).await? {
         groups.push(group);
     }
     if let Some(group) = tool_group(&state).await {
@@ -134,6 +136,7 @@ fn scan_group(state: &AppState) -> Option<TaskGroupDTO> {
 
             TaskItemDTO {
                 id: snap.scan_id,
+                library_id: String::new(),
                 source: TaskSource::Scan,
                 state: task_state,
                 title: snap.label,
@@ -155,10 +158,10 @@ fn scan_group(state: &AppState) -> Option<TaskGroupDTO> {
 }
 
 async fn analysis_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError> {
-    let rows = analysis::list_active_jobs(&state.db, ANALYSIS_ITEM_LIMIT)
+    let rows = analysis::list_active_jobs(&state.global, ANALYSIS_ITEM_LIMIT)
         .await
         .map_err(ApiError::Internal)?;
-    let counts_by_state = analysis::count_active_jobs(&state.db)
+    let counts_by_state = analysis::count_active_jobs(&state.global)
         .await
         .map_err(ApiError::Internal)?;
 
@@ -188,10 +191,12 @@ async fn analysis_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiErr
     ))
 }
 
-fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError> {
-    let models = state
-        .models
-        .list()
+async fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError> {
+    // 模型列表会摸磁盘；别堵在 tokio worker 上（曾经每次扫几百 MB sha256）。
+    let models = Arc::clone(&state.models);
+    let models = tokio::task::spawn_blocking(move || models.list())
+        .await
+        .map_err(|error| ApiError::Internal(anyhow::anyhow!("模型列表任务失败: {error}")))?
         .map_err(|error| ApiError::Internal(anyhow::anyhow!(error)))?;
 
     let items: Vec<TaskItemDTO> = models
@@ -205,6 +210,7 @@ fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError> {
             };
             Some(TaskItemDTO {
                 id: model.id,
+                library_id: String::new(),
                 source: TaskSource::Model,
                 state: task_state,
                 title: model.name,
@@ -248,6 +254,7 @@ async fn tool_group(state: &AppState) -> Option<TaskGroupDTO> {
             };
             Some(TaskItemDTO {
                 id: tool.id,
+                library_id: String::new(),
                 source: TaskSource::Tool,
                 state: task_state,
                 title: tool.name,
@@ -295,6 +302,7 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
 
     TaskItemDTO {
         id: task.id,
+        library_id: task.library_id,
         source: TaskSource::Download,
         state: task_state,
         title: task
@@ -326,6 +334,7 @@ fn analysis_item(row: ActiveJobRow) -> TaskItemDTO {
     TaskItemDTO {
         title: row.file_name.unwrap_or_else(|| row.asset_id.clone()),
         id: row.id,
+        library_id: row.library_id,
         source: TaskSource::Analysis,
         state: task_state,
         subtitle: Some(job_type_label(&row.job_type).to_string()),
@@ -370,7 +379,7 @@ pub async fn cancel_task(
             state.scans.cancel(&id).ok_or(ApiError::ScanNotFound)?;
         }
         TaskSource::Analysis => {
-            if !analysis::cancel_job(&state.db, &id)
+            if !analysis::cancel_job(&state.global, &id)
                 .await
                 .map_err(ApiError::Internal)?
             {
@@ -409,7 +418,7 @@ pub async fn retry_task(
     match source {
         TaskSource::Download => state.collect.resume(&id).await?,
         TaskSource::Analysis => {
-            if !analysis::retry_job(&state.db, &id)
+            if !analysis::retry_job(&state.global, &id)
                 .await
                 .map_err(ApiError::Internal)?
             {

@@ -371,20 +371,21 @@ async fn soft_delete_assets(
     push_in_list(&mut query, asset_ids);
     query.build().execute(&mut **transaction).await?;
 
-    let mut query = QueryBuilder::new(
-        "DELETE FROM analysis_jobs WHERE state IN ('pending', 'running') AND asset_id IN ",
-    );
-    push_in_list(&mut query, asset_ids);
-    query.build().execute(&mut **transaction).await?;
+    // analysis_jobs 在全局库，由外层按 library_id 清理。
 
-    let mut query = QueryBuilder::new("SELECT file_path FROM thumbnails WHERE asset_id IN ");
+    // 迭代 46：缩略图内联进 assets，批量软删时取出路径后清空该列。
+    let mut query = QueryBuilder::new(
+        "SELECT thumbnail_path FROM assets WHERE thumbnail_path IS NOT NULL AND id IN ",
+    );
     push_in_list(&mut query, asset_ids);
     let paths: Vec<(String,)> = query
         .build_query_as::<(String,)>()
         .fetch_all(&mut **transaction)
         .await?;
 
-    let mut query = QueryBuilder::new("DELETE FROM thumbnails WHERE asset_id IN ");
+    let mut query = QueryBuilder::new(
+        "UPDATE assets SET thumbnail_path = NULL, thumbnail_width = NULL, thumbnail_height = NULL WHERE id IN ",
+    );
     push_in_list(&mut query, asset_ids);
     query.build().execute(&mut **transaction).await?;
 

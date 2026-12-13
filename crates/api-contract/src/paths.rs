@@ -7,6 +7,14 @@ pub const API_PREFIX: &str = "/api";
 pub const HEALTH_PATH: &str = "/api/health";
 pub const EVENTS_PATH: &str = "/api/events";
 
+// ============ 物理多库 ============
+/// 全局注册表里的全部库（含 `current_id` = 默认采集/落点库）。
+pub const LIBRARIES_PATH: &str = "/api/libraries";
+/// 移除登记（只移除记录，不删库文件）。
+pub const LIBRARY_BY_ID_PATH: &str = "/api/libraries/{id}";
+/// 把某个库设为默认库（裸 `/api/...` 的目标）。
+pub const LIBRARY_DEFAULT_PATH: &str = "/api/libraries/{id}/default";
+
 // ============ 扫描 ============
 pub const SCAN_PATH: &str = "/api/assets/scan";
 pub const SCAN_STATUS_PATH: &str = "/api/assets/scan/{scan_id}/status";

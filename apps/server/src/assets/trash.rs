@@ -51,7 +51,7 @@ pub async fn list_trash(
 }
 
 /// 还原：清 `deleted_at`、重建 FTS、补缩略图/颜色任务。
-pub async fn restore_asset(db: &Db, id: &str) -> Result<AssetDTO, ApiError> {
+pub async fn restore_asset(db: &Db, global: &Db, library_id: &str, id: &str) -> Result<AssetDTO, ApiError> {
     let row: Option<(String, String, Option<String>)> =
         sqlx::query_as("SELECT file_path, asset_kind, deleted_at FROM assets WHERE id = ?")
             .bind(id)
@@ -136,9 +136,9 @@ pub async fn restore_asset(db: &Db, id: &str) -> Result<AssetDTO, ApiError> {
                 .map_err(anyhow::Error::from)?
                 .flatten();
         // 软删时缩略图行已被清掉，还原后重新入队。
-        analysis::enqueue_job(db, id, JOB_THUMBNAIL, 10).await?;
+        analysis::enqueue_job(global, library_id, id, JOB_THUMBNAIL, 10).await?;
         if color::is_supported_extension(extension.as_deref()) {
-            analysis::enqueue_job(db, id, JOB_COLOR, 3).await?;
+            analysis::enqueue_job(global, library_id, id, JOB_COLOR, 3).await?;
         }
     }
 
@@ -150,7 +150,7 @@ pub async fn restore_asset(db: &Db, id: &str) -> Result<AssetDTO, ApiError> {
 }
 
 /// 彻底删除：必须已在回收站；可选删磁盘源文件。
-pub async fn purge_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), ApiError> {
+pub async fn purge_asset(db: &Db, global: &Db, library_id: &str, id: &str, delete_file: bool) -> Result<(), ApiError> {
     let existing: Option<(String, String, Option<String>)> =
         sqlx::query_as("SELECT file_path, asset_kind, deleted_at FROM assets WHERE id = ?")
             .bind(id)
@@ -168,7 +168,7 @@ pub async fn purge_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), Api
     }
 
     // 剪藏配图（内联附件）不参与浏览，主素材一删就再没人能看见，文件也不该留在盘上。
-    purge_row(db, id).await?;
+    purge_row(db, global, library_id, id).await?;
     if delete_file && asset_kind == "file" {
         remove_source(file_path).await;
     }
@@ -176,7 +176,7 @@ pub async fn purge_asset(db: &Db, id: &str, delete_file: bool) -> Result<(), Api
     // 主素材删完之后再收一次孤儿附件——此时它已经不在库里，
     // 「是否还有活素材引用这张图」的判断才准确（共用图片不能误删）。
     for (attachment_id, path) in orphan_attachments(db).await? {
-        purge_row(db, &attachment_id).await?;
+        purge_row(db, global, library_id, &attachment_id).await?;
         if delete_file {
             if let Some(path) = path {
                 remove_source(path).await;
@@ -219,13 +219,10 @@ async fn orphan_attachments(db: &Db) -> Result<Vec<(String, Option<String>)>, Ap
 }
 
 /// 删掉一行素材的库内痕迹（任务、FTS、字幕、缩略图、行本身），不碰磁盘。
-async fn purge_row(db: &Db, asset_id: &str) -> Result<(), ApiError> {
+async fn purge_row(db: &Db, global: &Db, library_id: &str, asset_id: &str) -> Result<(), ApiError> {
+    let _ = analysis::delete_all_jobs_for_asset(global, library_id, asset_id).await;
     let asset_id = asset_id.to_string();
     db.write(move |pool| async move {
-        sqlx::query("DELETE FROM analysis_jobs WHERE asset_id = ?")
-            .bind(&asset_id)
-            .execute(&pool)
-            .await?;
         search::remove_from_fts_in(&pool, &asset_id).await?;
         // 字幕 FTS 不在外键体系里，必须手动摘（迭代 21 / D-066）
         sqlx::query("DELETE FROM subtitle_segments_fts WHERE asset_id = ?")
@@ -236,11 +233,7 @@ async fn purge_row(db: &Db, asset_id: &str) -> Result<(), ApiError> {
             .bind(&asset_id)
             .execute(&pool)
             .await?;
-        // asset_tags / thumbnails 有 CASCADE 或需手动：缩略图行软删时已清；保险再删一次。
-        sqlx::query("DELETE FROM thumbnails WHERE asset_id = ?")
-            .bind(&asset_id)
-            .execute(&pool)
-            .await?;
+        // 缩略图已内联进 assets，随 DELETE FROM assets 一并消失（迭代 46）。
         sqlx::query("DELETE FROM assets WHERE id = ?")
             .bind(&asset_id)
             .execute(&pool)
@@ -252,7 +245,7 @@ async fn purge_row(db: &Db, asset_id: &str) -> Result<(), ApiError> {
 }
 
 /// 清空回收站：对全部软删记录执行彻底删除。
-pub async fn empty_trash(db: &Db, delete_file: bool) -> Result<u64, ApiError> {
+pub async fn empty_trash(db: &Db, global: &Db, library_id: &str, delete_file: bool) -> Result<u64, ApiError> {
     let ids: Vec<(String,)> =
         sqlx::query_as("SELECT id FROM assets WHERE deleted_at IS NOT NULL")
             .fetch_all(db.pool())
@@ -271,7 +264,7 @@ pub async fn empty_trash(db: &Db, delete_file: bool) -> Result<u64, ApiError> {
         if still_there.is_none() {
             continue;
         }
-        purge_asset(db, &id, delete_file).await?;
+        purge_asset(db, global, library_id, &id, delete_file).await?;
         purged += 1;
     }
     Ok(purged)
@@ -285,13 +278,19 @@ mod tests {
 
     struct Fixture {
         db: Db,
+        global: Db,
+        library_id: String,
         _dir: tempfile::TempDir,
     }
 
     async fn fixture() -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Db::connect(&dir.path().join("trash.db")).await.unwrap();
-        Fixture { db, _dir: dir }
+        let fx = crate::test_support::dual_db().await;
+        Fixture {
+            db: fx.library,
+            global: fx.global,
+            library_id: fx.library_id,
+            _dir: fx.dir,
+        }
     }
 
     async fn insert_live(db: &Db, name: &str) -> String {
@@ -317,19 +316,19 @@ mod tests {
     async fn restore_and_purge_roundtrip() {
         let fx = fixture().await;
         let id = insert_live(&fx.db, "a.png").await;
-        db::delete_asset(&fx.db, &id, false).await.unwrap();
+        db::delete_asset(&fx.db, &fx.global, &fx.library_id, &id, false).await.unwrap();
 
         let listed = list_trash(&fx.db, Some(1), Some(50)).await.unwrap();
         assert_eq!(listed.total, 1);
         assert_eq!(listed.items[0].id, id);
         assert!(listed.items[0].deleted_at.is_some());
 
-        let restored = restore_asset(&fx.db, &id).await.unwrap();
+        let restored = restore_asset(&fx.db, &fx.global, &fx.library_id, &id).await.unwrap();
         assert!(restored.deleted_at.is_none());
         assert_eq!(list_trash(&fx.db, None, None).await.unwrap().total, 0);
 
-        db::delete_asset(&fx.db, &id, false).await.unwrap();
-        purge_asset(&fx.db, &id, false).await.unwrap();
+        db::delete_asset(&fx.db, &fx.global, &fx.library_id, &id, false).await.unwrap();
+        purge_asset(&fx.db, &fx.global, &fx.library_id, &id, false).await.unwrap();
         assert!(db::get_asset(&fx.db, &id).await.unwrap().is_none());
         let gone: Option<(String,)> = sqlx::query_as("SELECT id FROM assets WHERE id = ?")
             .bind(&id)
@@ -343,7 +342,7 @@ mod tests {
     async fn restore_conflicts_when_path_taken() {
         let fx = fixture().await;
         let first = insert_live(&fx.db, "same.png").await;
-        db::delete_asset(&fx.db, &first, false).await.unwrap();
+        db::delete_asset(&fx.db, &fx.global, &fx.library_id, &first, false).await.unwrap();
 
         // 同路径新活记录（模拟重新扫描入库）。
         let second = Uuid::now_v7().to_string();
@@ -360,7 +359,7 @@ mod tests {
         .await
         .unwrap();
 
-        let err = restore_asset(&fx.db, &first).await.unwrap_err();
+        let err = restore_asset(&fx.db, &fx.global, &fx.library_id, &first).await.unwrap_err();
         assert!(matches!(err, ApiError::AssetPathConflict));
     }
 
@@ -368,7 +367,7 @@ mod tests {
     async fn purge_rejects_active_asset() {
         let fx = fixture().await;
         let id = insert_live(&fx.db, "live.png").await;
-        let err = purge_asset(&fx.db, &id, false).await.unwrap_err();
+        let err = purge_asset(&fx.db, &fx.global, &fx.library_id, &id, false).await.unwrap_err();
         assert!(matches!(err, ApiError::InvalidRequest(_)));
     }
 
@@ -426,8 +425,8 @@ mod tests {
         insert_attachment(&fx.db, "img-shared", "clip-a").await;
         insert_attachment(&fx.db, "img-only-a", "clip-a").await;
 
-        db::delete_asset(&fx.db, "clip-a", false).await.unwrap();
-        purge_asset(&fx.db, "clip-a", false).await.unwrap();
+        db::delete_asset(&fx.db, &fx.global, &fx.library_id, "clip-a", false).await.unwrap();
+        purge_asset(&fx.db, &fx.global, &fx.library_id, "clip-a", false).await.unwrap();
 
         assert!(!row_exists(&fx.db, "clip-a").await);
         assert!(
@@ -440,8 +439,8 @@ mod tests {
         );
 
         // 后一篇也删掉后，共用的图才成为孤儿。
-        db::delete_asset(&fx.db, "clip-b", false).await.unwrap();
-        purge_asset(&fx.db, "clip-b", false).await.unwrap();
+        db::delete_asset(&fx.db, &fx.global, &fx.library_id, "clip-b", false).await.unwrap();
+        purge_asset(&fx.db, &fx.global, &fx.library_id, "clip-b", false).await.unwrap();
         assert!(!row_exists(&fx.db, "img-shared").await);
     }
 
@@ -451,12 +450,12 @@ mod tests {
         insert_clip(&fx.db, "clip-c", "![x](mf-asset://img-c)").await;
         insert_attachment(&fx.db, "img-c", "clip-c").await;
 
-        db::delete_asset(&fx.db, "clip-c", false).await.unwrap();
-        db::delete_asset(&fx.db, "img-c", false).await.unwrap();
+        db::delete_asset(&fx.db, &fx.global, &fx.library_id, "clip-c", false).await.unwrap();
+        db::delete_asset(&fx.db, &fx.global, &fx.library_id, "img-c", false).await.unwrap();
 
         // 两条都在回收站：清理 clip-c 时会把 img-c 一起带走，轮到 img-c 时行已不存在。
         // 遍历顺序不定，无论谁先被处理都不该报错，最终两行都得没。
-        let purged = empty_trash(&fx.db, false).await.unwrap();
+        let purged = empty_trash(&fx.db, &fx.global, &fx.library_id, false).await.unwrap();
         assert!(purged >= 1);
         assert!(!row_exists(&fx.db, "img-c").await);
         assert!(!row_exists(&fx.db, "clip-c").await);
