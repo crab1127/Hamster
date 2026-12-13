@@ -37,7 +37,7 @@ use super::{
     events::{ScanDonePayload, ScanProgressPayload, SseEvent},
     hash,
     scan_filter::{CompiledFilter, ScanFilter},
-    search, thumbnail,
+    search, thumbnail, virtual_folder,
 };
 
 /// 单文件上限 4GB：超过直接跳过并告警，不中断整次扫描。
@@ -115,6 +115,8 @@ pub struct ScanEntry {
     /// `filtered` 是「你的规则拦的」，后者能直接去设置页改。
     pub filtered: AtomicU64,
     pub failed: AtomicU64,
+    /// 按源目录新建的虚拟文件夹个数（`mirror_folders` 才可能非 0）。
+    pub mirrored: AtomicU64,
     state: Mutex<ScanState>,
     error: Mutex<Option<String>>,
     cancel: CancellationToken,
@@ -134,6 +136,7 @@ impl ScanEntry {
             skipped: AtomicU64::new(0),
             filtered: AtomicU64::new(0),
             failed: AtomicU64::new(0),
+            mirrored: AtomicU64::new(0),
             state: Mutex::new(ScanState::Running),
             error: Mutex::new(None),
             cancel: CancellationToken::new(),
@@ -170,6 +173,7 @@ impl ScanEntry {
             inserted: self.inserted.load(Ordering::Relaxed),
             skipped: self.skipped.load(Ordering::Relaxed),
             filtered: self.filtered.load(Ordering::Relaxed),
+            mirrored_folders: self.mirrored.load(Ordering::Relaxed),
             state: self.state(),
             error: self.error.lock().expect("扫描错误锁被污染").clone(),
         }
@@ -287,6 +291,37 @@ fn auto_mode_for(file: &Path, auto_file_roots: &HashSet<PathBuf>) -> ScanMode {
     }
 }
 
+/// 镜像虚拟文件夹时，一个文件该落在哪：`(顶层夹名, 相对目录各段)`。
+///
+/// 顶层夹用扫描根自己的名字（扫 `D:\照片\2024` 就建「2024」），相对段取自
+/// 文件相对根的那截路径 —— 于是源目录层级被一比一复制成虚拟夹层级。
+/// 根是磁盘根目录（`C:\` 没有 `file_name`）时退回「导入」。
+fn mirror_target(root: &Path, file: &Path) -> Option<(String, Vec<String>)> {
+    let top = root
+        .file_name()
+        .map(|name| name.to_string_lossy().trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "导入".to_string());
+
+    let parts = file
+        .parent()
+        .and_then(|parent| parent.strip_prefix(root).ok())
+        .map(|relative| {
+            relative
+                .components()
+                .filter_map(|component| match component {
+                    std::path::Component::Normal(part) => {
+                        Some(part.to_string_lossy().to_string())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some((top, parts))
+}
+
 /// 任务中心展示用：单个路径原样，多个路径给「第一个 等 N 个路径」。
 fn scan_label(paths: &[String]) -> String {
     match paths.split_first() {
@@ -330,6 +365,7 @@ pub fn start_scan(
         .insert(scan_id.clone(), Arc::clone(&entry));
 
     let mode = request.mode;
+    let mirror_folders = request.mirror_folders;
     let task_scan_id = scan_id.clone();
     tokio::spawn(async move {
         run_scan(
@@ -343,6 +379,7 @@ pub fn start_scan(
             roots,
             filter,
             mode,
+            mirror_folders,
         )
         .await;
     });
@@ -362,6 +399,8 @@ async fn run_scan(
     roots: Vec<PathBuf>,
     filter: Arc<ScanFilter>,
     mode: ScanMode,
+    // 复制 / 移动进库后按源目录层级建虚拟文件夹（`ScanRequest::mirror_folders`）。
+    mirror_folders: bool,
 ) {
     // `auto` 模式（系统拖拽）：单文件根走 copy 进库，目录根走 index 原位索引。
     // 前端拿不到拖拽项是文件还是目录，判断只能放服务端；这里先把单文件根记下来，
@@ -381,8 +420,11 @@ async fn run_scan(
     // 过滤规则按本次扫描的根编译一次：规则语义是「相对每个根」，
     // 所以必须在拿到 roots 之后才能建匹配器。
     let compiled = filter.compile(&roots);
+    // 遍历闭包是 `move`，roots 后面还要用来算相对层级，所以给遍历一份副本。
+    let walk_roots = roots.clone();
     let collected =
-        tokio::task::spawn_blocking(move || collect_files(&roots, &collect_cancel, &compiled)).await;
+        tokio::task::spawn_blocking(move || collect_files(&walk_roots, &collect_cancel, &compiled))
+            .await;
 
     let collected = match collected {
         Ok(collected) => collected,
@@ -413,40 +455,77 @@ async fn run_scan(
         total: collected.files.len() as u64,
     }));
 
+    // 复制 / 移动进库时可选镜像虚拟文件夹：扫描期间只在内存累积，
+    // 结束时一次事务提交（虚拟夹树是单行 JSON，逐文件写会放大到不可接受）。
+    let mut mirror = if mirror_folders && matches!(mode, ScanMode::Copy | ScanMode::Move) {
+        match virtual_folder::MirrorBuilder::new(&db).await {
+            Ok(builder) => Some(builder),
+            Err(error) => {
+                // 建夹失败不该拖垮入库：素材照常进库，只是左侧树里没有对应夹。
+                tracing::warn!(%error, "初始化镜像文件夹失败，本次不建虚拟文件夹");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let mut last_push = Instant::now();
     let mut cancelled = false;
 
-    for (index, file) in collected.files.iter().enumerate() {
+    for (index, item) in collected.files.iter().enumerate() {
         if entry.cancel.is_cancelled() {
             cancelled = true;
             break;
         }
 
+        let file = item.path.as_path();
         // auto：单文件根复制进库，其余（目录里遍历出的文件）原位索引。
         let effective_mode = if mode == ScanMode::Auto {
             auto_mode_for(file, &auto_file_roots)
         } else {
             mode
         };
-        let processed = match effective_mode {
-            ScanMode::Index => process_file(&db, &global, &library_id, file).await,
+        let processed: anyhow::Result<ManagedIngest> = match effective_mode {
+            ScanMode::Index => process_file(&db, &global, &library_id, file)
+                .await
+                .map(ManagedIngest::plain),
             ScanMode::Copy => ingest_managed(&db, &global, &library_id, &config, file, false).await,
             ScanMode::Move => ingest_managed(&db, &global, &library_id, &config, file, true).await,
             ScanMode::Auto => unreachable!("auto 已在上面解析为 copy/index"),
         };
 
         match processed {
-            Ok(ProcessOutcome::Inserted) => {
-                entry.inserted.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(ProcessOutcome::Updated) => {
-                entry.updated.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(ProcessOutcome::Merged | ProcessOutcome::Duplicate | ProcessOutcome::Unchanged) => {
-                entry.duplicates.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(ProcessOutcome::Skipped) => {
-                entry.skipped.fetch_add(1, Ordering::Relaxed);
+            Ok(result) => {
+                match result.outcome {
+                    ProcessOutcome::Inserted => {
+                        entry.inserted.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ProcessOutcome::Updated => {
+                        entry.updated.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ProcessOutcome::Merged
+                    | ProcessOutcome::Duplicate
+                    | ProcessOutcome::Unchanged => {
+                        entry.duplicates.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ProcessOutcome::Skipped => {
+                        entry.skipped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+
+                // 只有真正登记了的素材才有 id 可挂；重复/跳过的自然不进镜像。
+                if let (Some(builder), Some(asset_id)) = (mirror.as_mut(), result.asset_id) {
+                    if let Some(root) = roots.get(item.root_index) {
+                        // 单文件根没有目录层级可言，不镜像（素材本身已入库）。
+                        if root.is_dir() {
+                            if let Some((top, parts)) = mirror_target(root, file) {
+                                let folder_id = builder.ensure_dir(&top, &parts);
+                                builder.attach(folder_id, asset_id);
+                            }
+                        }
+                    }
+                }
             }
             Err(error) => {
                 entry.failed.fetch_add(1, Ordering::Relaxed);
@@ -463,6 +542,15 @@ async fn run_scan(
                 total: entry.total.load(Ordering::Relaxed),
             }));
             last_push = Instant::now();
+        }
+    }
+
+    if let Some(builder) = mirror {
+        match builder.commit(&db).await {
+            Ok(created) => {
+                entry.mirrored.store(created, Ordering::Relaxed);
+            }
+            Err(error) => tracing::warn!(%error, "提交镜像虚拟文件夹失败"),
         }
     }
 
@@ -490,8 +578,16 @@ fn done_payload(entry: &ScanEntry, scan_id: &str, state: ScanState) -> ScanDoneP
     }
 }
 
+/// 遍历出来的单个待处理文件。
+struct CollectedFile {
+    path: PathBuf,
+    /// 所属扫描根在 `roots` 里的下标。镜像虚拟文件夹要用它算相对目录层级，
+    /// 光有绝对路径反推不出「哪个根下的第几层」。
+    root_index: usize,
+}
+
 struct Collected {
-    files: Vec<PathBuf>,
+    files: Vec<CollectedFile>,
     /// 规则挡掉的个数（用户规则 + 内置规则）。
     filtered: u64,
     /// 其余跳过原因：无扩展名、超过 4GB、读取失败。
@@ -510,7 +606,7 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken, filter: &Compile
     let mut filtered = 0u64;
     let mut skipped = 0u64;
 
-    for root in roots {
+    for (root_index, root) in roots.iter().enumerate() {
         if cancel.is_cancelled() {
             break;
         }
@@ -527,7 +623,10 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken, filter: &Compile
                     skipped += 1;
                     continue;
                 }
-                files.push(root.clone());
+                files.push(CollectedFile {
+                    path: root.clone(),
+                    root_index,
+                });
                 continue;
             }
             Ok(_) => {}
@@ -596,7 +695,10 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken, filter: &Compile
                 }
             }
 
-            files.push(path.to_path_buf());
+            files.push(CollectedFile {
+                path: path.to_path_buf(),
+                root_index,
+            });
         }
 
         filtered += pruned.get();
@@ -690,6 +792,24 @@ pub async fn process_file_managed_in(
     process_file_inner(db, global, library_id, path, storage, forced_id).await
 }
 
+/// 托管入库（复制 / 移动进库）的结果。
+///
+/// `asset_id` 只在**真正新登记或更新**时给出：镜像虚拟文件夹要靠它把素材
+/// 挂到对应夹里，重复 / 跳过没有可挂的记录。
+pub struct ManagedIngest {
+    pub outcome: ProcessOutcome,
+    pub asset_id: Option<String>,
+}
+
+impl ManagedIngest {
+    fn plain(outcome: ProcessOutcome) -> Self {
+        Self {
+            outcome,
+            asset_id: None,
+        }
+    }
+}
+
 /// 复制 / 移动入库：文件先拷进 `{库根}/assets/{asset_id}/原名`，再按 `managed` 登记。
 ///
 /// 每个素材独占一个以 id 命名的文件夹，缩略图（analysis worker 生成）也放这个
@@ -707,20 +827,20 @@ pub async fn ingest_managed(
     config: &crate::config::ServerConfig,
     source: &Path,
     move_source: bool,
-) -> anyhow::Result<ProcessOutcome> {
+) -> anyhow::Result<ManagedIngest> {
     let metadata = match tokio::fs::metadata(source).await {
         Ok(metadata) => metadata,
         Err(error) => {
             tracing::warn!(path = %source.display(), %error, "读取待入库文件失败，跳过");
-            return Ok(ProcessOutcome::Skipped);
+            return Ok(ManagedIngest::plain(ProcessOutcome::Skipped));
         }
     };
     if !metadata.is_file() {
-        return Ok(ProcessOutcome::Skipped);
+        return Ok(ManagedIngest::plain(ProcessOutcome::Skipped));
     }
     if metadata.len() > MAX_FILE_SIZE {
         tracing::warn!(path = %source.display(), "文件超过 4GB，跳过");
-        return Ok(ProcessOutcome::Skipped);
+        return Ok(ManagedIngest::plain(ProcessOutcome::Skipped));
     }
 
     let fast_hash = compute_fast_hash(source).await?;
@@ -731,7 +851,7 @@ pub async fn ingest_managed(
     .fetch_optional(db.pool())
     .await?;
     if same.is_some() {
-        return Ok(ProcessOutcome::Duplicate);
+        return Ok(ManagedIngest::plain(ProcessOutcome::Duplicate));
     }
 
     // 素材独占一个以 id 命名的文件夹：{库根}/assets/{id}/原名。
@@ -750,7 +870,7 @@ pub async fn ingest_managed(
     if let Err(error) = copied {
         tracing::warn!(path = %source.display(), %error, "复制到库内失败");
         let _ = tokio::fs::remove_dir_all(&directory).await;
-        return Ok(ProcessOutcome::Skipped);
+        return Ok(ManagedIngest::plain(ProcessOutcome::Skipped));
     }
 
     let source_path = Some(path_utils::normalize_for_db(source));
@@ -761,7 +881,7 @@ pub async fn ingest_managed(
         &config.data_dir,
         &destination,
         source_path,
-        Some(asset_id),
+        Some(asset_id.clone()),
     )
     .await
     {
@@ -770,13 +890,18 @@ pub async fn ingest_managed(
             if matches!(outcome, ProcessOutcome::Unchanged | ProcessOutcome::Duplicate | ProcessOutcome::Skipped) {
                 let _ = tokio::fs::remove_dir_all(&directory).await;
             }
-            // 移动：登记成功后才删源，失败不删（库里那份由下面清掉）。
-            if move_source && matches!(outcome, ProcessOutcome::Inserted | ProcessOutcome::Updated) {
+            let registered = matches!(outcome, ProcessOutcome::Inserted | ProcessOutcome::Updated);
+            // 移动：登记成功后才删源，失败不删（库里那份由上面清掉）。
+            if move_source && registered {
                 if let Err(error) = tokio::fs::remove_file(source).await {
                     tracing::warn!(path = %source.display(), %error, "删除移动源文件失败，已保留副本");
                 }
             }
-            Ok(outcome)
+            Ok(ManagedIngest {
+                outcome,
+                // 只有真正登记了才有可挂的 id；重复/跳过交给调用方按 outcome 计数。
+                asset_id: registered.then_some(asset_id),
+            })
         }
         Err(error) => {
             // 登记失败：整个独占目录都清掉（里面有刚拷进来的文件）。
@@ -1299,6 +1424,24 @@ mod tests {
         dir: tempfile::TempDir,
     }
 
+    /// 镜像落点：顶层夹取扫描根名，其余按相对目录逐段展开。
+    #[test]
+    fn mirror_target_maps_relative_directories() {
+        let (top, parts) =
+            mirror_target(Path::new("D:/照片/2024"), Path::new("D:/照片/2024/春/a.png")).unwrap();
+        assert_eq!(top, "2024");
+        assert_eq!(parts, vec!["春".to_string()]);
+    }
+
+    /// 直接放在根下的文件没有子目录，应该挂在顶层夹上。
+    #[test]
+    fn mirror_target_of_root_level_file_has_no_subdir() {
+        let (top, parts) =
+            mirror_target(Path::new("D:/照片/2024"), Path::new("D:/照片/2024/a.png")).unwrap();
+        assert_eq!(top, "2024");
+        assert!(parts.is_empty());
+    }
+
     async fn test_db() -> ScanFx {
         let fx = crate::test_support::dual_db().await;
         ScanFx {
@@ -1430,7 +1573,7 @@ mod tests {
 
         let types: Vec<(String,)> =
             sqlx::query_as("SELECT job_type FROM analysis_jobs ORDER BY job_type")
-                .fetch_all(db.pool())
+                .fetch_all(fx.global.pool())
                 .await
                 .unwrap();
         let types: Vec<String> = types.into_iter().map(|(t,)| t).collect();
@@ -1455,14 +1598,14 @@ mod tests {
 
         let color_jobs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'color'")
-                .fetch_one(db.pool())
+                .fetch_one(fx.global.pool())
                 .await
                 .unwrap();
         assert_eq!(color_jobs, 0, "视频不该入颜色任务");
 
         let embed_jobs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'embed'")
-                .fetch_one(db.pool())
+                .fetch_one(fx.global.pool())
                 .await
                 .unwrap();
         assert_eq!(embed_jobs, 1, "视频应入 embed（等缩略图）");
@@ -1489,7 +1632,7 @@ mod tests {
         let names: Vec<String> = collected
             .files
             .iter()
-            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .map(|file| file.path.file_name().unwrap().to_string_lossy().to_string())
             .collect();
 
         assert!(names.contains(&"a.png".to_string()));
@@ -1521,7 +1664,7 @@ mod tests {
         let names: Vec<String> = collected
             .files
             .iter()
-            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .map(|file| file.path.file_name().unwrap().to_string_lossy().to_string())
             .collect();
 
         assert_eq!(names, vec!["keep.png".to_string()]);
@@ -1550,14 +1693,14 @@ mod tests {
 
         let thumbnail_jobs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'thumbnail'")
-                .fetch_one(db.pool())
+                .fetch_one(fx.global.pool())
                 .await
                 .unwrap();
         assert_eq!(thumbnail_jobs, 0, "未知格式不该生成占位图");
 
         let hash_jobs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'hash_full'")
-                .fetch_one(db.pool())
+                .fetch_one(fx.global.pool())
                 .await
                 .unwrap();
         assert_eq!(hash_jobs, 1, "完整哈希仍然要算");
@@ -1606,7 +1749,7 @@ mod tests {
         let names: Vec<String> = collected
             .files
             .iter()
-            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .map(|file| file.path.file_name().unwrap().to_string_lossy().to_string())
             .collect();
 
         assert_eq!(names, vec!["keep.png".to_string()]);

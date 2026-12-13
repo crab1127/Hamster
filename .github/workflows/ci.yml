@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust · server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # 只校验 server（含 api-contract 依赖），不拉 desktop/tauri 的系统 GUI 依赖。
+      - name: cargo check
+        run: cargo check -p server
+      - name: cargo test
+        run: cargo test -p server --lib
+
+  web:
+    name: Web · 类型检查 / 构建 / lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: install
+        run: pnpm install --frozen-lockfile
+      # workspace 包（@hdm/ui、@hdm/preview、@hdm/shared）exports 直指 TS 源码，
+      # 由 vite/tsc 现场编译，无需先构建。
+      - name: build
+        run: pnpm --filter web build
+      - name: lint
+        run: pnpm --filter web lint

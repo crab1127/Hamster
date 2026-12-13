@@ -377,6 +377,40 @@ pub struct BatchResponse {
     pub skipped: i64,
 }
 
+// ============ 导出到本地目录 ============
+
+/// `POST /api/assets/export` 请求体：把选中素材复制到 `target_dir`。
+///
+/// `target_dir` 由桌面端原生对话框选出（浏览器端无目录选择，禁用该功能）。
+/// `mark_exported` 为真时把**导出成功**的素材 `usage_status` 置 2（已导出）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportAssetsRequest {
+    /// 上限同批量：一次请求别超过 500，前端按批切分。
+    pub asset_ids: Vec<String>,
+    pub target_dir: String,
+    #[serde(default)]
+    pub mark_exported: bool,
+}
+
+/// 单条导出失败原因（文件缺失、目标不可写等）。只在失败时出现。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportFailure {
+    pub asset_id: String,
+    pub file_name: String,
+    pub reason: String,
+}
+
+/// `exported` 按**素材**计（多虚拟夹归属仍算 1）；`files_written` 是实际写出的文件数
+/// （一个素材属于多个虚拟夹时会多于 `exported`）；`skipped` 是 link/text 等无实体文件的素材。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportAssetsResponse {
+    pub exported: i64,
+    pub files_written: i64,
+    pub skipped: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<ExportFailure>,
+}
+
 // ============ 重复检测 ============
 
 /// 一组 `full_hash` 相同的素材。`items` 至少 2 条，最多 10 条（防止单组过大）。

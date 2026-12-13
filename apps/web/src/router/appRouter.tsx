@@ -13,12 +13,11 @@ import {
   type AppRoute,
   type PageLoader,
 } from "./routeGenerator";
-import ProtectedRoute from "./protectedRoute";
+import PageRoute from "./pageRoute";
 import NotFound from "@/components/NotFound";
 
 export type DefaultPage = {
   index?: string;
-  login?: string;
 };
 
 /** [...slug] 匹配到零段时就地渲染 404，不跳转。[[...slug]] 不走这里。 */
@@ -50,9 +49,7 @@ function pageElement(route: AppRoute) {
     return null;
   }
 
-  const page = (
-    <ProtectedRoute componentImporter={route.element} path={route.path} />
-  );
+  const page = <PageRoute componentImporter={route.element} path={route.path} />;
   if (route.splat && !route.splat.optional) {
     return <RequiredSplat>{page}</RequiredSplat>;
   }
@@ -133,8 +130,7 @@ export let go: NavigateFunction;
 /**
  * 应用路由器组件
  * defaultPage.index: 默认首页
- * defaultPage.login: 登录页面路径
- * 403/404 不再是路由页面，权限不足与未知地址就地渲染对应组件。
+ * 404 不是路由页面，未知地址就地渲染 NotFound。
  */
 export function AppRouter({
   pages,

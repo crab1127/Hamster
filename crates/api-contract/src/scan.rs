@@ -34,6 +34,15 @@ pub struct ScanRequest {
     /// 存储策略；缺省为原地索引。
     #[serde(default)]
     pub mode: ScanMode,
+    /// 复制/移动进库后，按源目录层级建同名虚拟文件夹并把素材挂进去（迭代 51）。
+    ///
+    /// 只对 `copy` / `move` 生效：`index` 的文件留在原位，源目录层级本来由
+    /// `watch_roots` 表达，再建一套虚拟夹是重复的。
+    ///
+    /// 放在服务端是因为相对路径只有遍历器知道；虚拟夹树是单行 JSON，
+    /// 扫描期在内存累积、结束时一次事务提交，比前端逐级建夹省几十倍往返。
+    #[serde(default)]
+    pub mirror_folders: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +65,10 @@ pub struct ScanStatusResponse {
     pub filtered: u64,
     /// 其它原因跳过的个数：无扩展名、超过 4GB、读取失败。
     pub skipped: u64,
+    /// 本次按源目录**新建**的虚拟文件夹个数（`mirror_folders` 才可能非 0）。
+    /// 复用已有同名夹不计入。
+    #[serde(default)]
+    pub mirrored_folders: u64,
     pub state: ScanState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

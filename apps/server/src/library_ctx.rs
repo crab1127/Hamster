@@ -57,7 +57,10 @@ impl LibraryResolveError {
 ///
 /// 采集 / 分析任务队列在全局库，由 [`crate::AppState`] 持有。
 pub struct LibraryContext {
-    pub meta: Arc<LibraryMeta>,
+    /// 库身份：生命周期内不变（改名不改它）。
+    id: String,
+    /// 元数据快照：改名时整体替换，读方拿到的永远是完整一致的一份。
+    meta: RwLock<Arc<LibraryMeta>>,
     pub db: Db,
     /// 本库视图的配置：`data_dir` / `db_path` 指向库根，其余全局项与进程一致。
     pub config: Arc<ServerConfig>,
@@ -68,7 +71,25 @@ pub struct LibraryContext {
 
 impl LibraryContext {
     pub fn id(&self) -> &str {
-        &self.meta.id
+        &self.id
+    }
+
+    /// 当前元数据快照（含最新库名）。
+    pub fn meta(&self) -> Arc<LibraryMeta> {
+        Arc::clone(&self.meta.read().expect("库元数据锁被 poison"))
+    }
+
+    /// 改库名：写 `library.json` 后替换内存快照。
+    ///
+    /// 不改 id / 目录 / 连接池——改名是纯展示层动作。注册表那一行由调用方同步
+    /// （[`crate::library::rename_entry`]）。
+    pub fn rename(&self, name: &str) -> std::io::Result<()> {
+        // 先落盘、拿回新快照，再进临界区——避免持写锁做文件 I/O，
+        // 元数据每个请求都会读一次，锁窗口越短越好。
+        let updated = library::set_name(self.root(), name)?;
+        let mut guard = self.meta.write().expect("库元数据锁被 poison");
+        *guard = Arc::new(updated);
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -198,7 +219,8 @@ impl LibraryRegistry {
         ));
 
         let ctx = Arc::new(LibraryContext {
-            meta: Arc::new(meta),
+            id: meta.id.clone(),
+            meta: RwLock::new(Arc::new(meta)),
             db,
             config,
             filter,

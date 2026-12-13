@@ -48,6 +48,9 @@ pub enum ApiError {
     DuplicateTag,
     #[error("watch root already exists")]
     DuplicateWatchRoot,
+    /// 新增的监控根与已有根是父子关系：要么已被覆盖，要么已经监控着它的子目录。
+    #[error("{detail}")]
+    WatchRootOverlap { detail: String },
     #[error("asset path conflict: another active asset occupies the same path")]
     AssetPathConflict,
     #[error("thumbnail not ready")]
@@ -111,6 +114,7 @@ impl ApiError {
             | Self::ThumbnailNotReady => StatusCode::NOT_FOUND,
             Self::DuplicateTag
             | Self::DuplicateWatchRoot
+            | Self::WatchRootOverlap { .. }
             | Self::AssetPathConflict
             | Self::ToolNotReady { .. }
             | Self::DownloadTaskState(_)
@@ -145,6 +149,7 @@ impl ApiError {
             Self::FileTooLarge => "FILE_TOO_LARGE",
             Self::DuplicateTag => "DUPLICATE_TAG",
             Self::DuplicateWatchRoot => "DUPLICATE_WATCH_ROOT",
+            Self::WatchRootOverlap { .. } => "WATCH_ROOT_OVERLAP",
             Self::AssetPathConflict => "ASSET_PATH_CONFLICT",
             Self::ThumbnailNotReady => "THUMBNAIL_NOT_READY",
             Self::UnsupportedFormat => "UNSUPPORTED_FORMAT",

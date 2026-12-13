@@ -28,5 +28,8 @@
       "@assets/*": ["./src/pages/library/[libraryId]/assets/*"]
     }
   },
-  "include": ["src"]
+  "include": ["src"],
+  // live 测试用 `node --experimental-strip-types` 单独跑（test:live），
+  // 依赖 Node 类型，不属于浏览器 app 的类型构建。
+  "exclude": ["src/live/**/*.test.ts"]
 }

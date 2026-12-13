@@ -1827,13 +1827,27 @@ mod tests {
             events,
         ));
         registry.open(&lib_root, Some("test")).await.unwrap();
+        // 请求不带 library_id 时会回落到默认库；不设这里 create / status 一律 LibraryNotFound。
+        registry.set_default_library(&meta.id).await.unwrap();
         CollectService::new(global, tools, registry)
     }
 
-    fn new_task(url: &str) -> task::NewTask {
+    /// fixture 里唯一打开的库的 id：任务必须落在真实库上，
+    /// 否则 `resolve_library` 找不到库，回填 / 目录解析全都会静默跳过。
+    fn library_id_of(svc: &CollectService) -> String {
+        svc.registry
+            .all()
+            .into_iter()
+            .next()
+            .expect("测试 fixture 应已打开一个库")
+            .id()
+            .to_string()
+    }
+
+    fn new_task(svc: &CollectService, url: &str) -> task::NewTask {
         task::NewTask {
             id: uuid::Uuid::now_v7().to_string(),
-            library_id: "test-lib".into(),
+            library_id: library_id_of(svc),
             source: "url".into(),
             provider: Some("bilibili".into()),
             video_id: Some("BV1xx".into()),
@@ -1972,7 +1986,7 @@ mod tests {
 
         let row = task::insert(
             svc.db(),
-            new_task("https://www.bilibili.com/video/BV1xx"),
+            new_task(&svc, "https://www.bilibili.com/video/BV1xx"),
         )
         .await
         .unwrap();
@@ -1993,7 +2007,7 @@ mod tests {
 
         let row = task::insert(
             svc.db(),
-            new_task("https://www.bilibili.com/video/BV1xx"),
+            new_task(&svc, "https://www.bilibili.com/video/BV1xx"),
         )
         .await
         .unwrap();
@@ -2027,19 +2041,19 @@ mod tests {
 
         let running = task::insert(
             svc.db(),
-            new_task("https://www.bilibili.com/video/BV1aa"),
+            new_task(&svc, "https://www.bilibili.com/video/BV1aa"),
         )
         .await
         .unwrap();
         let downloading = task::insert(
             svc.db(),
-            new_task("https://www.bilibili.com/video/BV1bb"),
+            new_task(&svc, "https://www.bilibili.com/video/BV1bb"),
         )
         .await
         .unwrap();
         let queued = task::insert(
             svc.db(),
-            new_task("https://www.bilibili.com/video/BV1cc"),
+            new_task(&svc, "https://www.bilibili.com/video/BV1cc"),
         )
         .await
         .unwrap();
@@ -2073,8 +2087,8 @@ mod tests {
 
         assert!(task::claim_next_queued(svc.db()).await.unwrap().is_none());
 
-        let first = task::insert(svc.db(), new_task("https://x/1")).await.unwrap();
-        let second = task::insert(svc.db(), new_task("https://x/2")).await.unwrap();
+        let first = task::insert(svc.db(), new_task(&svc, "https://x/1")).await.unwrap();
+        let second = task::insert(svc.db(), new_task(&svc, "https://x/2")).await.unwrap();
 
         let claimed = task::claim_next_queued(svc.db()).await.unwrap().unwrap();
         assert_eq!(claimed.id, first.id, "先创建的先跑");
@@ -2091,7 +2105,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(dir.path()).await;
 
-        let row = task::insert(svc.db(), new_task("https://x/1")).await.unwrap();
+        let row = task::insert(svc.db(), new_task(&svc, "https://x/1")).await.unwrap();
         task::set_state(svc.db(), &row.id, task::STATE_DOWNLOADING, false)
             .await
             .unwrap();
@@ -2110,10 +2124,11 @@ mod tests {
     async fn cancelling_a_paused_task_clears_half_files() {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(dir.path()).await;
-        let downloads = dir.path().join("downloads");
+        // 下载目录跟着库走：`{library_root}/downloads`，不是进程数据目录。
+        let downloads = svc.download_dir_for(&library_ctx(&svc));
         std::fs::create_dir_all(&downloads).unwrap();
 
-        let row = task::insert(svc.db(), new_task("https://x/1")).await.unwrap();
+        let row = task::insert(svc.db(), new_task(&svc, "https://x/1")).await.unwrap();
         task::set_state(svc.db(), &row.id, task::STATE_PAUSED, false)
             .await
             .unwrap();
@@ -2195,8 +2210,31 @@ mod tests {
         assert_eq!(infer_provider("https://example.com/a.mp4"), None);
     }
 
+    /// 测试里唯一打开的库上下文。
+    fn library_ctx(svc: &CollectService) -> Arc<crate::LibraryContext> {
+        svc.registry
+            .all()
+            .into_iter()
+            .next()
+            .expect("测试 fixture 应已打开一个库")
+    }
+
+    /// 测试里唯一打开的库的库内连接。
+    ///
+    /// `svc.db()` 是**全局库**（下载队列），`assets` 表在库内，两者不能混用。
+    fn library_db(svc: &CollectService) -> Db {
+        svc.registry
+            .all()
+            .into_iter()
+            .next()
+            .expect("测试 fixture 应已打开一个库")
+            .db
+            .clone()
+    }
+
     /// 插一条最小素材行，只关心来源回填相关列。
     async fn insert_asset(svc: &CollectService, name: &str) -> String {
+        let db = library_db(svc);
         let id = uuid::Uuid::now_v7().to_string();
         let now = now_rfc3339();
         sqlx::query(
@@ -2208,16 +2246,17 @@ mod tests {
         .bind(name)
         .bind(&now)
         .bind(&now)
-        .execute(svc.db().pool())
+        .execute(db.pool())
         .await
         .unwrap();
         id
     }
 
     async fn source_of(svc: &CollectService, asset_id: &str) -> (Option<String>, Option<String>) {
+        let db = library_db(svc);
         sqlx::query_as("SELECT source_url, platform_source FROM assets WHERE id = ?")
             .bind(asset_id)
-            .fetch_one(svc.db().pool())
+            .fetch_one(db.pool())
             .await
             .unwrap()
     }
@@ -2229,7 +2268,7 @@ mod tests {
         let asset = insert_asset(&svc, "BV1xx.mp4").await;
         let row = task::insert(
             svc.db(),
-            new_task("https://www.bilibili.com/video/BV1xx"),
+            new_task(&svc, "https://www.bilibili.com/video/BV1xx"),
         )
         .await
         .unwrap();
@@ -2246,17 +2285,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(dir.path()).await;
         let asset = insert_asset(&svc, "BV1yy.mp4").await;
+        let db = library_db(&svc);
         sqlx::query(
             "UPDATE assets SET platform_source = '自己填的', source_url = 'https://example.com/a' WHERE id = ?",
         )
         .bind(&asset)
-        .execute(svc.db().pool())
+        .execute(db.pool())
         .await
         .unwrap();
 
         let row = task::insert(
             svc.db(),
-            new_task("https://www.bilibili.com/video/BV1yy"),
+            new_task(&svc, "https://www.bilibili.com/video/BV1yy"),
         )
         .await
         .unwrap();
@@ -2273,7 +2313,7 @@ mod tests {
         let svc = service(dir.path()).await;
         let asset = insert_asset(&svc, "clip.mp4").await;
 
-        let mut task = new_task("https://example.com/a.mp4");
+        let mut task = new_task(&svc, "https://example.com/a.mp4");
         task.provider = None;
         let row = task::insert(svc.db(), task).await.unwrap();
 

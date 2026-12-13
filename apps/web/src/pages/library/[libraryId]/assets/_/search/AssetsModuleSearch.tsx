@@ -34,10 +34,8 @@ export function AssetsModuleSearch() {
   const filter = useAssetsSearchStore((state) => state.filter);
   const sort = useAssetsSearchStore((state) => state.sort);
   const order = useAssetsSearchStore((state) => state.order);
-  const keywordField = useAssetsSearchStore((state) => state.keywordField);
   const updateFilter = useAssetsSearchStore((state) => state.updateFilter);
   const resetFilter = useAssetsSearchStore((state) => state.resetFilter);
-  const setKeywordField = useAssetsSearchStore((state) => state.setKeywordField);
   const applyPreset = useAssetsSearchStore((state) => state.applyPreset);
   const toUrlState = useAssetsSearchStore((state) => state.toUrlState);
 
@@ -68,21 +66,19 @@ export function AssetsModuleSearch() {
 
   const handleModeChange = useCallback(
     (mode: SearchMode) => {
-      if (mode.type === "keyword") {
-        setKeywordField(mode.field);
-      }
       clearTarget();
+      // 关键词字段随 filterPatchForMode 一起写进 filter，不再单独存。
       updateFilter(filterPatchForMode(mode));
       leaveTagsIfSearching(useAssetsSearchStore.getState().filter);
     },
-    [clearTarget, leaveTagsIfSearching, setKeywordField, updateFilter],
+    [clearTarget, leaveTagsIfSearching, updateFilter],
   );
 
   return (
     <SearchBar
       value={filter.query}
       onChange={(value) => patchFilter({ query: value, similarTo: "" })}
-      mode={modeFromFilter(filter, keywordField)}
+      mode={modeFromFilter(filter)}
       onModeChange={handleModeChange}
       className="w-full max-w-2xl"
       trailing={

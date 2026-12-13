@@ -85,7 +85,7 @@ function useKeepAliveContext() {
 }
 
 /**
- * 页面 / ProtectedRoute 调用：meta.keepAlive 为 true 时登记。
+ * 页面 / PageRoute 调用：meta.keepAlive 为 true 时登记。
  * reporterId 建议用组件内稳定 id（如 path）。
  */
 export function useKeepAliveReport(reporterId: string, enabled: boolean) {

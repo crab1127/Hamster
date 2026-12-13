@@ -10,14 +10,14 @@ import {
   useDefaultLayout,
 } from "@hdm/ui/components/resizable"
 import { ModuleHeader } from "@/components/ModuleHeader"
-import { useCurrentLibrary } from "@/api/useCurrentLibrary"
 import { Content } from "@/components/content"
 import { useLiveEvents } from "@/live/useLiveEvents"
-import type { PageMeta } from "@/router/protectedRoute"
+import type { PageMeta } from "@/router/pageRoute"
 import type { ScanStatusResponse } from "@/api/types"
 import { FileDropLayer } from "./_/FileDropLayer"
 import { Inspector } from "./_/Inspector"
 import { LibrarySidebar } from "./_/LibrarySidebar"
+import { LibrarySwitcher } from "./_/LibrarySwitcher"
 import { ScanProvider, useScanContext } from "./_/ScanProvider"
 import { useAssetsUiStore } from "./_/selectionStore"
 import { AssetsModuleSearch } from "./_/search/AssetsModuleSearch"
@@ -185,8 +185,6 @@ function InspectorToggle() {
  */
 export default function AssetsLayout() {
   const inspectorOpen = useAssetsUiStore((state) => state.inspectorOpen)
-  const { library } = useCurrentLibrary()
-
   const panelIds = inspectorOpen
     ? ["assets-sidebar", "assets-main", "assets-inspector"]
     : ["assets-sidebar", "assets-main"]
@@ -198,10 +196,7 @@ export default function AssetsLayout() {
 
   return (
     <ScanProvider>
-      <ModuleHeader
-        title={library ? `素材 · ${library.name}` : "素材"}
-        className="gap-2 pl-3"
-      >
+      <ModuleHeader title={<LibrarySwitcher />} className="gap-2 pl-3">
         <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center px-2">
           <AssetsModuleSearch />
         </div>

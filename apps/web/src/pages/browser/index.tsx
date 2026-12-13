@@ -1,6 +1,6 @@
 import { useKeepAliveActive } from "@/router/keepAlive";
 import { BrowserView } from "./_/BrowserView";
-import type { PageMeta } from "@/router/protectedRoute";
+import type { PageMeta } from "@/router/pageRoute";
 
 /**
  * `/browser` —— 浏览器主界面。

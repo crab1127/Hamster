@@ -36,7 +36,6 @@ import type { BoardDTO } from "@/api/types"
 import { queryKeys } from "@assets/_/hooks"
 import { useAssetsUiStore } from "@assets/_/selectionStore"
 import { FolderTree } from "./FolderTree"
-import { LibrarySwitcher } from "./LibrarySwitcher"
 import { useAssetsPaths } from "@assets/_paths"
 import { describeError } from "@/lib/errors"
 
@@ -147,11 +146,7 @@ export function LibrarySidebar() {
 
   return (
     <aside className="flex h-full min-h-0 w-full flex-col bg-sidebar">
-      <div className="shrink-0 px-2.5 pt-2.5">
-        <LibrarySwitcher />
-      </div>
-
-      <nav className="flex shrink-0 flex-col gap-0.5 px-2.5 pt-1 pb-1">
+      <nav className="flex shrink-0 flex-col gap-0.5 px-2.5 pt-2 pb-1">
         <NavLink
           to={paths.root}
           end

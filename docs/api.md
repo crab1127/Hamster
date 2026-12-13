@@ -19,6 +19,9 @@
 | 前缀 / 路径 | 能力 |
 |---|---|
 | `/api/libraries` | 列出、创建/导入、删除登记、设默认库 |
+| `/api/libraries/{id}` | `PATCH` 改库名（只改展示名，写回 `library.json` 与注册表）、`DELETE` 移除登记 |
+| `/api/libraries/{id}/metadata` | `GET` 元数据清单（标签 / 虚拟夹 / 画板 / 监控根 + 计数），只读不落盘 |
+| `/api/libraries/{id}/export` | `POST` 备份库 / 导出元数据，写文件；`kind = metadata / database / all` |
 | `/api/models` | 本地模型列表、安装、取消、状态、卸载、偏好 |
 | `/api/tools` | ffmpeg / yt-dlp / whisper / aria2 等同理 |
 | `/api/collect`、`/search`、`/probe`、`/resolve`、`/tasks` | 采集搜索、探测、解析、任务控制 |
@@ -29,7 +32,7 @@
 
 | 前缀 / 路径 | 能力 |
 |---|---|
-| `/api/assets/scan` | 扫描启动 / 状态 / 取消 |
+| `/api/assets/scan` | 扫描启动 / 状态 / 取消；`mode=copy/move` 可带 `mirror_folders` 按源目录层级建同名虚拟夹 |
 | `/api/scan-filter` | GET/PUT 导入过滤规则 |
 | `/api/assets` | 列表、详情、更新、内容流（Range）、缩略图 |
 | `/api/assets/batch` | 批量 |
@@ -41,8 +44,8 @@
 | `/api/import/url` | 远程 URL 落盘入库（扩展图片等） |
 | `/api/tags` | 标签 CRUD、合并、关联 |
 | `/api/search`、`/api/search/ids` | 全文 + 筛选 + 语义参数 |
-| `/api/watch-roots` | 监控根与子文件夹 |
-| `/api/virtual-folders` | 虚拟夹树与成员 |
+| `/api/watch-roots` | 监控根与子文件夹；新增时会拒绝与已有根构成父子包含的路径（`WATCH_ROOT_OVERLAP`） |
+| `/api/virtual-folders` | 虚拟夹树与成员；`POST /{id}/move` 换父级 / 调同级顺序（`index` 省略 = 末尾） |
 | `/api/boards` | 画板及 nodes/edges |
 | `/api/trash` | 回收站列表、还原、清空、彻底删除 |
 | `/api/events` | SSE 进度与变更 |

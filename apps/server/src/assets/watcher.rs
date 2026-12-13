@@ -619,6 +619,25 @@ pub async fn add_root(
         return Err(ApiError::DuplicateWatchRoot);
     }
 
+    // 父子包含也要拦：并存会重复扫同一批文件、侧栏父子重复，删父根后子根还在，
+    // 用户会以为“删了还能看到”。想单独监控子目录属于排除规则，不该用重复根表达。
+    let roots: Vec<(String,)> = sqlx::query_as("SELECT path FROM watch_roots")
+        .fetch_all(service.db.pool())
+        .await
+        .map_err(anyhow::Error::from)?;
+    for (other,) in roots {
+        if path_utils::is_path_within(&other, &path) {
+            return Err(ApiError::WatchRootOverlap {
+                detail: format!("该目录已被「{other}」覆盖，无需重复添加"),
+            });
+        }
+        if path_utils::is_path_within(&path, &other) {
+            return Err(ApiError::WatchRootOverlap {
+                detail: format!("已监控其子目录「{other}」，请先停止监控该子目录"),
+            });
+        }
+    }
+
     let id = Uuid::now_v7().to_string();
     let created_at = utils::now_rfc3339();
     let insert_id = id.clone();

@@ -12,6 +12,7 @@ pub mod dto;
 pub mod duplicate;
 pub mod embed;
 pub mod events;
+pub mod export;
 pub mod hash;
 pub mod import;
 pub mod models;

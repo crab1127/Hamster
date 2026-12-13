@@ -183,8 +183,8 @@ export function generateRoutes(
     }
   }
 
-  // 404/403 不作为页面注册：未知地址与权限不足由 AppRouter / ProtectedRoute
-  // 就地渲染 NotFound / Forbidden 组件，因此这里不再注入 navigate:/404 或 /404 路由。
+  // 404 不作为页面注册：未知地址由 AppRouter 就地渲染 NotFound 组件，
+  // 因此这里不再注入 navigate:/404 或 /404 路由。
 
   return routes.sort(
     (a, b) => getPathDepth(b.path) - getPathDepth(a.path),

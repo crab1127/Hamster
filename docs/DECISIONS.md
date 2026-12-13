@@ -15,16 +15,21 @@
 6. **合集下线，画板承接「自由组装」。** 不做规则智能合集与系统合集导航。
 7. **素材一张表多形态。** `asset_kind` + 可选字段；剪藏配图用 `attachment_of`。
 8. **存储双模。** `reference` 原地索引；`managed` 进库内 `assets/`，搬库带走。
-9. **预览图单档。** 磁盘只保留 `__preview.webp`；不做多尺寸文件矩阵。
-10. **字幕不是素材。** sidecar + `asset_subtitles` / segments；`.vtt` 不进 `assets`。
-11. **导入用黑名单。** `scan-filter.txt` 为 gitignore 语法，默认尽量准入。
-12. **重复 = 内容全等。** 只比 `full_hash`，不做感知哈希近重复。
-13. **默认无鉴权。** 监听本机；若暴露到局域网/公网必须先补鉴权与 CORS 白名单。
+9. **复制导入的层级落在虚拟夹，不落在盘上。** 托管落点固定为 `assets/{asset_id}/原名`（一素材一目录，缩略图同目录）；`mirror_folders` 只把源目录层级镜像成同名虚拟夹。理由是物理路径要可搬、可去重，而层级是浏览需求。
+10. **预览图单档。** 磁盘只保留 `__preview.webp`；不做多尺寸文件矩阵。
+11. **字幕不是素材。** sidecar + `asset_subtitles` / segments；`.vtt` 不进 `assets`。
+12. **导入用黑名单。** `scan-filter.txt` 为 gitignore 语法，默认尽量准入。
+13. **重复 = 内容全等。** 只比 `full_hash`，不做感知哈希近重复。
+14. **默认无鉴权。** 监听本机；若暴露到局域网/公网必须先补鉴权与 CORS 白名单。
 
 ## 检索
 
-14. **CLIP 与文本向量并存。** 用请求里的引擎选择，不互相覆盖表行（按 `model_id` 共存）。
-15. **字幕语义单位是窗口。** 相邻 cue 合并后再嵌入，而不是逐 cue 向量。
+15. **CLIP 与文本向量并存。** 用请求里的引擎选择，不互相覆盖表行（按 `model_id` 共存）。
+16. **字幕语义单位是窗口。** 相邻 cue 合并后再嵌入，而不是逐 cue 向量。
+
+## 备份 / 迁移
+
+17. **备份 = 换新身份的库副本。** 备份目录含 `VACUUM INTO` 快照 + `library.json` + `metadata.json`（可选 `assets`/`thumbnails`/`subtitles`）；`library.json` 用**新 id**、库名加「（备份）」。沿用原 id 会被注册表当成同一个库：`open` 直接返回原上下文、`register` 按 id 覆盖 `root`，原库的登记就指到备份目录上了。备份不复制 `imports`/`downloads`/`tmp`（暂存与临时目录，内容已入库或已清理）。
 
 ## 明确拒绝（避免再提）
 

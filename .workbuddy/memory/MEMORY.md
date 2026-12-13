@@ -17,8 +17,9 @@
 - **零库启动**：`start()` 只 `open_registered()`，注册表空也照常起（D-095：无「启动库」，`config.data_dir` 不代表任何库，壳只传 `app_dir`）；`create_library` 自动把**第一个库**设为默认库。
 - 默认库 `app_settings.collect.default_library_id` + `DefaultCache` 三态（`Unknown` ≠ `Configured(None)`）；裸 `/api/...` 落它，没配就是 404 `LIBRARY_NOT_FOUND`（`default_library` 无隐式回退，`boot()` 已删）。
 - 每库一个 `AnalysisWorker`，`WorkerLimits` 全进程共享；`recover_stale_jobs` 在 `registry.open` 里跑。
+- **备份 = 换新身份的库副本**（D-017）：`{库}-backup-{ts}/` 含 `VACUUM INTO` 快照 + **新 id** 的 `library.json` + `metadata.json` + `scan-filter.txt`（`all` 再带 assets/thumbnails/subtitles，**不带** imports/downloads/tmp）。**沿用原 id 会把原库登记指到备份目录**（`register` 按 id 覆盖 root）。`GET /api/libraries/{id}/metadata`、`POST /api/libraries/{id}/export` 在**全局前缀**（`GLOBAL_PATHS` 已含 libraries）。
 - 前端前缀 `libraryPrefix()` **从 location 解析**（hash 先剥 `#`），localStorage 只记「上次打开的库」；白名单 `GLOBAL_PATHS`（health/library/libraries/models/tools），**新增全局路由必须同步**否则拼成 `/{lib}/api` 404（同 `allow_methods` 坑）。
-- 路由 `/library/:id/{assets,collect,tasks}`；`/browser`、`/settings`、`/login`、`/init` 全局；页面真实路径 `pages/library/[libraryId]/...`，跨文件用 `@assets` 别名。
+- 路由 `/library/:id/{assets,collect,tasks}`；`/browser`、`/settings`、`/init` 全局（**无 `/login`、无 403 页**，默认不鉴权）；页面真实路径 `pages/library/[libraryId]/...`，跨文件用 `@assets` 别名。
 - **每库一个 `QueryClient`**（LRU 8），所以 69 处 queryKey 不带库 id；全局查询写 `useQuery(opts, rootQueryClient)`——**v5 没有 `queryClient` 选项**。
 - `[libraryId]/_layout.tsx`：库不存在回 `/library`、套库 client、`<KeepAliveOutlet/>`；keepAlive 根层 cacheKey 按库，`isForeignLibraryBranch` 丢旧库分支（否则旧 DOM 拿新前缀继续轮询）。
 - `storage_mode`：`reference` / `managed`；`ScanMode{index|copy|move}` 走 `ingest_managed`（fast_hash 判重 → 拷到 `{库}/assets/{yyyyMM}/{原名}`，撞名 `-1`，**move 成功才删源**）；库内文件走 `process_file_managed(_in)`。

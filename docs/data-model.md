@@ -41,8 +41,13 @@
 |---|---|
 | `tags` + `asset_tags` | 标签字典；素材 M:N |
 | `watch_roots` | 物理监控根 |
-| `virtual_folder_tree` + `asset_folder_members` | 虚拟树（`content.nodes[]` 扁平 JSON）；素材 M:N |
+| `virtual_folder_tree` + `asset_folder_members` | 虚拟树（`content.nodes[]` 扁平 JSON，节点含 `sort_order` 同级序号）；素材 M:N |
 | `boards` | 画板；`content` 为 nodes/edges JSON（JSON Canvas 形态） |
+
+`copy` / `move` 导入（`mirror_folders`）不复制目录结构到磁盘——托管落点一律是
+`assets/{asset_id}/原名`；源目录层级改为**镜像成虚拟夹**（顶层夹名取扫描根，
+往下按相对路径逐级 `ensure`），所以在左侧树里看到的是层级一致的文件夹，
+但物理路径仍是每素材一个独占目录。
 
 ### 2.3 检索附属
 

@@ -12,6 +12,9 @@ import type {
 /** 类型多选按“媒体大类”给，展开成扩展名交给服务端（服务端只认扩展名）。 */
 export type MediaKind = "image" | "video" | "audio";
 
+/** 关键词搜索限定到哪一列（FTS 列过滤）；值域与服务端 `SearchField` 一一对应。 */
+export type KeywordField = "all" | "name" | "description" | "tags";
+
 export const MEDIA_KIND_EXTENSIONS: Record<MediaKind, string[]> = {
   image: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "tiff", "tif", "heic"],
   video: ["mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "wmv"],
@@ -71,8 +74,17 @@ function parseEngine(raw: string | null): SemanticEngine {
   return SEMANTIC_ENGINES.find((option) => option.value === raw)?.value ?? DEFAULT_SEMANTIC_ENGINE;
 }
 
+/** URL 里的字段值：只认清单内的，缺省 / 非法值回落 all（与服务端宽松解析一致）。 */
+const KEYWORD_FIELDS: KeywordField[] = ["all", "name", "description", "tags"];
+
+function parseField(raw: string | null): KeywordField {
+  return KEYWORD_FIELDS.find((value) => value === raw) ?? "all";
+}
+
 export interface LibraryFilter {
   query: string;
+  /** 关键词搜索限定字段；只在非语义模式下随 query 下发，`all` 表示全列匹配。 */
+  field: KeywordField;
   /** 工具栏「语义」开关：true 时 query 走 semantic_query。 */
   semantic: boolean;
   /** 语义引擎：只在 semantic 时生效，URL 里非默认值才写（clip 是默认值）。 */
@@ -100,6 +112,7 @@ export interface LibraryFilter {
 
 export const EMPTY_FILTER: LibraryFilter = {
   query: "",
+  field: "all",
   semantic: false,
   engine: DEFAULT_SEMANTIC_ENGINE,
   similarTo: "",
@@ -184,6 +197,10 @@ export function filterToCondition(filter: LibraryFilter): FilterCondition {
     condition.semantic_query = query;
   } else if (query) {
     condition.query = query;
+    // 字段限定只在关键词分支生效；语义 / similar 由各自分支处理，不走 FTS。
+    if (filter.field !== "all") {
+      condition.search_field = filter.field;
+    }
   }
 
   const extensions = filter.kinds.flatMap((kind) => MEDIA_KIND_EXTENSIONS[kind]);
@@ -277,6 +294,7 @@ export function readUrlState(search: string): LibraryUrlState {
   return {
     filter: {
       query: params.get("q") ?? "",
+      field: parseField(params.get("field")),
       semantic: params.get("mode") === "semantic",
       // 只认 text / subtitle；非法值/缺省一律回到 clip，与服务端的宽松解析保持一致。
       engine: parseEngine(params.get("engine")),
@@ -302,7 +320,11 @@ export function urlStateToParams(state: LibraryUrlState): URLSearchParams {
   const params = new URLSearchParams();
   const { filter } = state;
 
-  if (filter.query.trim()) params.set("q", filter.query.trim());
+  if (filter.query.trim()) {
+    params.set("q", filter.query.trim());
+    // 字段限定只在关键词模式下有意义；语义模式不写，保持 URL 干净。
+    if (!filter.semantic && filter.field !== "all") params.set("field", filter.field);
+  }
   if (filter.semantic) params.set("mode", "semantic");
   if (filter.semantic && filter.engine !== DEFAULT_SEMANTIC_ENGINE) {
     params.set("engine", filter.engine);

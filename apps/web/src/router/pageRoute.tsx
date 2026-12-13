@@ -1,16 +1,10 @@
 import { useEffect, useState, type ComponentType } from "react";
 import { useLocation } from "react-router-dom";
-// import { redirectToLogin } from "@/lib/redirect-to-login";
-// import { useAuthStore } from "@/store/auth-store";
-import Forbidden from "@/components/Forbidden";
 import { LazyLoading } from "./lazy-loading";
 import { useKeepAliveActive, useKeepAliveReport } from "./keepAlive";
 
 export type PageMeta = {
   title?: string;
-  login?: boolean;
-  role?: string[];
-  permissions?: string[];
   /** 为 true 时，离开路由后由 KeepAliveOutlet 隐藏保留，不卸载。 */
   keepAlive?: boolean;
 };
@@ -20,7 +14,7 @@ type PageModule = {
   meta?: PageMeta;
 };
 
-type ProtectedRouteProps = {
+type PageRouteProps = {
   componentImporter: () => Promise<unknown>;
   path?: string;
 };
@@ -39,22 +33,16 @@ const emptyPage = (path: string): LoadedPage => ({
   error: "",
 });
 
-type CurrentUser = {
-  roles?: string[];
-  permissions?: string[];
-};
-
-function currentUser(): CurrentUser | null {
-  // 登录态尚未接入，先用函数返回避免 const 被收窄成 null。
-  return null;
-}
-
-export default function ProtectedRoute({
+/**
+ * 懒加载一个页面模块并渲染，顺带写 `document.title`、登记 keepAlive。
+ *
+ * 应用默认无鉴权、只监听本机（docs/decisions.md #14），因此这里不做任何
+ * 角色 / 权限 / 登录态判断；将来真要接入鉴权，在这一个组件里加即可。
+ */
+export default function PageRoute({
   componentImporter,
   path = "",
-}: ProtectedRouteProps) {
-  const user = currentUser();
-  const loaded = true;
+}: PageRouteProps) {
   const [page, setPage] = useState<LoadedPage>(() => emptyPage(path));
   const location = useLocation();
   const current = page.path === path ? page : emptyPage(path);
@@ -97,36 +85,12 @@ export default function ProtectedRoute({
     };
   }, [componentImporter, path]);
 
-  const missingRole =
-    current.meta.role &&
-    current.meta.role.length > 0 &&
-    !current.meta.role.some((role) => user?.roles?.includes(role));
-  const missingPermission =
-    current.meta.permissions &&
-    current.meta.permissions.length > 0 &&
-    !current.meta.permissions.every((permission) => user?.permissions?.includes(permission));
-  const needsLogin = Boolean(current.meta.login && !user);
-
-  useEffect(() => {
-    if (!loaded || !current.component || !needsLogin) return;
-    // redirectToLogin(`${location.pathname}${location.search}`);
-  }, [loaded, current.component, needsLogin, location.pathname, location.search]);
-
   if (current.error) {
     return <div className="p-6 text-sm">{current.error}</div>;
   }
 
-  if (!loaded || !current.component) {
-    return <LazyLoading message="正在加载页面和验证权限..." />;
-  }
-
-  if (needsLogin) return null;
-
-  if (missingRole || missingPermission) {
-    const reason = missingRole
-      ? `需要角色: ${current.meta.role?.join(", ")}`
-      : `需要权限: ${current.meta.permissions?.join(", ")}`;
-    return <Forbidden reason={reason} />;
+  if (!current.component) {
+    return <LazyLoading message="正在加载页面..." />;
   }
 
   const Page = current.component;

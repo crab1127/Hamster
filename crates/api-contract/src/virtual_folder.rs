@@ -10,6 +10,9 @@ pub struct VirtualFolderDTO {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     pub name: String,
+    /// 同级内的手动顺序（越小越前）。旧数据没有该字段时按 0 处理，退化为按名称排。
+    #[serde(default)]
+    pub sort_order: i64,
     pub created_at: String,
     pub updated_at: String,
     /// 直接成员数（不含子夹递归）。
@@ -24,6 +27,8 @@ pub struct VirtualFolderNodeDTO {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     pub name: String,
+    #[serde(default)]
+    pub sort_order: i64,
     pub created_at: String,
     pub updated_at: String,
     pub asset_count: i64,
@@ -52,6 +57,18 @@ where
 {
     // 字段出现时：null → Some(None)，"id" → Some(Some(id))
     Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+/// 移动 / 排序：把节点挂到 `parent_id` 下（缺省=不改父级）的第 `index` 位。
+///
+/// `index` 缺省 = 放到末尾。服务端会把目标父级下的兄弟重排成 `0..n`，
+/// 所以前端不需要自己维护序号，只要给“想插到第几个”。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MoveVirtualFolderRequest {
+    #[serde(default, deserialize_with = "deserialize_optional_parent")]
+    pub parent_id: Option<Option<String>>,
+    pub index: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -16,6 +16,25 @@ pub enum SortOrder {
     Desc,
 }
 
+/// 关键词搜索限定到哪一列（FTS 列过滤）。
+///
+/// 只作用于 FTS 分支；语义检索（`semantic_query` / `similar_to_asset_id`）不走 FTS，
+/// 字段选择被忽略。`all` 匹配全部列（文件名/路径/标签/转写/描述/剪藏正文），
+/// 其余字段只匹配对应列。非法值回落 `all`，与 `semantic_engine` 的宽松解析一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchField {
+    /// 全列匹配（默认）。
+    #[default]
+    All,
+    /// 只匹配 `file_name`。
+    Name,
+    /// 只匹配 `description`。
+    Description,
+    /// 只匹配 `tags_text`。
+    Tags,
+}
+
 /// 智能集合保存的筛选条件，也是 `SearchRequest` 的子集。
 ///
 /// 序列化时省略 `None` 字段：`filter_json` 落库的是紧凑形式，不带一堆 `null`。
@@ -24,6 +43,10 @@ pub enum SortOrder {
 pub struct FilterCondition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// 关键词搜索限定字段（`all` / `name` / `description` / `tags`）；缺省 `all`。
+    /// 只作用于 `query` 的 FTS 分支，语义检索忽略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_field: Option<SearchField>,
     /// 标签名，AND 语义。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
@@ -82,6 +105,10 @@ pub enum SemanticEngine {
 #[serde(default)]
 pub struct SearchRequest {
     pub query: Option<String>,
+    /// 关键词搜索限定字段（`all` / `name` / `description` / `tags`）；缺省 `all`，
+    /// 非法值回落 `all`。只作用于 `query` 的 FTS 分支。
+    #[serde(default, deserialize_with = "lenient_search_field")]
+    pub search_field: Option<SearchField>,
     pub tags: Option<Vec<String>>,
     pub extensions: Option<Vec<String>>,
     pub min_width: Option<i32>,
@@ -113,6 +140,22 @@ pub struct SearchRequest {
     pub order: Option<SortOrder>,
     pub page: Option<i64>,
     pub page_size: Option<i64>,
+}
+
+/// 宽松反序列化：老前端 / 手写 curl 传了不认识的字段名时按 `all` 处理，不整页 400。
+fn lenient_search_field<'de, D>(deserializer: D) -> Result<Option<SearchField>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(
+        Option::<String>::deserialize(deserializer)?.and_then(|raw| match raw.as_str() {
+            "all" => Some(SearchField::All),
+            "name" => Some(SearchField::Name),
+            "description" => Some(SearchField::Description),
+            "tags" => Some(SearchField::Tags),
+            _ => None,
+        }),
+    )
 }
 
 /// 宽松反序列化：前端切换排序传了未知字段名时，服务端用默认排序，而不是整页 400。
@@ -171,6 +214,7 @@ impl From<FilterCondition> for SearchRequest {
     fn from(filter: FilterCondition) -> Self {
         Self {
             query: filter.query,
+            search_field: filter.search_field,
             tags: filter.tags,
             extensions: filter.extensions,
             min_width: filter.min_width,

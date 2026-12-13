@@ -9,6 +9,11 @@ import type {
   AttachTagsRequest,
   BatchRequest,
   BatchResponse,
+  ExportAssetsRequest,
+  ExportAssetsResponse,
+  ExportLibraryRequest,
+  ExportLibraryResponse,
+  LibraryMetadata,
   BoardDTO,
   BoardDetailDTO,
   BoardEdgeDTO,
@@ -30,6 +35,7 @@ import type {
   LibraryListResponse,
   CreateLibraryRequest,
   CreateLibraryResponse,
+  UpdateLibraryRequest,
   ScanFilterResponse,
   ScanMode,
   ScanRequest,
@@ -42,6 +48,7 @@ import type {
   UpdateAssetRequest,
   UpdateScanFilterRequest,
   UpdateTagRequest,
+  MoveVirtualFolderRequest,
   UpdateVirtualFolderRequest,
   VirtualFolderDTO,
   VirtualFolderMembersRequest,
@@ -99,6 +106,7 @@ const PATHS = {
     `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/retry`,
   assets: `${PREFIX}/assets`,
   batch: `${PREFIX}/assets/batch`,
+  exportAssets: `${PREFIX}/assets/export`,
   duplicates: `${PREFIX}/assets/duplicates`,
   assetLinks: `${PREFIX}/assets/links`,
   assetTexts: `${PREFIX}/assets/texts`,
@@ -145,7 +153,10 @@ const PATHS = {
     `${PREFIX}/watch-roots/${encodeURIComponent(id)}/subfolders`,
   virtualFolders: `${PREFIX}/virtual-folders`,
   virtualFoldersTree: `${PREFIX}/virtual-folders/tree`,
-  virtualFolder: (id: string) => `${PREFIX}/virtual-folders/${encodeURIComponent(id)}`,  virtualFolderMembers: (id: string) =>
+  virtualFolder: (id: string) => `${PREFIX}/virtual-folders/${encodeURIComponent(id)}`,
+  virtualFolderMove: (id: string) =>
+    `${PREFIX}/virtual-folders/${encodeURIComponent(id)}/move`,
+  virtualFolderMembers: (id: string) =>
     `${PREFIX}/virtual-folders/${encodeURIComponent(id)}/members`,
   models: `${PREFIX}/models`,
   modelsPreferences: `${PREFIX}/models/preferences`,
@@ -185,6 +196,12 @@ const PATHS = {
   /** 设为默认库：裸 `/api/...`（扩展截图 / 剪藏）与采集缺省落点。 */
   libraryDefault: (id: string) =>
     `${PREFIX}/libraries/${encodeURIComponent(id)}/default`,
+  /** 备份 / 导出元数据：写文件，target_dir 由桌面对话框选出。 */
+  libraryExport: (id: string) =>
+    `${PREFIX}/libraries/${encodeURIComponent(id)}/export`,
+  /** 元数据清单（只读）：备份对话框展示「将要备份什么」。 */
+  libraryMetadata: (id: string) =>
+    `${PREFIX}/libraries/${encodeURIComponent(id)}/metadata`,
 } as const;
 
 export interface AssetListParams extends AssetListQuery {
@@ -204,10 +221,10 @@ function listQuery(params: AssetListParams): Record<string, QueryValue> {
 
 export const assetsApi = {
   /** 发起扫描，服务端立即返回 202 与 scan_id。 */
-  scan: (paths: string[], mode: ScanMode = "index") =>
+  scan: (paths: string[], mode: ScanMode = "index", mirrorFolders = false) =>
     apiFetch<ScanResponse>(PATHS.scan, {
       method: "POST",
-      body: { paths, mode } satisfies ScanRequest,
+      body: { paths, mode, mirror_folders: mirrorFolders } satisfies ScanRequest,
     }),
 
   scanStatus: (scanId: string) => apiFetch<ScanStatusResponse>(PATHS.scanStatus(scanId)),
@@ -245,6 +262,10 @@ export const assetsApi = {
 
   batch: (request: BatchRequest) =>
     apiFetch<BatchResponse>(PATHS.batch, { method: "POST", body: request }),
+
+  /** 把选中素材导出到桌面端选定的目录（按虚拟夹分层）；浏览器端不可用。 */
+  exportAssets: (request: ExportAssetsRequest) =>
+    apiFetch<ExportAssetsResponse>(PATHS.exportAssets, { method: "POST", body: request }),
 
   duplicates: (page = 1, pageSize = 50) =>
     apiFetch<DuplicateListResponse>(PATHS.duplicates, {
@@ -402,6 +423,10 @@ export const virtualFoldersApi = {
 
   update: (id: string, patch: UpdateVirtualFolderRequest) =>
     apiFetch<VirtualFolderDTO>(PATHS.virtualFolder(id), { method: "PATCH", body: patch }),
+
+  /** 移动 / 排序：一次操作同时表达「换父级」与「在同级中的位置」。 */
+  move: (id: string, req: MoveVirtualFolderRequest) =>
+    apiFetch<VirtualFolderDTO>(PATHS.virtualFolderMove(id), { method: "POST", body: req }),
 
   remove: (id: string) => apiFetch<void>(PATHS.virtualFolder(id), { method: "DELETE" }),
 
@@ -574,9 +599,22 @@ export const librariesApi = {
       body: payload,
     }),
   remove: (id: string) => apiFetch<void>(PATHS.libraryById(id), { method: "DELETE" }),
+  /** 改库名：只改展示名，库地址与数据都不动。 */
+  update: (id: string, payload: UpdateLibraryRequest) =>
+    apiFetch<LibraryDTO>(PATHS.libraryById(id), { method: "PATCH", body: payload }),
   /** 设为默认库：裸 `/api/...` 与采集缺省落点。 */
   setDefault: (id: string) =>
     apiFetch<LibraryDTO>(PATHS.libraryDefault(id), { method: "POST" }),
+
+  /** 库元数据清单：只读，用于备份对话框摘要。 */
+  metadata: (id: string) => apiFetch<LibraryMetadata>(PATHS.libraryMetadata(id)),
+
+  /** 备份 / 导出元数据；返回写出的目录或文件路径。 */
+  exportLibrary: (id: string, payload: ExportLibraryRequest) =>
+    apiFetch<ExportLibraryResponse>(PATHS.libraryExport(id), {
+      method: "POST",
+      body: payload,
+    }),
 };
 
 /**

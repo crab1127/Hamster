@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { FolderPlus, Trash2 } from "lucide-react";
+import { Download, FolderPlus, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,6 +20,7 @@ import { flattenVirtualFolders } from "@assets/_/virtualFolderTree";
 import { TagPicker } from "@assets/_/tags/TagPicker";
 import { chunkIds } from "@/lib/batch";
 import { describeError } from "@/lib/errors";
+import { isDesktop, pickAssets } from "@/lib/desktop";
 
 interface SelectionBarProps {
   selectedIds: string[];
@@ -45,6 +46,7 @@ export function SelectionBar({
   const [error, setError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteFile, setDeleteFile] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const folderOptions = useMemo(() => flattenVirtualFolders(virtualFolders), [virtualFolders]);
 
@@ -124,7 +126,49 @@ export function SelectionBar({
     onError: (cause) => setError(describeError(cause)),
   });
 
-  const busy = mutation.isPending || addToFolder.isPending || removeFromFolder.isPending;
+  /** 导出到文件夹：桌面端选目录，服务端按虚拟夹分层复制并回写「已导出」。 */
+  const handleExport = async () => {
+    setError(null);
+    if (!isDesktop()) {
+      setError("浏览器端不支持导出到文件夹，请在桌面端使用");
+      return;
+    }
+    const picked = await pickAssets("folders");
+    const targetDir = picked[0];
+    if (!targetDir) {
+      return; // 用户取消
+    }
+    setExporting(true);
+    try {
+      let exported = 0;
+      let filesWritten = 0;
+      let skipped = 0;
+      let failed = 0;
+      for (const chunk of chunkIds(selectedIds)) {
+        const response = await assetsApi.exportAssets({
+          asset_ids: chunk,
+          target_dir: targetDir,
+          mark_exported: true,
+        });
+        exported += response.exported;
+        filesWritten += response.files_written;
+        skipped += response.skipped;
+        failed += response.failed?.length ?? 0;
+      }
+      await queryClient.invalidateQueries({ queryKey: ["assets"] });
+      const summary = `导出 ${exported} 项（文件 ${filesWritten}）${skipped ? `，跳过 ${skipped}` : ""}${failed ? `，失败 ${failed}` : ""}`;
+      setResult(summary);
+      toast.add({ title: "导出完成", description: summary, type: "success" });
+      onDone();
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const busy =
+    mutation.isPending || addToFolder.isPending || removeFromFolder.isPending || exporting;
 
   // 选中状态下按 Delete 直接弹确认框；焦点在输入框里时不抢键。
   useEffect(() => {
@@ -231,6 +275,21 @@ export function SelectionBar({
             移出当前夹
           </Button>
         )}
+
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || !isDesktop()}
+          title={
+            isDesktop()
+              ? "导出到文件夹（按虚拟夹分层，成功的自动标为已导出）"
+              : "浏览器端不支持导出到文件夹，请在桌面端使用"
+          }
+          onClick={() => void handleExport()}
+        >
+          <Download className="size-3.5" aria-hidden />
+          导出
+        </Button>
 
         <Button
           variant="ghost"

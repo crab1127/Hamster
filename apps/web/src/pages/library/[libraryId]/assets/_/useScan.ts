@@ -19,10 +19,15 @@ export interface UseScanResult {
   status: ScanStatusResponse | null;
   scanning: boolean;
   error: string | null;
-  /** 传入从原生对话框拿到的路径，立即发起扫描并开始轮询。 */
-  startScan: (paths: string[], mode?: ScanMode) => Promise<void>;
+  /** 传入从原生对话框拿到的路径，立即发起扫描并开始轮询。返回是否成功受理。 */
+  startScan: (paths: string[], mode?: ScanMode, options?: StartScanOptions) => Promise<boolean>;
   cancelScan: () => Promise<void>;
   reset: () => void;
+}
+
+export interface StartScanOptions {
+  /** 复制 / 移动进库后按源目录层级建虚拟文件夹（服务端做）。 */
+  mirrorFolders?: boolean;
 }
 
 /**
@@ -70,9 +75,16 @@ export function useScan(): UseScanResult {
           if (isFinal(next.state)) {
             scanIdRef.current = null;
             await queryClient.invalidateQueries({ queryKey: ["assets"] });
+            // 复制/移动导入会在扫描末尾提交镜像出来的虚拟夹树，完成后必须重取，
+            // 否则左侧要到下次手动刷新才看得到新文件夹。
+            await queryClient.invalidateQueries({ queryKey: ["virtual-folders"] });
+            await queryClient.invalidateQueries({ queryKey: ["watch-roots"] });
             if (next.state === "done") {
               // `scanned` 是「处理过」不是「入库」，曾经把两者混用（全重复时会报入库 N 个）。
               const parts = [`入库 ${next.inserted} 个`];
+              if (next.mirrored_folders > 0) {
+                parts.push(`新建文件夹 ${next.mirrored_folders} 个`);
+              }
               if (next.filtered > 0) {
                 parts.push(`被规则过滤 ${next.filtered} 个`);
               }
@@ -102,22 +114,28 @@ export function useScan(): UseScanResult {
   );
 
   const startScan = useCallback(
-    async (paths: string[], mode: ScanMode = "index") => {
+    async (paths: string[], mode: ScanMode = "index", options?: StartScanOptions) => {
       const cleaned = paths.map((path) => path.trim()).filter((path) => path.length > 0);
       if (cleaned.length === 0) {
-        return;
+        return false;
       }
 
       setError(null);
       try {
-        const { scan_id } = await assetsApi.scan(cleaned, mode);
+        const { scan_id } = await assetsApi.scan(
+          cleaned,
+          mode,
+          options?.mirrorFolders ?? false,
+        );
         // 立刻让任务中心的角标亮起来，不必等下一次慢轮询。
         void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
         scanIdRef.current = scan_id;
-        setStatus({ scan_id, scanned: 0, total: 0, inserted: 0, filtered: 0, skipped: 0, state: "running" });
+        setStatus({ scan_id, scanned: 0, total: 0, inserted: 0, filtered: 0, skipped: 0, mirrored_folders: 0, state: "running" });
         void poll(scan_id);
+        return true;
       } catch (cause) {
         setError(describeError(cause));
+        return false;
       }
     },
     [poll, queryClient],

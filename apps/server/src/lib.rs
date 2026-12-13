@@ -8,6 +8,7 @@ pub mod error;
 pub mod library;
 pub mod library_api;
 pub mod library_ctx;
+pub mod library_export;
 pub mod local_models;
 pub mod local_tools;
 pub mod router;
@@ -141,7 +142,7 @@ impl FromRequestParts<AppState> for LibState {
             db: ctx.db.clone(),
             global: state.global.clone(),
             config: Arc::clone(&ctx.config),
-            library: Arc::clone(&ctx.meta),
+            library: ctx.meta(),
             scans: state.scans.clone(),
             events: state.events.clone(),
             scan_filter: Arc::clone(&ctx.filter),

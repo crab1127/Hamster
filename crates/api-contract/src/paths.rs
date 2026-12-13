@@ -14,6 +14,10 @@ pub const LIBRARIES_PATH: &str = "/api/libraries";
 pub const LIBRARY_BY_ID_PATH: &str = "/api/libraries/{id}";
 /// 把某个库设为默认库（裸 `/api/...` 的目标）。
 pub const LIBRARY_DEFAULT_PATH: &str = "/api/libraries/{id}/default";
+/// 备份库 / 导出元数据（写文件，`target_dir` 由桌面对话框选出）。
+pub const LIBRARY_EXPORT_PATH: &str = "/api/libraries/{id}/export";
+/// 库元数据清单（只读，不落盘），也用于备份对话框展示将要备份的内容。
+pub const LIBRARY_METADATA_PATH: &str = "/api/libraries/{id}/metadata";
 
 // ============ 扫描 ============
 pub const SCAN_PATH: &str = "/api/assets/scan";
@@ -25,6 +29,7 @@ pub const SCAN_FILTER_PATH: &str = "/api/scan-filter";
 // ============ 素材 ============
 pub const ASSETS_PATH: &str = "/api/assets";
 pub const ASSETS_BATCH_PATH: &str = "/api/assets/batch";
+pub const ASSETS_EXPORT_PATH: &str = "/api/assets/export";
 pub const ASSETS_DUPLICATES_PATH: &str = "/api/assets/duplicates";
 pub const ASSET_BY_ID_PATH: &str = "/api/assets/{id}";
 pub const ASSET_RESTORE_PATH: &str = "/api/assets/{id}/restore";
@@ -53,6 +58,8 @@ pub const TRASH_ITEM_PATH: &str = "/api/trash/{id}";
 pub const VIRTUAL_FOLDERS_PATH: &str = "/api/virtual-folders";
 pub const VIRTUAL_FOLDERS_TREE_PATH: &str = "/api/virtual-folders/tree";
 pub const VIRTUAL_FOLDER_BY_ID_PATH: &str = "/api/virtual-folders/{id}";
+/// 移动 / 排序：换父级或调整同级顺序（一次操作同时表达两者）。
+pub const VIRTUAL_FOLDER_MOVE_PATH: &str = "/api/virtual-folders/{id}/move";
 pub const VIRTUAL_FOLDER_MEMBERS_PATH: &str = "/api/virtual-folders/{id}/members";
 
 // ============ 标签 ============

@@ -40,6 +40,82 @@ export interface CreateLibraryResponse {
   library: LibraryDTO;
 }
 
+/** 修改库信息：目前只有名称（库目录与 id 是身份，不可改）。 */
+export interface UpdateLibraryRequest {
+  name: string;
+}
+
+/** 库备份 / 元数据导出范围。`database` 含 db 快照 + 元数据，`all` 再加库内文件。 */
+export type LibraryExportKind = "metadata" | "database" | "all";
+
+export interface ExportLibraryRequest {
+  target_dir: string;
+  /** 缺省 = database（合同侧默认），前端总是显式传。 */
+  kind?: LibraryExportKind;
+}
+
+/** `path`：备份目录（database/all）或单个 json 文件（metadata）。 */
+export interface ExportLibraryResponse {
+  path: string;
+  files_written: number;
+  bytes_written: number;
+}
+
+/** 元数据清单里的计数；`assets` 只数未进回收站的记录。 */
+export interface LibraryCounts {
+  assets: number;
+  trashed: number;
+  files: number;
+  links: number;
+  texts: number;
+  managed: number;
+  tags: number;
+  folders: number;
+  boards: number;
+  subtitles: number;
+  watch_roots: number;
+}
+
+export interface LibraryTagSummary {
+  name: string;
+  color: string;
+  assets: number;
+}
+
+export interface LibraryFolderSummary {
+  id: string;
+  parent_id?: string;
+  name: string;
+  assets: number;
+}
+
+export interface LibraryBoardSummary {
+  id: string;
+  name: string;
+  nodes: number;
+  updated_at: string;
+}
+
+export interface LibraryWatchRootSummary {
+  path: string;
+  recursive: boolean;
+}
+
+/** 库元数据清单：可读、体积有界，不含向量/画布正文/文件字节。 */
+export interface LibraryMetadata {
+  id: string;
+  name: string;
+  format_version: number;
+  created_at: string;
+  root: string;
+  exported_at: string;
+  counts: LibraryCounts;
+  tags: LibraryTagSummary[];
+  folders: LibraryFolderSummary[];
+  boards: LibraryBoardSummary[];
+  watch_roots: LibraryWatchRootSummary[];
+}
+
 // ============ 扫描 ============
 export type ScanState = "running" | "done" | "failed" | "cancelled";
 
@@ -50,6 +126,11 @@ export interface ScanRequest {
   paths: string[];
   /** 缺省为原地索引；复制/移动会把文件拷进库内。 */
   mode?: ScanMode;
+  /**
+   * 复制/移动进库后按源目录层级建同名虚拟文件夹（`copy` / `move` 才生效）。
+   * 服务端做，因为相对路径只有遍历器知道。
+   */
+  mirror_folders?: boolean;
 }
 
 export interface ScanResponse {
@@ -66,6 +147,8 @@ export interface ScanStatusResponse {
   filtered: number;
   /** 其它跳过原因：无扩展名、超过 4GB、读取失败。 */
   skipped: number;
+  /** 本次按源目录新建的虚拟文件夹个数（`mirror_folders` 才可能非 0）。 */
+  mirrored_folders: number;
   state: ScanState;
   error?: string;
 }
@@ -249,6 +332,29 @@ export interface BatchResponse {
   skipped: number;
 }
 
+// ============ 导出到本地目录 ============
+export interface ExportAssetsRequest {
+  asset_ids: string[];
+  target_dir: string;
+  mark_exported?: boolean;
+}
+
+export interface ExportFailure {
+  asset_id: string;
+  file_name: string;
+  reason: string;
+}
+
+export interface ExportAssetsResponse {
+  /** 成功导出的素材数（多虚拟夹归属仍算 1）。 */
+  exported: number;
+  /** 实际写出的文件数（多归属会多于 exported）。 */
+  files_written: number;
+  /** link/text 等无实体文件的素材数。 */
+  skipped: number;
+  failed?: ExportFailure[];
+}
+
 // ============ 重复检测 ============
 /** 一组 full_hash 相同的素材，items 至少 2 条、最多 10 条。 */
 export interface DuplicateGroup {
@@ -266,6 +372,8 @@ export interface DuplicateListResponse {
 /** 搜索/筛选条件：`POST /api/search` 与 `/api/search/ids` 共用。 */
 export interface FilterCondition {
   query?: string;
+  /** 关键词搜索限定字段；缺省 `all`。只作用于 `query` 的 FTS 分支，语义检索忽略。 */
+  search_field?: "all" | "name" | "description" | "tags";
   tags?: string[];
   extensions?: string[];
   min_width?: number;
@@ -497,6 +605,7 @@ export interface VirtualFolderDTO {
   id: string;
   parent_id?: string;
   name: string;
+  sort_order: number;
   created_at: string;
   updated_at: string;
   /** 直接成员数（不含子夹递归）。 */
@@ -507,6 +616,8 @@ export interface VirtualFolderNodeDTO {
   id: string;
   parent_id?: string;
   name: string;
+  /** 同级手动顺序（越小越前）；旧数据为 0，退化为按名称排。 */
+  sort_order: number;
   created_at: string;
   updated_at: string;
   asset_count: number;
@@ -522,6 +633,13 @@ export interface UpdateVirtualFolderRequest {
   name?: string;
   /** 省略 = 不改；`null` = 挪到根；字符串 = 新父节点。 */
   parent_id?: string | null;
+}
+
+export interface MoveVirtualFolderRequest {
+  /** 省略 = 保持当前父级；`null` = 挪到根。 */
+  parent_id?: string | null;
+  /** 插入后在目标父级中的位置；省略 = 末尾。 */
+  index?: number;
 }
 
 export interface VirtualFolderMembersRequest {

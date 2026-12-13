@@ -22,7 +22,7 @@ use futures_util::StreamExt;
 use model_runtime::ToolId;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
-    CaptureKind, ClipCreateResponse, CreateClipRequest,
+    CaptureKind, ClipCreateResponse, CreateClipRequest, ExportAssetsRequest, ExportAssetsResponse,
     BoardDTO, BoardDetailDTO, BoardEdgeDTO, BoardNodeDTO,
     CreateBoardEdgeRequest, CreateBoardNodeRequest, CreateBoardRequest, ImportBoardNodesRequest,
     UpdateBoardNodeRequest, UpdateBoardRequest,
@@ -38,9 +38,10 @@ use hdm_api_contract::{
     TranscribeStatusDTO, UpdateAssetRequest,
     UpdateScanFilterRequest,
     UpdateTagRequest,
-    UpdateVirtualFolderRequest, VirtualFolderDTO, VirtualFolderMembersRequest,
-    VirtualFolderMembersResponse, VirtualFolderNodeDTO, WatchRootDTO, WatchSubfolderDTO,
-    ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH,
+    UpdateVirtualFolderRequest, MoveVirtualFolderRequest, VirtualFolderDTO,
+    VirtualFolderMembersRequest, VirtualFolderMembersResponse, VirtualFolderNodeDTO,
+    WatchRootDTO, WatchSubfolderDTO,
+    ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_EXPORT_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH,
     ASSET_CONTENT_PATH, ASSET_SUBTITLES_PATH, ASSET_SUBTITLE_BY_LANG_PATH,
     ASSET_SUBTITLE_FETCH_PATH, ASSET_SUBTITLE_TRANSCRIBE_PATH, ASSET_TAGS_PATH,
     ASSET_LINKS_PATH, ASSET_CLIPS_PATH, ASSET_SCREENSHOTS_PATH, ASSET_TAG_BY_ID_PATH,
@@ -54,7 +55,7 @@ use hdm_api_contract::{
     TASK_CANCEL_PATH, TASK_RETRY_PATH, TASKS_PATH,
     TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_PATH,
     VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH, VIRTUAL_FOLDER_MEMBERS_PATH,
-    WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH, WATCH_ROOT_SUBFOLDERS_PATH,
+    VIRTUAL_FOLDER_MOVE_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH, WATCH_ROOT_SUBFOLDERS_PATH,
 };
 use serde::Deserialize;
 use tokio_stream::{wrappers::errors::BroadcastStreamRecvError, wrappers::BroadcastStream};
@@ -64,7 +65,7 @@ use crate::{
         batch, board,
         db::{self, AssetListParams},
         dto::{load_asset_dtos, Pagination},
-        analysis, asr, content, duplicate, import, scan_filter, scanner, screenshot, search,
+        analysis, asr, content, duplicate, export, import, scan_filter, scanner, screenshot, search,
         subtitle, tags, tasks, text_embed, thumbnail, trash, virtual_folder, watcher, web,
     },
     error::ApiError,
@@ -103,6 +104,7 @@ pub fn router() -> Router<AppState> {
         // ============ 素材 ============
         .route(ASSETS_PATH, get(list_assets))
         .route(ASSETS_BATCH_PATH, post(batch_assets))
+        .route(ASSETS_EXPORT_PATH, post(export_assets))
         .route(ASSETS_DUPLICATES_PATH, get(list_duplicates))
         .route(
             ASSET_BY_ID_PATH,
@@ -167,6 +169,7 @@ pub fn router() -> Router<AppState> {
             VIRTUAL_FOLDER_BY_ID_PATH,
             patch(update_virtual_folder).delete(delete_virtual_folder),
         )
+        .route(VIRTUAL_FOLDER_MOVE_PATH, post(move_virtual_folder))
         .route(
             VIRTUAL_FOLDER_MEMBERS_PATH,
             post(add_virtual_folder_members).delete(remove_virtual_folder_members),
@@ -617,6 +620,15 @@ async fn batch_assets(
     Ok(Json(batch::execute_batch(&state.db, request).await?))
 }
 
+/// `POST /api/assets/export`：把选中素材复制到桌面端选定的目录，按虚拟夹分层。
+async fn export_assets(
+    state: LibState,
+    payload: Result<Json<ExportAssetsRequest>, JsonRejection>,
+) -> Result<Json<ExportAssetsResponse>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(export::execute_export(&state.db, request).await?))
+}
+
 #[derive(Debug, Deserialize)]
 struct DuplicatesQuery {
     page: Option<i64>,
@@ -973,6 +985,17 @@ async fn update_virtual_folder(
     let Json(request) = payload.map_err(invalid_json)?;
     Ok(Json(
         virtual_folder::update_folder(&state.db, &id, request).await?,
+    ))
+}
+
+async fn move_virtual_folder(
+    state: LibState,
+    Path(id): Path<String>,
+    payload: Result<Json<MoveVirtualFolderRequest>, JsonRejection>,
+) -> Result<Json<VirtualFolderDTO>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(
+        virtual_folder::move_folder(&state.db, &id, request).await?,
     ))
 }
 

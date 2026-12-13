@@ -1,5 +1,5 @@
 import { ModuleHeader } from "@/components";
-import type { PageMeta } from "@/router/protectedRoute";
+import type { PageMeta } from "@/router/pageRoute";
 import { TaskCenterView } from "./_/TaskCenterView";
 import { Content } from "@/components/content";
 

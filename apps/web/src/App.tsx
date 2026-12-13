@@ -17,7 +17,6 @@ const Router = isTauri() ? HashRouter : BrowserRouter;
 // 这里不能写死某个库的路径：库 id 是运行期才知道的。
 const defaultPage = {
   index: "/library",
-  login: "/login",
 };
 
 function App() {

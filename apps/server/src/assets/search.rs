@@ -15,7 +15,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hdm_api_contract::{
-    AssetListResponse, SearchIdsResponse, SearchRequest, SemanticEngine, SortField, SortOrder,
+    AssetListResponse, SearchField, SearchIdsResponse, SearchRequest, SemanticEngine, SortField,
+    SortOrder,
 };
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
@@ -132,6 +133,12 @@ impl SearchFilter {
                 .as_deref()
                 .map(sanitize_fts_query)
                 .filter(|sanitized| !sanitized.is_empty())
+                // 字段限定：非 `all` 时把净化后的表达式包成 FTS 列过滤 `col : (expr)`。
+                // 与「全部」共用同一套前缀匹配语义，只是把匹配范围收窄到一列。
+                .map(|sanitized| match fts_column(request.search_field.unwrap_or_default()) {
+                    Some(column) => format!("{column} : ({sanitized})"),
+                    None => sanitized,
+                })
         };
 
         Ok(Self {
@@ -181,6 +188,19 @@ impl SearchFilter {
 
     fn offset(&self) -> i64 {
         (self.page - 1) * self.page_size
+    }
+}
+
+/// 关键词字段 → FTS 列名。`All` 返回 `None`（全列匹配，不加列前缀）。
+///
+/// 列名与 `assets_fts` 建表一致：`file_name` / `description` / `tags_text`。
+/// 描述字段只覆盖 `description` 列，不含剪藏正文 `content`；要搜正文用「全部」。
+fn fts_column(field: SearchField) -> Option<&'static str> {
+    match field {
+        SearchField::All => None,
+        SearchField::Name => Some("file_name"),
+        SearchField::Description => Some("description"),
+        SearchField::Tags => Some("tags_text"),
     }
 }
 
@@ -980,6 +1000,49 @@ mod tests {
         let response = search(&fx.db, r#"{"query":"美食"}"#).await;
         assert_eq!(names(&response), vec!["美食视频.png"]);
         assert_eq!(response.total, 1);
+    }
+
+    /// 字段限定只匹配对应 FTS 列：同一关键词分别只出现在文件名 / 描述 / 标签时，
+    /// name/description/tags 各只命中一条；`all`（含缺省与非法值）三条全命中。
+    #[tokio::test]
+    async fn search_field_limits_to_selected_column() {
+        let fx = fixture().await;
+        // 同一关键词「美食」分别只落在一个列里。
+        insert_asset(&fx.db, "美食之路.png", "png", 100, 10, None).await;
+        let by_desc = insert_asset(&fx.db, "note.png", "png", 100, 10, None).await;
+        let by_tag = insert_asset(&fx.db, "misc.png", "png", 100, 10, None).await;
+
+        sqlx::query("UPDATE assets SET description = '美食 配方' WHERE id = ?")
+            .bind(&by_desc)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        reindex_asset(&fx.db, &by_desc).await.unwrap();
+
+        let food = insert_tag(&fx.db, "美食").await;
+        attach(&fx.db, &by_tag, &food).await;
+
+        let by_name = search(&fx.db, r#"{"query":"美食","search_field":"name"}"#).await;
+        assert_eq!(names(&by_name), vec!["美食之路.png"]);
+
+        let by_description = search(
+            &fx.db,
+            r#"{"query":"美食","search_field":"description"}"#,
+        )
+        .await;
+        assert_eq!(names(&by_description), vec!["note.png"]);
+
+        let by_tags = search(&fx.db, r#"{"query":"美食","search_field":"tags"}"#).await;
+        assert_eq!(names(&by_tags), vec!["misc.png"]);
+
+        // 缺省 / 显式 all / 非法值都等价全列匹配。
+        for json in [
+            r#"{"query":"美食"}"#,
+            r#"{"query":"美食","search_field":"all"}"#,
+            r#"{"query":"美食","search_field":"bogus"}"#,
+        ] {
+            assert_eq!(search(&fx.db, json).await.total, 3, "应全列命中: {json}");
+        }
     }
 
     #[tokio::test]

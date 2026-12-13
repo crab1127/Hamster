@@ -162,6 +162,37 @@ pub async fn register(db: &Db, meta: &LibraryMeta, root: &str) -> anyhow::Result
     Ok(entry)
 }
 
+/// 改库名：只写回 `library.json` 的 `name`，返回更新后的元数据。
+///
+/// 库名**不参与身份**：id、目录、数据都不动，所以改名不等于“搬库”。
+pub fn set_name(root: &Path, name: &str) -> io::Result<LibraryMeta> {
+    let mut meta = read_meta(root)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} 不是库目录（缺 library.json）", root.display()),
+        )
+    })?;
+    meta.name = name.to_string();
+    write_meta(root, &meta)?;
+    Ok(meta)
+}
+
+/// 同步注册表里的库名（`libraries` 表）。列表页读的是这张表，不同步会显示旧名。
+pub async fn rename_entry(db: &Db, id: &str, name: &str) -> anyhow::Result<()> {
+    let id = id.to_string();
+    let name = name.to_string();
+    db.write(move |pool| async move {
+        sqlx::query("UPDATE libraries SET name = ? WHERE id = ?")
+            .bind(&name)
+            .bind(&id)
+            .execute(&pool)
+            .await?;
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
 /// 从注册表移除（只移除登记，**不删磁盘文件**）。
 pub async fn unregister(db: &Db, id: &str) -> anyhow::Result<()> {
     let id = id.to_string();

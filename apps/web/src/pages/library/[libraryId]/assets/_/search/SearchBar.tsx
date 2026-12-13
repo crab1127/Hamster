@@ -3,11 +3,10 @@ import { ChevronDown, X } from "lucide-react";
 import {
   DEFAULT_SEMANTIC_ENGINE,
   SEMANTIC_ENGINES,
+  type KeywordField,
   type LibraryFilter,
 } from "./filters";
 import type { SemanticEngine } from "@/api/types";
-
-export type KeywordField = "all" | "name" | "description" | "tags";
 
 /** 合条前置下拉：关键词字段 + 语义引擎，统一成一个 mode。 */
 export type SearchMode =
@@ -49,15 +48,15 @@ export function searchModePlaceholder(mode: SearchMode): string {
   );
 }
 
-/** 从筛选状态 + 本地关键词字段还原下拉选中项。 */
-export function modeFromFilter(filter: LibraryFilter, keywordField: KeywordField): SearchMode {
+/** 从筛选状态还原下拉选中项：语义看 engine，关键词看 `filter.field`。 */
+export function modeFromFilter(filter: LibraryFilter): SearchMode {
   if (filter.semantic) {
     return { type: "semantic", engine: filter.engine || DEFAULT_SEMANTIC_ENGINE };
   }
-  return { type: "keyword", field: keywordField };
+  return { type: "keyword", field: filter.field };
 }
 
-/** 选中下拉项时写回筛选 patch（关键词字段由调用方另存）。 */
+/** 选中下拉项时写回筛选 patch：关键词模式把字段一起写进 filter，语义模式只切引擎。 */
 export function filterPatchForMode(mode: SearchMode): Partial<LibraryFilter> {
   if (mode.type === "semantic") {
     return {
@@ -69,6 +68,7 @@ export function filterPatchForMode(mode: SearchMode): Partial<LibraryFilter> {
   return {
     semantic: false,
     engine: DEFAULT_SEMANTIC_ENGINE,
+    field: mode.field,
     similarTo: "",
   };
 }
@@ -94,7 +94,7 @@ const DEBOUNCE_MS = 300;
 
 /**
  * 素材搜索合条：前置模式下拉（关键词字段 / 语义引擎）+ 输入 + 右侧操作槽。
- * 关键词字段目前只改占位；语义选项会切换 `semantic` + `engine`。
+ * 关键词字段随 query 一起下发到服务端做 FTS 列过滤；语义选项切换 `semantic` + `engine`。
  */
 export function SearchBar({
   value,
@@ -289,5 +289,5 @@ export function SearchBar({
   );
 }
 
-/** @deprecated 兼容旧命名；请用 KeywordField。 */
-export type SearchField = KeywordField;
+/** 关键词字段的类型别名，供旧引用从 filters 统一导入。 */
+export type { KeywordField };

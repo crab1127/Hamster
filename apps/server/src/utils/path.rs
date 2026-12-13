@@ -47,6 +47,37 @@ pub fn is_within_root(path: &Path, root: &Path) -> bool {
     path.starts_with(&root)
 }
 
+/// 两个**已规范化**的路径字符串是否构成覆盖关系。
+///
+/// 与 [`is_within_root`] 的区别：不做 `canonicalize`（调用方拿到的已经是
+/// `normalize_for_db` 的产物），因此可以比较**还不存在的目录**——添加监控根时
+/// 目录已经存在，但要拦截的是“已登记的根”，逐条 canonicalize 既慢又会受权限影响。
+///
+/// Windows 上不区分大小写（`D:\Media` 与 `D:\media` 是同一个目录），
+/// 边界必须落在分隔符上，否则 `D:\media` 会误判为覆盖 `D:\media2`。
+pub fn is_path_within(outer: &str, inner: &str) -> bool {
+    fn fold(raw: &str) -> String {
+        let unified = raw.replace('/', "\\");
+        if cfg!(windows) {
+            unified.to_lowercase()
+        } else {
+            unified
+        }
+    }
+
+    let outer = fold(outer);
+    let inner = fold(inner);
+    if outer == inner {
+        return true;
+    }
+    let prefix = if outer.ends_with('\\') {
+        outer
+    } else {
+        format!("{outer}\\")
+    };
+    inner.starts_with(&prefix)
+}
+
 /// 只有“绝对路径 + 普通文件 + 不是符号链接”才允许物理删除。
 ///
 /// `symlink_metadata` 读的是链接本身，指向文件的符号链接在这里会返回 `is_file() == false`，
@@ -252,6 +283,20 @@ mod tests {
             "相对路径不能删"
         );
         assert!(!is_deletable_file(&dir.path().join("missing.png")));
+    }
+
+    #[test]
+    fn path_within_respects_separator_boundary() {
+        // 边界必须落在分隔符上：`D:\media` 不覆盖 `D:\media2`。
+        assert!(is_path_within(r"D:\media", r"D:\media\2024"));
+        assert!(is_path_within(r"D:\media", r"D:\media"));
+        assert!(!is_path_within(r"D:\media", r"D:\media2"));
+        assert!(!is_path_within(r"D:\media\2024", r"D:\media"));
+        // 分隔符方向与尾部斜杠都归一化后再比。
+        assert!(is_path_within("D:/media", r"D:\media\2024\"));
+        // 盘符大小写不敏感（Windows）；非 Windows 上两者本就不同路径。
+        #[cfg(windows)]
+        assert!(is_path_within(r"D:\Media", r"d:\media\2024"));
     }
 
     #[test]

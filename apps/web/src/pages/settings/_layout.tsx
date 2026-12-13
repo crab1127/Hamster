@@ -1,6 +1,6 @@
 import { Outlet } from "react-router-dom";
 import { ModuleHeader } from "@/components/ModuleHeader";
-import type { PageMeta } from "@/router/protectedRoute";
+import type { PageMeta } from "@/router/pageRoute";
 
 export const meta: PageMeta = {
   keepAlive: true,

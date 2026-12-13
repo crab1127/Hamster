@@ -9,23 +9,20 @@ import {
   type LibraryUrlState,
   type LibraryViewMode,
 } from "./filters";
-import type { KeywordField } from "./SearchBar";
 
 interface AssetsSearchState extends LibraryUrlState {
-  keywordField: KeywordField;
   updateFilter: (patch: Partial<LibraryFilter>) => void;
   setFilter: (filter: LibraryFilter) => void;
   resetFilter: () => void;
   setSort: (sort: SortField, order: SortOrder) => void;
   setView: (view: LibraryViewMode) => void;
-  setKeywordField: (field: KeywordField) => void;
   /** 应用预设：覆盖 filter + sort。 */
   applyPreset: (input: {
     filter: LibraryFilter;
     sort: SortField;
     order: SortOrder;
   }) => void;
-  /** 浏览器前进/后退或深链：整包替换（不含 keywordField）。 */
+  /** 浏览器前进/后退或深链：整包替换 filter + sort + view。 */
   replaceFromUrl: (state: LibraryUrlState) => void;
   /** 当前 store → 可写进 URL 的快照。 */
   toUrlState: () => LibraryUrlState;
@@ -36,7 +33,6 @@ export const useAssetsSearchStore = create<AssetsSearchState>()((set, get) => ({
   sort: DEFAULT_SORT.sort,
   order: DEFAULT_SORT.order,
   view: "grid",
-  keywordField: "all",
 
   updateFilter: (patch) =>
     set((state) => ({
@@ -51,14 +47,11 @@ export const useAssetsSearchStore = create<AssetsSearchState>()((set, get) => ({
 
   setView: (view) => set({ view }),
 
-  setKeywordField: (keywordField) => set({ keywordField }),
-
   applyPreset: ({ filter, sort, order }) =>
     set({
       filter: { ...EMPTY_FILTER, ...filter },
       sort,
       order,
-      keywordField: filter.semantic ? get().keywordField : "all",
     }),
 
   replaceFromUrl: (state) =>
