@@ -3,8 +3,8 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
+  defaultUrlState,
   DEFAULT_SEMANTIC_ENGINE,
-  DEFAULT_SORT,
   EMPTY_FILTER,
   type LibraryFilter,
 } from "./filters";
@@ -51,7 +51,7 @@ function normalizePreset(raw: Partial<SearchPreset> | null | undefined): SearchP
     id: raw.id,
     name: raw.name.trim() || "未命名预设",
     filter: { ...EMPTY_FILTER, ...(raw.filter ?? {}) },
-    sort: raw.sort ?? DEFAULT_SORT.sort,
+    sort: raw.sort ?? defaultUrlState().sort,
     order: raw.order === "asc" ? "asc" : "desc",
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
   };

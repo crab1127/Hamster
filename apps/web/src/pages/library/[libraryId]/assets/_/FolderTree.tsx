@@ -752,7 +752,9 @@ export function FolderTree() {
   const refreshRoot = async (root: WatchRootDTO) => {
     setError(null);
     try {
-      await startScan([root.path]);
+      // 重新扫描监控根永远是原位索引：这里文件本来就在原地，
+      // 跟随 `scan.default_mode` 会在用户把默认设成 copy 时把整棵目录重复拷进库。
+      await startScan([root.path], "index");
     } catch (cause) {
       setError(describeError(cause));
     }

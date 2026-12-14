@@ -8,6 +8,7 @@ import type {
   SortField,
   SortOrder,
 } from "@/api/types";
+import { readLocalPreference } from "@/lib/localPreferences";
 
 /** 类型多选按“媒体大类”给，展开成扩展名交给服务端（服务端只认扩展名）。 */
 export type MediaKind = "image" | "video" | "audio";
@@ -69,9 +70,18 @@ export const SEMANTIC_ENGINES: ReadonlyArray<{
 
 export const DEFAULT_SEMANTIC_ENGINE: SemanticEngine = "clip";
 
-/** URL 里的引擎值：只认清单内的，非法值回落 clip（与服务端宽松解析一致）。 */
-function parseEngine(raw: string | null): SemanticEngine {
+/**
+ * 语义检索的默认引擎：来自设置页偏好，离线 / 首次访问回退 clip。
+ * 与视图/排序同理，URL 解析是纯函数，这里同步读 localStorage 镜像。
+ */
+export function defaultEngine(): SemanticEngine {
+  const raw = readLocalPreference("search.default_engine");
   return SEMANTIC_ENGINES.find((option) => option.value === raw)?.value ?? DEFAULT_SEMANTIC_ENGINE;
+}
+
+/** URL 里的引擎值：只认清单内的，缺省 / 非法值回落到用户默认引擎。 */
+function parseEngine(raw: string | null): SemanticEngine {
+  return SEMANTIC_ENGINES.find((option) => option.value === raw)?.value ?? defaultEngine();
 }
 
 /** URL 里的字段值：只认清单内的，缺省 / 非法值回落 all（与服务端宽松解析一致）。 */
@@ -278,15 +288,38 @@ export interface LibraryUrlState {
 
 const SORT_FIELDS: SortField[] = ["created_at", "file_name", "file_size", "duration_ms"];
 
+/**
+ * URL 没带 view/sort/order 时的取值：来自设置页的「默认视图 / 默认排序」偏好。
+ *
+ * 用 localStorage 镜像而不是 React Query：这里是纯函数，深链与前进后退必须在同一帧
+ * 得到稳定结果（见 lib/localPreferences.ts）。设置页保存时已同步写入两处。
+ */
+export function defaultUrlState(): Pick<LibraryUrlState, "view" | "sort" | "order"> {
+  const rawView = readLocalPreference("ui.assets_default_view");
+  const view = VIEW_MODES.find((mode) => mode === rawView) ?? "grid";
+  const rawSort = readLocalPreference("ui.assets_default_sort");
+  const preset = SORT_OPTIONS.find((option) => option.value === rawSort) ?? SORT_OPTIONS[0];
+  return { view, sort: preset.sort, order: preset.order };
+}
+
 function readSort(params: URLSearchParams): {
   sort: SortField;
   order: SortOrder;
 } {
   const rawSort = params.get("sort");
   const rawOrder = params.get("order");
-  const sort = SORT_FIELDS.find((field) => field === rawSort);
-  const order: SortOrder = rawOrder === "asc" ? "asc" : "desc";
-  return { sort: sort ?? DEFAULT_SORT.sort, order };
+  // 只有 sort/order 都没给时才用用户偏好；只给了 sort 时保持旧的 desc 语义。
+  const fallback = defaultUrlState();
+  const sort = SORT_FIELDS.find((field) => field === rawSort) ?? fallback.sort;
+  const order: SortOrder =
+    rawOrder === "asc"
+      ? "asc"
+      : rawOrder === "desc"
+        ? "desc"
+        : rawSort === null
+          ? fallback.order
+          : "desc";
+  return { sort, order };
 }
 
 export function readUrlState(search: string): LibraryUrlState {
@@ -301,7 +334,7 @@ export function readUrlState(search: string): LibraryUrlState {
       query: params.get("q") ?? "",
       field: parseField(params.get("field")),
       semantic: params.get("mode") === "semantic",
-      // 只认 text / subtitle；非法值/缺省一律回到 clip，与服务端的宽松解析保持一致。
+      // 只认清单内的值；非法值 / 缺省回到用户默认引擎（与服务端宽松解析一致）。
       engine: parseEngine(params.get("engine")),
       similarTo: params.get("similar") ?? "",
       kinds,
@@ -317,7 +350,7 @@ export function readUrlState(search: string): LibraryUrlState {
       color: sanitizeHex(params.get("color") ?? ""),
     },
     ...readSort(params),
-    view: VIEW_MODES.find((mode) => mode === params.get("view")) ?? "grid",
+    view: VIEW_MODES.find((mode) => mode === params.get("view")) ?? defaultUrlState().view,
   };
 }
 
@@ -331,7 +364,8 @@ export function urlStateToParams(state: LibraryUrlState): URLSearchParams {
     if (!filter.semantic && filter.field !== "all") params.set("field", filter.field);
   }
   if (filter.semantic) params.set("mode", "semantic");
-  if (filter.semantic && filter.engine !== DEFAULT_SEMANTIC_ENGINE) {
+  // 省略的是用户默认引擎；偏好改了之后裸 URL 不该再被旧值覆盖。
+  if (filter.semantic && filter.engine !== defaultEngine()) {
     params.set("engine", filter.engine);
   }
   if (filter.similarTo.trim()) params.set("similar", filter.similarTo.trim());
@@ -347,9 +381,12 @@ export function urlStateToParams(state: LibraryUrlState): URLSearchParams {
   for (const tag of filter.tags) params.append("tag", tag);
   if (filter.color) params.set("color", filter.color);
 
-  if (state.sort !== DEFAULT_SORT.sort) params.set("sort", state.sort);
-  if (state.order !== DEFAULT_SORT.order) params.set("order", state.order);
-  if (state.view !== "grid") params.set("view", state.view);
+  // 省略的是"当前用户默认值"而非写死的 grid/created_at，否则用户手动切回默认视图时
+  // URL 不带参数，刷新会被再次套上偏好值。
+  const defaults = defaultUrlState();
+  if (state.sort !== defaults.sort) params.set("sort", state.sort);
+  if (state.order !== defaults.order) params.set("order", state.order);
+  if (state.view !== defaults.view) params.set("view", state.view);
 
   return params;
 }

@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { getApiBaseUrl } from "@/api/client";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
@@ -42,6 +43,26 @@ export function applyStoredTheme(): void {
   const root = document.documentElement;
   root.classList.toggle("dark", dark);
   root.style.colorScheme = dark ? "dark" : "light";
+}
+
+/**
+ * 把主题偏好同步到服务端 `app_settings`（设置页与侧栏按钮共用入口）。
+ *
+ * ThemeProvider 位于 QueryClientProvider 之外，这里用裸 fetch + `getApiBaseUrl()`
+ * （桌面端端口由壳进程分配）；`/api/settings` 是全局路径，不需要库前缀。
+ * 失败不影响本地切换——离线时本地仍是权威。
+ */
+export async function persistThemeMode(mode: ThemeMode): Promise<void> {
+  try {
+    const base = await getApiBaseUrl();
+    await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values: { "ui.theme_mode": mode } }),
+    });
+  } catch {
+    // 服务未就绪 / 离线：localStorage 已写入，本次会话照常生效。
+  }
 }
 
 export function useTheme(): ThemeContextValue {

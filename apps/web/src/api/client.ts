@@ -21,6 +21,7 @@ const GLOBAL_PATHS = [
   "/api/downloads",
   "/api/tasks",
   "/api/notifications",
+  "/api/settings",
   // 进程级广播：不绑某个库，前端单例 EventSource 走裸路径。
   "/api/events",
 ];
@@ -29,12 +30,26 @@ function isGlobalPath(path: string): boolean {
   return GLOBAL_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
-/** 给库内请求补上 `/{library_id}` 前缀；全局接口原样返回。 */
-export function withLibrary(path: string): string {
+/**
+ * 给库内请求补上 `/{library_id}` 前缀；全局接口原样返回。
+ *
+ * `libraryIdOverride` 供「设置页管理任意库」这类场景显式指定目标库：
+ * - 省略（默认）：走 `libraryPrefix()`，即地址栏库或上次打开的库；
+ * - 传字符串：强制用这个库（设置页的库选择器）；
+ * - 传 `null`：强制无前缀（落默认库）。
+ * 全局路径始终原样返回，不受覆盖影响。
+ */
+export function withLibrary(path: string, libraryIdOverride?: string | null): string {
   if (isGlobalPath(path)) {
     return path;
   }
-  return `${libraryPrefix()}${path}`;
+  const prefix =
+    libraryIdOverride === undefined
+      ? libraryPrefix()
+      : libraryIdOverride
+        ? `/${encodeURIComponent(libraryIdOverride)}`
+        : "";
+  return `${prefix}${path}`;
 }
 
 /** 服务端返回的统一错误体。`code` 用于分支，`message` 可直接展示。 */
@@ -76,6 +91,8 @@ export interface ApiRequestOptions {
   /** undefined / null / 空串会被跳过，数字与布尔照原样转字符串。 */
   query?: Record<string, QueryValue>;
   signal?: AbortSignal;
+  /** 显式指定目标库；设置页跨库管理时用。省略则走地址栏 / 上次打开的库。 */
+  libraryId?: string | null;
 }
 
 function buildQueryString(query?: Record<string, QueryValue>): string {
@@ -120,12 +137,15 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
     headers["Content-Type"] = "application/json";
   }
 
-  const response = await fetch(`${baseUrl}${withLibrary(path)}${buildQueryString(options.query)}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    signal: options.signal,
-  });
+  const response = await fetch(
+    `${baseUrl}${withLibrary(path, options.libraryId)}${buildQueryString(options.query)}`,
+    {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
+    },
+  );
 
   if (!response.ok) {
     throw await toApiError(response);

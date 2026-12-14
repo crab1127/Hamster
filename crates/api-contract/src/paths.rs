@@ -140,6 +140,10 @@ pub const MODEL_INSTALL_PATH: &str = "/api/models/{id}/install";
 pub const MODEL_CANCEL_PATH: &str = "/api/models/{id}/cancel";
 pub const MODEL_STATUS_PATH: &str = "/api/models/{id}/status";
 
+// ============ 应用偏好设置（跨库共享，扁平 KV） ============
+/// 全局偏好：`GET` 读全部、`PATCH` 改若干 key。不带库前缀。
+pub const SETTINGS_PATH: &str = "/api/settings";
+
 // ============ 外部工具 ffmpeg / yt-dlp（迭代 17） ============
 pub const TOOLS_PATH: &str = "/api/tools";
 pub const TOOLS_PREFERENCES_PATH: &str = "/api/tools/preferences";

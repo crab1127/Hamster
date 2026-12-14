@@ -17,6 +17,17 @@ export interface ErrorResponse {
   error: ErrorBody;
 }
 
+// ============ 应用偏好设置（全局 KV） ============
+/** GET /api/settings 响应：已知 key → 当前生效值（默认值 + 用户覆盖）。 */
+export interface AppSettingsDTO {
+  values: Record<string, string>;
+}
+
+/** PATCH /api/settings 请求体：只提交要改的 key；空串 = 恢复默认。 */
+export interface UpdateSettingsRequest {
+  values: Record<string, string>;
+}
+
 // ============ 物理多库 ============
 export interface LibraryDTO {
   id: string;
@@ -974,7 +985,7 @@ export interface FetchSubtitleResponse {
 
 /** POST /api/assets/{id}/subtitles/transcribe 的启动结果（迭代 22）。 */
 export interface TranscribeStartResponse {
-  /** queued / running / exists / no_tool / no_model / unsupported */
+  /** queued / running / exists / no_tool / no_model / unsupported / disabled */
   status: string;
   job_id?: string;
   message?: string;

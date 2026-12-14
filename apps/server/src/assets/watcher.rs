@@ -369,8 +369,13 @@ async fn handle_path(
     if !metadata.is_file() {
         return None;
     }
-    if metadata.len() > scanner::MAX_FILE_SIZE {
-        tracing::warn!(path = %path.display(), size = metadata.len(), "文件超过 4GB，跳过");
+    if metadata.len() > scanner::max_file_size() {
+        tracing::warn!(
+            path = %path.display(),
+            size = metadata.len(),
+            limit = scanner::max_file_size(),
+            "文件超过单文件上限，跳过"
+        );
         return None;
     }
 

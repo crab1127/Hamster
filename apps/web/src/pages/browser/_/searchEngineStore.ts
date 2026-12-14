@@ -45,11 +45,53 @@ export const BUILTIN_SEARCH_ENGINES: SearchEngine[] = [
 const STORAGE_KEY = "hdm-assets:search-engines";
 const DEFAULT_ID = "bing";
 
+/** 设置页表单的可编辑字段；id / builtin 由 store 决定。 */
+export interface EngineDraft {
+  name: string;
+  keyword: string;
+  urlTemplate: string;
+}
+
+/** 返回错误文案；返回 null 表示校验通过。 */
+export function validateEngineDraft(
+  draft: EngineDraft,
+  engines: SearchEngine[],
+  excludeId?: string,
+): string | null {
+  const name = draft.name.trim();
+  if (!name) return "名称不能为空";
+  const keyword = normalizeKeyword(draft.keyword);
+  if (!/^[a-z0-9]{1,16}$/.test(keyword)) {
+    return "快捷关键字只能是 1–16 位字母或数字";
+  }
+  const conflict = engines.find(
+    (engine) => engine.id !== excludeId && normalizeKeyword(engine.keyword) === keyword,
+  );
+  if (conflict) return `关键字「${keyword}」已被 ${conflict.name} 占用`;
+  const template = draft.urlTemplate.trim();
+  if (!template.includes("%s")) return "地址模板必须包含 %s（查询词占位符）";
+  try {
+    const parsed = new URL(template.replace(/%s/g, "query"));
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "地址必须是 http(s) 链接";
+    }
+  } catch {
+    return "地址模板不是合法 URL";
+  }
+  return null;
+}
+
 interface SearchEngineState {
   engines: SearchEngine[];
   defaultId: string;
   setDefault: (id: string) => void;
   cycleDefault: () => void;
+  /** 返回错误文案；null 表示成功。 */
+  add: (draft: EngineDraft) => string | null;
+  update: (id: string, draft: EngineDraft) => string | null;
+  /** 内置引擎不可删（保证列表永不为空，地址栏解析始终有兜底）。 */
+  remove: (id: string) => string | null;
+  reset: () => void;
 }
 
 function normalizeKeyword(kw: string): string {
@@ -133,6 +175,58 @@ export const useSearchEngineStore = create<SearchEngineState>()(
         const next = engines[(idx + 1) % engines.length]!;
         set({ defaultId: next.id });
       },
+
+      add: (draft) => {
+        const error = validateEngineDraft(draft, get().engines);
+        if (error) return error;
+        const engine: SearchEngine = {
+          id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+          name: draft.name.trim(),
+          keyword: normalizeKeyword(draft.keyword),
+          urlTemplate: draft.urlTemplate.trim(),
+          builtin: false,
+        };
+        set((state) => ({ engines: [...state.engines, engine] }));
+        return null;
+      },
+
+      update: (id, draft) => {
+        if (!get().engines.some((engine) => engine.id === id)) return "引擎不存在";
+        const error = validateEngineDraft(draft, get().engines, id);
+        if (error) return error;
+        set((state) => ({
+          engines: state.engines.map((engine) =>
+            engine.id === id
+              ? {
+                  ...engine,
+                  name: draft.name.trim(),
+                  keyword: normalizeKeyword(draft.keyword),
+                  urlTemplate: draft.urlTemplate.trim(),
+                }
+              : engine,
+          ),
+        }));
+        return null;
+      },
+
+      remove: (id) => {
+        const target = get().engines.find((engine) => engine.id === id);
+        if (!target) return "引擎不存在";
+        if (target.builtin) return "内置引擎不能删除，可以修改它的地址或关键字";
+        set((state) => ({
+          engines: state.engines.filter((engine) => engine.id !== id),
+          // 删掉当前默认时回落到 Bing，避免 defaultId 指向不存在的引擎。
+          defaultId:
+            state.defaultId === id ? BUILTIN_SEARCH_ENGINES[0]!.id : state.defaultId,
+        }));
+        return null;
+      },
+
+      reset: () =>
+        set({
+          engines: BUILTIN_SEARCH_ENGINES.map((engine) => ({ ...engine })),
+          defaultId: DEFAULT_ID,
+        }),
     }),
     {
       name: STORAGE_KEY,

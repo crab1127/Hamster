@@ -14,6 +14,7 @@ import { Progress } from "@hdm/ui/components/progress";
 import { collectApi } from "@/api/assets";
 import { useLibraries, useResolvedLibraryId } from "@/api/useCurrentLibrary";
 import type {
+  CollectQuality,
   DownloadState,
   DownloadTaskDTO,
   ProbeFormatDTO,
@@ -22,6 +23,8 @@ import type {
 import { describeError } from "@/lib/errors";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { Content } from "@/components/content";
+import { settingValue } from "@/pages/settings/_/defaults";
+import { useSettings } from "@/pages/settings/_/useSettings";
 
 type CollectTab = "download" | "novel" | "comic" | "music" | "video";
 
@@ -104,6 +107,12 @@ function defaultSelector(probe: ProbeResultDTO): string {
  */
 export function CollectView() {
   const queryClient = useQueryClient();
+  // 默认画质来自设置页；服务端已按值域校验，非法值由 settingValue 回退到 best。
+  const settingsQuery = useSettings();
+  const defaultQuality = settingValue(
+    settingsQuery.data?.values,
+    "collect.default_quality",
+  ) as CollectQuality;
   const librariesQuery = useLibraries();
   // 落点：当前打开的库 → 默认采集库 → 列表第一个。
   const resolvedId = useResolvedLibraryId();
@@ -222,7 +231,7 @@ export function CollectView() {
     setProbe(null);
     resolveMutation.mutate({
       url: trimmed,
-      quality: "best",
+      quality: defaultQuality,
       library_id: targetLibraryId,
     });
   };
@@ -268,7 +277,7 @@ export function CollectView() {
       duration_ms: probe.duration_ms ?? undefined,
       thumbnail_url: probe.thumbnail_url ?? undefined,
       provider: probe.provider ?? undefined,
-      quality: "best",
+      quality: defaultQuality,
       format_id: selector,
       engine: "ytdlp",
     });

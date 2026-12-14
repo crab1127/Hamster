@@ -493,6 +493,17 @@ async fn transcribe_asset_subtitles(
         .await?
         .ok_or(ApiError::AssetNotFound)?;
 
+    // 设置页把「语音转写」关掉后，worker 不会再取这类任务；直接告知，
+    // 而不是把任务塞进队列让它永远 pending（前端会一直显示"排队中"）。
+    if !state.analysis_limits.job_enabled(analysis::JOB_TRANSCRIBE) {
+        return Ok(Json(TranscribeStartResponse {
+            status: "disabled".to_string(),
+            job_id: None,
+            message: Some("「后台分析 → 语音转写」当前已关闭，请先在设置页开启".to_string()),
+            tracks: Vec::new(),
+        }));
+    }
+
     let kind = thumbnail::media_kind(asset.extension.as_deref());
     if !matches!(
         kind,

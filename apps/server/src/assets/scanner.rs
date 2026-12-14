@@ -43,8 +43,46 @@ use super::{
     search, thumbnail, virtual_folder,
 };
 
-/// 单文件上限 4GB：超过直接跳过并告警，不中断整次扫描。
-pub const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+/// 单文件上限默认值 4GB：超过直接跳过并告警，不中断整次扫描。
+///
+/// 实际生效值可被设置页 `scan.max_file_size_mb` 覆盖，见 [`max_file_size`]。
+pub const DEFAULT_MAX_FILE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+
+/// 运行时可调的单文件上限（字节）。
+///
+/// 用进程级原子变量而不是给每个函数加参数：上限在 scanner 的 4 处准入判定和
+/// watcher 的 1 处都要用，逐个传参要污染 5 层调用链，收益不抵成本。
+/// 读取是纳秒级，且在「已经拿到 metadata」之后才发生，不构成热点。
+static MAX_FILE_SIZE: AtomicU64 = AtomicU64::new(DEFAULT_MAX_FILE_SIZE);
+
+/// 当前生效的单文件上限（字节）。
+pub fn max_file_size() -> u64 {
+    MAX_FILE_SIZE.load(Ordering::Relaxed)
+}
+
+/// 更新单文件上限。低于 1MB 视为异常值忽略——否则一个手滑的设置会让扫描全军覆没。
+pub fn set_max_file_size(bytes: u64) {
+    if bytes >= 1024 * 1024 {
+        MAX_FILE_SIZE.store(bytes, Ordering::Relaxed);
+    }
+}
+
+/// 启动时从全局库读回 `scan.max_file_size_mb`。读失败不致命，用默认继续。
+pub async fn apply_stored_max_file_size(global: &Db) {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value FROM app_settings WHERE key = 'scan.max_file_size_mb'")
+        .fetch_optional(global.pool())
+        .await;
+    let Ok(Some(row)) = row else {
+        return;
+    };
+    let Ok(value): Result<String, _> = row.try_get("value") else {
+        return;
+    };
+    if let Ok(mb) = value.parse::<u64>() {
+        set_max_file_size(mb * 1024 * 1024);
+    }
+}
 
 /// 托管副本文件名主干上限（Windows 路径总长有限）。
 const MANAGED_STEM_CHARS: usize = 60;
@@ -618,7 +656,7 @@ struct Collected {
     files: Vec<CollectedFile>,
     /// 规则挡掉的个数（用户规则 + 内置规则）。
     filtered: u64,
-    /// 其余跳过原因：无扩展名、超过 4GB、读取失败。
+    /// 其余跳过原因：无扩展名、超过单文件上限、读取失败。
     skipped: u64,
 }
 
@@ -647,7 +685,7 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken, filter: &Compile
                     filtered += 1;
                     continue;
                 }
-                if !is_admissible(root) || metadata.len() > MAX_FILE_SIZE {
+                if !is_admissible(root) || metadata.len() > max_file_size() {
                     skipped += 1;
                     continue;
                 }
@@ -716,8 +754,8 @@ fn collect_files(roots: &[PathBuf], cancel: &CancellationToken, filter: &Compile
             }
 
             if let Ok(metadata) = entry.metadata() {
-                if metadata.len() > MAX_FILE_SIZE {
-                    tracing::warn!(path = %path.display(), size = metadata.len(), "文件超过 4GB，跳过");
+                if metadata.len() > max_file_size() {
+                    tracing::warn!(path = %path.display(), size = metadata.len(), limit = max_file_size(), "文件超过单文件上限，跳过");
                     skipped += 1;
                     continue;
                 }
@@ -866,8 +904,8 @@ pub async fn ingest_managed(
     if !metadata.is_file() {
         return Ok(ManagedIngest::plain(ProcessOutcome::Skipped));
     }
-    if metadata.len() > MAX_FILE_SIZE {
-        tracing::warn!(path = %source.display(), "文件超过 4GB，跳过");
+    if metadata.len() > max_file_size() {
+        tracing::warn!(path = %source.display(), limit = max_file_size(), "文件超过单文件上限，跳过");
         return Ok(ManagedIngest::plain(ProcessOutcome::Skipped));
     }
 
@@ -1069,8 +1107,8 @@ async fn process_file_inner(
     if !metadata.is_file() {
         return Ok(ProcessOutcome::Skipped);
     }
-    if metadata.len() > MAX_FILE_SIZE {
-        tracing::warn!(path = %path.display(), "文件超过 4GB，跳过");
+    if metadata.len() > max_file_size() {
+        tracing::warn!(path = %path.display(), limit = max_file_size(), "文件超过单文件上限，跳过");
         return Ok(ProcessOutcome::Skipped);
     }
 

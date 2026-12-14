@@ -12,6 +12,7 @@ pub mod library_export;
 pub mod local_models;
 pub mod local_tools;
 pub mod router;
+pub mod settings_api;
 pub mod utils;
 
 #[cfg(test)]
@@ -78,6 +79,8 @@ pub struct AppState {
     pub collect: Arc<CollectService>,
     /// 扫描 / 分析失败等应用内通知。
     pub notifications: Arc<NotificationHub>,
+    /// 分析 worker 的并发闸门与功能开关：设置 API 热更新、worker 取任务时读。
+    pub analysis_limits: Arc<WorkerLimits>,
 }
 
 impl AppState {
@@ -94,6 +97,7 @@ impl AppState {
         let text = Arc::new(TextEmbedService::new(Arc::clone(&models)));
         let collect = CollectService::new(global.clone(), Arc::clone(&tools), Arc::clone(&registry));
         let notifications = Arc::new(NotificationHub::new(events.clone()));
+        let analysis_limits = Arc::new(WorkerLimits::default());
         Self {
             global,
             config: Arc::new(config),
@@ -106,6 +110,7 @@ impl AppState {
             tools,
             collect,
             notifications,
+            analysis_limits,
         }
     }
 }
@@ -129,6 +134,8 @@ pub struct LibState {
     pub text: Arc<TextEmbedService>,
     pub tools: Arc<model_runtime::ToolManager>,
     pub notifications: Arc<NotificationHub>,
+    /// 分析闸门与开关：库内接口（如手动转写）需要据此判断功能是否被关掉。
+    pub analysis_limits: Arc<WorkerLimits>,
 }
 
 impl FromRequestParts<AppState> for LibState {
@@ -158,6 +165,7 @@ impl FromRequestParts<AppState> for LibState {
             clip: Arc::clone(&state.clip),
             text: Arc::clone(&state.text),
             tools: Arc::clone(&state.tools),
+            analysis_limits: Arc::clone(&state.analysis_limits),
         })
     }
 }
@@ -357,6 +365,13 @@ pub async fn start(
     // 进程级状态（全局库 + 模型 + 工具 + 空的库注册表）。
     let state = AppState::new(config.clone(), global, models);
 
+    // 应用持久化的采集并发上限（默认 8）。AppState::new 是同步的，读 KV 放到这里。
+    state.collect.apply_stored_concurrency().await;
+    // 同理读回分析闸门与功能开关（默认全开 / 硬编码并发），再启动 worker。
+    state.analysis_limits.apply_stored(&state.global).await;
+    // 单文件准入上限（默认 4GB）——scanner / watcher 读的是进程级原子变量。
+    assets::scanner::apply_stored_max_file_size(&state.global).await;
+
     // 只打开全局注册表里登记过的库。**一个都没有也照常启动**：注册表为空说明还没建库，
     // 前端会落到 `/init` 引导页；建库走 `POST /api/libraries`，`registry.open` 当场把它打开。
     // 不再有「启动库」——它曾是 `data_dir` 的隐式约定，也是旧版把全局库当库根导致的错位源头。
@@ -390,7 +405,7 @@ pub async fn start(
         Arc::clone(&state.notifications),
         Arc::clone(&state.clip),
         Arc::clone(&state.text),
-        Arc::new(WorkerLimits::default()),
+        Arc::clone(&state.analysis_limits),
     ));
     let worker_handle = tokio::spawn(worker.run(shutdown.clone()));
 

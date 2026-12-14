@@ -20,12 +20,11 @@
   --font-mono:
     "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --shadow-card:
-    0 1px 2px oklch(0.2 0.02 264 / 4%), 0 6px 16px oklch(0.2 0.02 264 / 4%);
+  /* 卡片：细边优先，阴影只轻轻抬一下，别做成浮岛 */
+  --shadow-card: 0 1px 2px rgb(15 18 24 / 5%), 0 2px 8px rgb(15 18 24 / 4%);
   --shadow-card-hover:
-    0 2px 4px oklch(0.2 0.02 264 / 6%), 0 14px 30px oklch(0.2 0.02 264 / 10%);
-  --shadow-float:
-    0 10px 40px oklch(0.2 0.02 264 / 16%), 0 2px 8px oklch(0.2 0.02 264 / 6%);
+    0 1px 3px rgb(15 18 24 / 7%), 0 8px 20px rgb(15 18 24 / 8%);
+  --shadow-float: 0 12px 36px rgb(15 18 24 / 14%), 0 2px 8px rgb(15 18 24 / 6%);
 }
 
 @theme inline {
@@ -71,77 +70,81 @@
 }
 
 :root {
-  --background: oklch(0.979 0.003 264);
-  --foreground: oklch(0.215 0.012 264);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.215 0.012 264);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.215 0.012 264);
-  --primary: oklch(0.535 0.185 274);
-  --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.962 0.005 264);
-  --secondary-foreground: oklch(0.3 0.015 264);
-  --muted: oklch(0.962 0.005 264);
-  --muted-foreground: oklch(0.535 0.012 264);
-  --accent: oklch(0.955 0.018 274);
-  --accent-foreground: oklch(0.36 0.08 274);
-  --destructive: oklch(0.585 0.205 25);
-  --border: oklch(0.912 0.006 264);
-  --input: oklch(0.898 0.007 264);
-  --ring: oklch(0.55 0.16 274);
-  --chart-1: oklch(0.87 0.06 274);
-  --chart-2: oklch(0.62 0.14 274);
-  --chart-3: oklch(0.5 0.15 274);
-  --chart-4: oklch(0.4 0.13 274);
-  --chart-5: oklch(0.3 0.1 274);
-  --radius: 0.75rem;
-  --sidebar: oklch(95.719% 0.00354 248.563);
-  --sidebar-foreground: oklch(0.215 0.012 264);
-  --sidebar-primary: oklch(0.535 0.185 274);
-  --sidebar-primary-foreground: oklch(0.99 0 0);
-  --sidebar-accent: oklch(0.938 0.012 274);
-  --sidebar-accent-foreground: oklch(0.32 0.06 274);
-  --sidebar-border: oklch(0.9 0.006 264);
-  --sidebar-ring: oklch(0.55 0.16 274);
+  /*
+   * 素材库壳层：白侧栏 + 浅灰主区。
+   * 分区靠细边框，不靠大块涂灰（那会显得脏、廉价）。
+   */
+  --background: rgb(236 238 242);
+  --foreground: rgb(24 26 31);
+  --card: rgb(255 255 255);
+  --card-foreground: rgb(24 26 31);
+  --popover: rgb(255 255 255);
+  --popover-foreground: rgb(24 26 31);
+  --primary: rgb(55 95 185);
+  --primary-foreground: rgb(255 255 255);
+  --secondary: rgb(242 243 246);
+  --secondary-foreground: rgb(40 43 50);
+  --muted: rgb(242 243 246);
+  --muted-foreground: rgb(95 99 108);
+  --accent: rgb(236 241 252);
+  --accent-foreground: rgb(35 55 110);
+  --destructive: rgb(200 45 50);
+  --border: rgb(224 226 231);
+  --input: rgb(220 223 228);
+  --ring: rgb(55 95 185);
+  --chart-1: rgb(190 210 250);
+  --chart-2: rgb(100 130 210);
+  --chart-3: rgb(55 95 185);
+  --chart-4: rgb(40 70 150);
+  --chart-5: rgb(30 50 110);
+  --radius: 0.625rem;
+  --sidebar: rgb(247, 247, 247);
+  --sidebar-foreground: rgb(24 26 31);
+  --sidebar-primary: rgb(55 95 185);
+  --sidebar-primary-foreground: rgb(255 255 255);
+  --sidebar-accent: rgb(236 241 252);
+  --sidebar-accent-foreground: rgb(35 55 110);
+  --sidebar-border: rgb(228 230 235);
+  --sidebar-ring: rgb(55 95 185);
 }
 
 .dark {
-  --background: oklch(0.183 0.009 264);
-  --foreground: oklch(0.945 0.004 264);
-  --card: oklch(0.222 0.011 264);
-  --card-foreground: oklch(0.945 0.004 264);
-  --popover: oklch(0.235 0.012 264);
-  --popover-foreground: oklch(0.945 0.004 264);
-  --primary: oklch(0.66 0.16 274);
-  --primary-foreground: oklch(0.16 0.01 264);
-  --secondary: oklch(0.275 0.012 264);
-  --secondary-foreground: oklch(0.93 0.004 264);
-  --muted: oklch(0.265 0.012 264);
-  --muted-foreground: oklch(0.675 0.012 264);
-  --accent: oklch(0.3 0.025 274);
-  --accent-foreground: oklch(0.9 0.03 274);
-  --destructive: oklch(0.68 0.19 25);
-  --border: oklch(1 0 0 / 9%);
-  --input: oklch(1 0 0 / 13%);
-  --ring: oklch(0.6 0.14 274);
-  --chart-1: oklch(0.87 0.06 274);
-  --chart-2: oklch(0.72 0.13 274);
-  --chart-3: oklch(0.6 0.15 274);
-  --chart-4: oklch(0.5 0.14 274);
-  --chart-5: oklch(0.4 0.12 274);
-  --sidebar: oklch(0.163 0.009 264);
-  --sidebar-foreground: oklch(0.93 0.004 264);
-  --sidebar-primary: oklch(0.66 0.16 274);
-  --sidebar-primary-foreground: oklch(0.16 0.01 264);
-  --sidebar-accent: oklch(0.28 0.03 274);
-  --sidebar-accent-foreground: oklch(0.9 0.03 274);
-  --sidebar-border: oklch(1 0 0 / 8%);
-  --sidebar-ring: oklch(0.6 0.14 274);
+  /* 主区略亮、侧栏略深；差值小但干净，靠边框切栏 */
+  --background: rgb(20 21 24);
+  --foreground: rgb(236 238 241);
+  --card: rgb(30 32 36);
+  --card-foreground: rgb(236 238 241);
+  --popover: rgb(34 36 40);
+  --popover-foreground: rgb(236 238 241);
+  --primary: rgb(130 160 245);
+  --primary-foreground: rgb(12 14 20);
+  --secondary: rgb(40 42 48);
+  --secondary-foreground: rgb(230 232 236);
+  --muted: rgb(36 38 43);
+  --muted-foreground: rgb(160 165 174);
+  --accent: rgb(38 44 62);
+  --accent-foreground: rgb(210 220 250);
+  --destructive: rgb(245 110 105);
+  --border: rgb(255 255 255 / 10%);
+  --input: rgb(255 255 255 / 12%);
+  --ring: rgb(130 160 245);
+  --chart-1: rgb(190 210 250);
+  --chart-2: rgb(140 165 245);
+  --chart-3: rgb(100 130 220);
+  --chart-4: rgb(70 100 190);
+  --chart-5: rgb(50 70 150);
+  --sidebar: rgb(14 15 17);
+  --sidebar-foreground: rgb(230 232 236);
+  --sidebar-primary: rgb(130 160 245);
+  --sidebar-primary-foreground: rgb(12 14 20);
+  --sidebar-accent: rgb(32 38 55);
+  --sidebar-accent-foreground: rgb(210 220 250);
+  --sidebar-border: rgb(255 255 255 / 8%);
+  --sidebar-ring: rgb(130 160 245);
 
-  --shadow-card: 0 1px 2px oklch(0 0 0 / 30%), 0 8px 20px oklch(0 0 0 / 22%);
-  --shadow-card-hover:
-    0 2px 6px oklch(0 0 0 / 35%), 0 18px 36px oklch(0 0 0 / 34%);
-  --shadow-float: 0 12px 44px oklch(0 0 0 / 55%), 0 2px 8px oklch(0 0 0 / 30%);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 40%), 0 4px 14px rgb(0 0 0 / 28%);
+  --shadow-card-hover: 0 2px 4px rgb(0 0 0 / 45%), 0 12px 28px rgb(0 0 0 / 36%);
+  --shadow-float: 0 12px 40px rgb(0 0 0 / 55%), 0 2px 8px rgb(0 0 0 / 30%);
 }
 
 @layer base {
@@ -199,7 +202,7 @@
 }
 
 @layer utilities {
-  /* 三栏里两块“面板”的统一质感：白底 + 细边 + 极轻阴影。 */
+  /* 面板：白底细边即可，阴影留给素材卡片。 */
   .surface {
     @apply rounded-xl border border-border bg-card;
   }

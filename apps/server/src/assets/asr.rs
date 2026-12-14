@@ -15,8 +15,32 @@ pub const JOB_TRANSCRIBE: &str = "transcribe";
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// 转写墙钟上限：small-q5_1 约 0.8× 实时，留足 3 小时余量（≈3.5 小时视频）。
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
-/// whisper 的线程数：留两个核给 ffmpeg 与 UI，4 线程是 4 核以上的稳妥值。
+/// whisper 的线程数默认值：留两个核给 ffmpeg 与 UI，4 线程是 4 核以上的稳妥值。
+/// 实际值可被设置页 `asr.threads` 覆盖，见 [`TranscribeOptions`]。
 pub const DEFAULT_THREADS: u32 = 4;
+/// 语言默认值：`auto` 让 whisper 自己判断（日志里有 `auto-detected language:`）。
+pub const DEFAULT_LANG: &str = "auto";
+
+/// 一次转写的可调参数（设置页 `asr.*` 每次转写现读，改完立即生效）。
+#[derive(Debug, Clone)]
+pub struct TranscribeOptions {
+    /// whisper `-l` 的值：`auto` 或具体语言码（`zh` / `en` / `ja` …）。
+    ///
+    /// 显式指定语言比自动检测快且稳——尤其是中英混说、短音频或带 BGM 的素材，
+    /// 自动检测容易判错语种，进而把整段字幕转成拼音式乱码。
+    pub lang: String,
+    /// whisper `-t` 的线程数。
+    pub threads: u32,
+}
+
+impl Default for TranscribeOptions {
+    fn default() -> Self {
+        Self {
+            lang: DEFAULT_LANG.to_string(),
+            threads: DEFAULT_THREADS,
+        }
+    }
+}
 /// PCM 峰值低于此值视为静音（约 -54 dBFS）。真语音远高于此，纯静音是 0。
 const SILENCE_PEAK: i32 = 64;
 
@@ -109,7 +133,7 @@ pub async fn transcribe(
     engine: &AsrEngine,
     source: &Path,
     work_dir: &Path,
-    threads: u32,
+    options: &TranscribeOptions,
 ) -> anyhow::Result<Option<TranscribeOutput>> {
     tokio::fs::create_dir_all(work_dir).await?;
 
@@ -127,7 +151,7 @@ pub async fn transcribe(
 
     let prefix = work_dir.join("asr");
     let started = std::time::Instant::now();
-    let output = run_whisper(engine, &wav, &prefix, threads).await;
+    let output = run_whisper(engine, &wav, &prefix, options).await;
     let elapsed_secs = started.elapsed().as_secs_f64();
     // 无论成败，wav 都删掉：10 分钟视频约 19MB，攒着没意义。
     let _ = tokio::fs::remove_file(&wav).await;
@@ -229,7 +253,7 @@ async fn run_whisper(
     engine: &AsrEngine,
     wav: &Path,
     prefix: &Path,
-    threads: u32,
+    options: &TranscribeOptions,
 ) -> anyhow::Result<String> {
     let mut command = tokio::process::Command::new(&engine.whisper);
     command
@@ -238,13 +262,13 @@ async fn run_whisper(
         .arg("-f")
         .arg(wav)
         .arg("-l")
-        .arg("auto")
+        .arg(&options.lang)
         .arg("-osrt")
         .arg("-ovtt")
         .arg("-of")
         .arg(prefix)
         .arg("-t")
-        .arg(threads.to_string());
+        .arg(options.threads.max(1).to_string());
     #[cfg(windows)]
     {
         command.creation_flags(0x0800_0000);

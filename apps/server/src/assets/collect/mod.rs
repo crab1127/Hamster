@@ -143,6 +143,17 @@ struct Inner {
     dirty: HashSet<String>,
 }
 
+/// 并发闸门的账本：当前上限 + 尚未偿还的欠账。
+struct GateBook {
+    limit: usize,
+    /// 已记进 `limit`、但 semaphore 上还没真正减掉的许可数。
+    ///
+    /// 调低上限时若有任务正借着一批许可，`forget_permits` 只收得回「可用」的那些，
+    /// 差额原先直接丢掉 → 实际并发停在旧值，下次调高时 `add_permits` 还会翻倍。
+    /// 这里记账，由 `pump` 在 `try_acquire` 成功后逐个作废偿还。
+    debt: usize,
+}
+
 pub struct CollectService {
     /// 全局库：download_tasks 队列。
     global: Db,
@@ -150,6 +161,8 @@ pub struct CollectService {
     /// 按 library_id 解析库根 / 下载目录 / 字幕目录 / 库内 Db。
     registry: Arc<crate::LibraryRegistry>,
     sem: Arc<Semaphore>,
+    /// 当前生效的并发上限与欠账。由 `collect.max_concurrent` 设置热更新，不重启服务。
+    gate: Mutex<GateBook>,
     inner: Mutex<Inner>,
 }
 
@@ -164,8 +177,71 @@ impl CollectService {
             tools,
             registry,
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            gate: Mutex::new(GateBook {
+                limit: MAX_CONCURRENT,
+                debt: 0,
+            }),
             inner: Mutex::new(Inner::default()),
         })
+    }
+
+    /// 当前生效的并发上限（设置页展示与 `/status` 都读这里）。
+    pub fn max_concurrent(&self) -> usize {
+        self.gate.lock().expect("collect limit poisoned").limit
+    }
+
+    /// 调整并发闸门。设置 API 写入成功后调用，立即生效。
+    ///
+    /// 调高时空闲许可直接补上；调低时 `forget_permits` 只能收回「当前可用」的许可，
+    /// 借出去的那些收不回来，差额记进 `debt`，由 [`Self::consume_debt`] 在下一轮
+    /// `pump` 里「拿到就作废」逐个偿还。这样调低不会失效，调高也不会凭空翻倍。
+    pub fn set_max_concurrent(&self, next: u32) {
+        let next = next.clamp(1, 32) as usize;
+        let mut guard = self.gate.lock().expect("collect limit poisoned");
+        if guard.limit == next {
+            return;
+        }
+        if next > guard.limit {
+            let grow = next - guard.limit;
+            // 先把欠账抵掉，再补真正缺的许可。
+            let offset = guard.debt.min(grow);
+            guard.debt -= offset;
+            let add = grow - offset;
+            if add > 0 {
+                self.sem.add_permits(add);
+            }
+        } else {
+            let shrink = guard.limit - next;
+            let removed = self.sem.forget_permits(shrink);
+            guard.debt += shrink - removed;
+        }
+        guard.limit = next;
+    }
+
+    /// 若有欠账则扣掉一个并返回 true（调用方负责作废刚取到的许可）。
+    fn consume_debt(&self) -> bool {
+        let mut guard = self.gate.lock().expect("collect limit poisoned");
+        if guard.debt == 0 {
+            return false;
+        }
+        guard.debt -= 1;
+        true
+    }
+
+    /// 启动时把持久化的并发设置应用到闸门。默认 8，无需重启即可热更新。
+    pub async fn apply_stored_concurrency(&self) {
+        let stored: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM app_settings WHERE key = 'collect.max_concurrent'",
+        )
+        .fetch_optional(self.global.pool())
+        .await
+        .ok()
+        .flatten();
+        if let Some(value) = stored {
+            if let Ok(limit) = value.parse::<u32>() {
+                self.set_max_concurrent(limit);
+            }
+        }
     }
 
     pub async fn resolve_library(
@@ -458,6 +534,11 @@ impl CollectService {
             let Ok(permit) = Arc::clone(&self.sem).try_acquire_owned() else {
                 return;
             };
+            // 调低上限后遗留的欠账：拿到许可就作废，实际并发随之收敛到新值。
+            if self.consume_debt() {
+                permit.forget();
+                continue;
+            }
             let svc = Arc::clone(self);
             tokio::spawn(async move {
                 match task::claim_next_queued(&svc.global).await {
@@ -800,7 +881,7 @@ impl CollectService {
                 .iter()
                 .map(|provider| provider.as_str().to_string())
                 .collect(),
-            max_concurrent: MAX_CONCURRENT as u32,
+            max_concurrent: self.max_concurrent() as u32,
             note: if ready {
                 None
             } else {
@@ -2468,5 +2549,47 @@ mod tests {
         let (url, platform) = source_of(&svc, &asset).await;
         assert_eq!(url.as_deref(), Some("https://example.com/a.mp4"));
         assert_eq!(platform, None, "识别不出站点时不要硬写平台名");
+    }
+
+    /// 回归：许可被借满时调低并发。
+    ///
+    /// 旧实现直接 `forget_permits`，借出去的收不回来、差额被丢掉：调低不生效，
+    /// 调回时 `add_permits` 还会凭空翻倍。现在差额记进 `debt`，由 pump 逐个作废。
+    #[tokio::test]
+    async fn lowering_concurrency_while_saturated_converges_without_inflating() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        // 借满默认 8 个许可（真实 pump 也是这样把许可借出去的）。
+        let held: Vec<_> = (0..MAX_CONCURRENT)
+            .map(|_| Arc::clone(&svc.sem).try_acquire_owned().expect("permit"))
+            .collect();
+        assert_eq!(svc.sem.available_permits(), 0);
+
+        // 借满时调低到 2：收不回的 6 个必须记账。
+        svc.set_max_concurrent(2);
+        assert_eq!(svc.max_concurrent(), 2);
+        assert_eq!(
+            svc.gate.lock().unwrap().debt,
+            MAX_CONCURRENT - 2,
+            "借出在外的许可收不回来，应记进 debt"
+        );
+
+        // 归还后模拟 pump 的下一轮：拿到就作废，逐个还债。
+        drop(held);
+        assert_eq!(svc.sem.available_permits(), MAX_CONCURRENT);
+        let mut repaid = 0;
+        while svc.consume_debt() {
+            let permit = Arc::clone(&svc.sem).try_acquire_owned().expect("应有可用许可");
+            permit.forget();
+            repaid += 1;
+        }
+        assert_eq!(repaid, MAX_CONCURRENT - 2);
+        assert_eq!(
+            svc.sem.available_permits(),
+            2,
+            "还清欠账后可用许可应正好等于目标上限"
+        );
+        assert_eq!(svc.gate.lock().unwrap().debt, 0);
     }
 }

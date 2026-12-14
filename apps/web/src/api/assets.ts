@@ -3,6 +3,8 @@
 
 import { apiFetch, apiFetchRaw, type QueryValue } from "./client";
 import type {
+  AppSettingsDTO,
+  UpdateSettingsRequest,
   AssetDTO,
   AssetListQuery,
   AssetListResponse,
@@ -98,6 +100,8 @@ const PREFIX = "/api";
 
 const PATHS = {
   health: `${PREFIX}/health`,
+  // 应用偏好（跨库全局 KV）：不属于任何库。
+  settings: `${PREFIX}/settings`,
   events: `${PREFIX}/events`,
   // 任务中心：下载 / 模型 / 工具。
   tasks: `${PREFIX}/tasks`,
@@ -425,6 +429,21 @@ export const watchRootsApi = {
     apiFetch<WatchSubfolderDTO[]>(PATHS.watchSubfolders(id), {
       query: { rel: rel || undefined },
     }),
+
+  /**
+   * 绑定指定库的监控目录操作（设置页跨库管理用）。
+   *
+   * 默认那组方法不带 libraryId——它们是 React Query 的 `queryFn`，签名必须是无参，
+   * 否则框架会把 context 对象当参数传进来。设置页要管理"非当前库"时改用这组，
+   * 每个请求显式带上目标库 id。
+   */
+  forLibrary: (libraryId: string) => ({
+    list: () => apiFetch<WatchRootDTO[]>(PATHS.watchRoots, { libraryId }),
+    create: (req: CreateWatchRootRequest) =>
+      apiFetch<WatchRootDTO>(PATHS.watchRoots, { method: "POST", body: req, libraryId }),
+    remove: (id: string) =>
+      apiFetch<void>(PATHS.watchRoot(id), { method: "DELETE", libraryId }),
+  }),
 };
 
 export const virtualFoldersApi = {
@@ -590,6 +609,18 @@ export const webAssetsApi = {
         title: query.title,
         kind: query.kind,
       },
+    }),
+};
+
+/** 应用偏好设置：跨库全局 KV，读写都不带库前缀。 */
+export const settingsApi = {
+  get: () => apiFetch<AppSettingsDTO>(PATHS.settings),
+
+  /** 只提交要改的 key；传空串表示恢复服务端默认值。 */
+  update: (values: Record<string, string>) =>
+    apiFetch<AppSettingsDTO>(PATHS.settings, {
+      method: "PATCH",
+      body: { values } satisfies UpdateSettingsRequest,
     }),
 };
 

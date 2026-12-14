@@ -7,16 +7,17 @@
 //! - 失败重试把 `priority` 减 1，让同素材的其他任务先跑；达到 `max_attempts` 落 `failed`。
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
 
 use hdm_api_contract::NotificationKind;
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
 
 use crate::{db::Db, utils::now_rfc3339};
 
@@ -162,6 +163,42 @@ pub async fn delete_active_jobs_for_assets(
             Ok(total)
         })
         .await
+}
+
+/// 读转写偏好（`asr.language` / `asr.threads`）。
+///
+/// 默认值与 `settings_api` 注册表保持一致；读失败或值损坏时退回默认，
+/// 不让一条脏 KV 把转写整条链路堵死（设置页才是校验入口）。
+async fn read_asr_options(global: &Db) -> asr::TranscribeOptions {
+    use sqlx::Row;
+
+    let mut options = asr::TranscribeOptions::default();
+    let Ok(rows) = sqlx::query(
+        "SELECT key, value FROM app_settings WHERE key IN ('asr.language', 'asr.threads')",
+    )
+    .fetch_all(global.pool())
+    .await
+    else {
+        return options;
+    };
+    for row in rows {
+        let Ok(key): Result<String, _> = row.try_get("key") else {
+            continue;
+        };
+        let Ok(value): Result<String, _> = row.try_get("value") else {
+            continue;
+        };
+        match key.as_str() {
+            "asr.language" if !value.is_empty() => options.lang = value,
+            "asr.threads" => {
+                if let Ok(threads) = value.parse::<u32>() {
+                    options.threads = threads;
+                }
+            }
+            _ => {}
+        }
+    }
+    options
 }
 
 /// 最近一次转写任务的状态（前端按钮轮询用）。
@@ -435,10 +472,14 @@ impl From<thumbnail::ThumbnailError> for JobFailure {
     }
 }
 
-/// 全进程共享的并发上限（迭代 42 / D-093）。
+/// 全进程共享的并发上限与功能开关（迭代 42 / D-093，阶段 3 接入设置）。
 ///
 /// 进程内只有一个 AnalysisWorker，但 ffmpeg / ONNX / whisper 都是吃满 CPU 的活：
-/// 上限由进程统一持有。
+/// 上限由进程统一持有。7 个闸门 + 4 个开关都支持**热更新**：
+/// - 闸门通过 `add_permits` / `forget_permits` 调整，正在跑的任务不打断；
+/// - 开关是 AtomicBool，worker 取任务时读取——被关掉的类型保持 pending，
+///   重新开启后自动接着跑，既不作废也不忙循环；
+/// - 完整哈希（去重必需）恒开，没有开关。
 pub struct WorkerLimits {
     total: Arc<Semaphore>,
     image: Arc<Semaphore>,
@@ -447,22 +488,278 @@ pub struct WorkerLimits {
     embed: Arc<Semaphore>,
     text: Arc<Semaphore>,
     asr: Arc<Semaphore>,
+    /// 各闸门当前许可数，与 semaphore 保持一致。热更新时算差值。
+    state: Mutex<LimitState>,
+    /// 功能开关：worker 每次取任务时读，PATCH / 启动时写。
+    toggles: AnalysisToggles,
+}
+
+/// 七个并发闸门。`as usize` 直接用作 `LimitState` 的数组下标，顺序不可乱改。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Total = 0,
+    Image,
+    Video,
+    Hash,
+    Embed,
+    Text,
+    Asr,
+}
+
+const GATE_SLOTS: usize = 7;
+
+#[derive(Debug, Clone, Copy)]
+struct LimitState {
+    /// 各闸门当前生效上限（= semaphore 应有的许可数）。
+    limit: [usize; GATE_SLOTS],
+    /// 已记进 `limit`、但 semaphore 上还没真正减掉的许可数。
+    ///
+    /// 调低上限时若有任务正借着一批许可，`forget_permits` 只能收回「可用」的那些，
+    /// 差额原先直接丢掉 → 实际并发停在旧值，且下次调高时 `add_permits` 会double，
+    /// 越调越大。这里把差额记账，由 `consume_debt` 在后续 acquire 成功时逐个作废。
+    debt: [usize; GATE_SLOTS],
+}
+
+impl Default for LimitState {
+    fn default() -> Self {
+        Self {
+            // 顺序与 `Gate` 一致：Total / Image / Video / Hash / Embed / Text / Asr。
+            limit: [
+                16, // 在途总数
+                8,  // 图片：缩略图 / 抽色
+                2,  // 视频 / 音频抽帧最重
+                4,  // 完整哈希
+                1,  // ONNX Session 互斥
+                2,  // 文本编码比图像便宜
+                1,  // whisper 多线程 + ffmpeg 很吃 CPU
+            ],
+            debt: [0; GATE_SLOTS],
+        }
+    }
+}
+
+#[derive(Debug)]
+struct AnalysisToggles {
+    thumbnail: AtomicBool,
+    color: AtomicBool,
+    embed: AtomicBool,
+    asr: AtomicBool,
 }
 
 impl Default for WorkerLimits {
     fn default() -> Self {
+        let state = LimitState::default();
         Self {
-            total: Arc::new(Semaphore::new(16)),
-            image: Arc::new(Semaphore::new(8)),
-            // 视频解码最重，同时只跑 2 个。
-            video: Arc::new(Semaphore::new(2)),
-            hash: Arc::new(Semaphore::new(4)),
-            // ONNX Session 互斥，同时只跑 1 个 embed。
-            embed: Arc::new(Semaphore::new(1)),
-            // 文本编码比图像便宜得多，给 2 个许可。
-            text: Arc::new(Semaphore::new(2)),
-            // 转写同时只跑 1 个：whisper 4 线程 + ffmpeg 已经把 4 核吃满。
-            asr: Arc::new(Semaphore::new(1)),
+            total: Arc::new(Semaphore::new(state.limit[Gate::Total as usize])),
+            image: Arc::new(Semaphore::new(state.limit[Gate::Image as usize])),
+            video: Arc::new(Semaphore::new(state.limit[Gate::Video as usize])),
+            hash: Arc::new(Semaphore::new(state.limit[Gate::Hash as usize])),
+            embed: Arc::new(Semaphore::new(state.limit[Gate::Embed as usize])),
+            text: Arc::new(Semaphore::new(state.limit[Gate::Text as usize])),
+            asr: Arc::new(Semaphore::new(state.limit[Gate::Asr as usize])),
+            state: Mutex::new(state),
+            // 四个开关默认全开，与设置注册表默认值一致。
+            toggles: AnalysisToggles {
+                thumbnail: AtomicBool::new(true),
+                color: AtomicBool::new(true),
+                embed: AtomicBool::new(true),
+                asr: AtomicBool::new(true),
+            },
+        }
+    }
+}
+
+/// 任务类型对应的功能开关 key。`hash_full` 不在其中（去重必需，恒开）。
+fn toggle_key_for_job(job_type: &str) -> Option<&'static str> {
+    match job_type {
+        JOB_THUMBNAIL => Some("analysis.thumbnail_enabled"),
+        JOB_COLOR => Some("analysis.color_enabled"),
+        JOB_EMBED | JOB_EMBED_TEXT | subtitle::JOB_EMBED_SUBTITLE => {
+            Some("analysis.embed_enabled")
+        }
+        JOB_TRANSCRIBE => Some("analysis.asr_enabled"),
+        _ => None,
+    }
+}
+
+/// 闸门 key → 可调范围。与 `settings_api.rs` 的 `UInt` 约束一致（两处必须同步）。
+fn limit_range(key: &str) -> Option<(u32, u32)> {
+    Some(match key {
+        "analysis.max_total" => (1, 64),
+        "analysis.max_image" => (1, 64),
+        "analysis.max_video" => (1, 16),
+        "analysis.max_hash" => (1, 32),
+        "analysis.max_embed" => (1, 8),
+        "analysis.max_text" => (1, 16),
+        "analysis.max_asr" => (1, 8),
+        _ => return None,
+    })
+}
+
+/// 设置 key → 闸门。与 `limit_range` 一一对应。
+fn gate_for_key(key: &str) -> Option<Gate> {
+    Some(match key {
+        "analysis.max_total" => Gate::Total,
+        "analysis.max_image" => Gate::Image,
+        "analysis.max_video" => Gate::Video,
+        "analysis.max_hash" => Gate::Hash,
+        "analysis.max_embed" => Gate::Embed,
+        "analysis.max_text" => Gate::Text,
+        "analysis.max_asr" => Gate::Asr,
+        _ => return None,
+    })
+}
+
+impl WorkerLimits {
+    /// 该类任务当前是否启用；没挂开关的类型恒启用。
+    pub fn job_enabled(&self, job_type: &str) -> bool {
+        let Some(key) = toggle_key_for_job(job_type) else {
+            return true;
+        };
+        self.toggle_enabled(key)
+    }
+
+    fn toggle_enabled(&self, key: &str) -> bool {
+        match key {
+            "analysis.thumbnail_enabled" => self.toggles.thumbnail.load(Ordering::Relaxed),
+            "analysis.color_enabled" => self.toggles.color.load(Ordering::Relaxed),
+            "analysis.embed_enabled" => self.toggles.embed.load(Ordering::Relaxed),
+            "analysis.asr_enabled" => self.toggles.asr.load(Ordering::Relaxed),
+            _ => true,
+        }
+    }
+
+    fn set_toggle(&self, key: &str, on: bool) {
+        match key {
+            "analysis.thumbnail_enabled" => self.toggles.thumbnail.store(on, Ordering::Relaxed),
+            "analysis.color_enabled" => self.toggles.color.store(on, Ordering::Relaxed),
+            "analysis.embed_enabled" => self.toggles.embed.store(on, Ordering::Relaxed),
+            "analysis.asr_enabled" => self.toggles.asr.store(on, Ordering::Relaxed),
+            _ => {}
+        }
+    }
+
+    /// 闸门对应的 semaphore。
+    fn sem(&self, gate: Gate) -> &Arc<Semaphore> {
+        match gate {
+            Gate::Total => &self.total,
+            Gate::Image => &self.image,
+            Gate::Video => &self.video,
+            Gate::Hash => &self.hash,
+            Gate::Embed => &self.embed,
+            Gate::Text => &self.text,
+            Gate::Asr => &self.asr,
+        }
+    }
+
+    /// 调整一个闸门的上限。
+    ///
+    /// 调高：先把调低时遗留的欠账抵掉，再补真正缺的许可——否则每次「调低再调高」
+    /// 都会凭空多出一批许可，越调越大。
+    /// 调低：`forget_permits` 只收得回「当前可用」的许可，借出去的那些收不回来，
+    /// 差额记进 `debt`，由 [`Self::consume_debt`] 在后续 acquire 中逐个作废。
+    fn adjust_gate(&self, gate: Gate, next: u32, min: u32, max: u32) {
+        let next = next.clamp(min, max) as usize;
+        let slot = gate as usize;
+        let mut state = self.state.lock().expect("analysis limits poisoned");
+        let current = state.limit[slot];
+        if current == next {
+            return;
+        }
+        let sem = self.sem(gate);
+        if next > current {
+            let grow = next - current;
+            let offset = state.debt[slot].min(grow);
+            state.debt[slot] -= offset;
+            let add = grow - offset;
+            if add > 0 {
+                sem.add_permits(add);
+            }
+        } else {
+            let shrink = current - next;
+            let removed = sem.forget_permits(shrink);
+            state.debt[slot] += shrink - removed;
+        }
+        state.limit[slot] = next;
+    }
+
+    /// 取闸门许可，优先偿还调低上限留下的欠账：拿到就作废，直到债务清零。
+    ///
+    /// 「作废刚拿到的许可」等价于「这次不多放一个任务进来」，等借出去的任务
+    /// 自然结束后，实际并发就收敛到新上限——既不打断在跑的任务，也不会停在旧值。
+    async fn acquire_gate(&self, gate: Gate) -> Option<OwnedSemaphorePermit> {
+        loop {
+            let permit = self.sem(gate).clone().acquire_owned().await.ok()?;
+            if !self.consume_debt(gate) {
+                return Some(permit);
+            }
+            permit.forget();
+        }
+    }
+
+    /// 若有欠账则扣掉一个并返回 true（调用方负责作废刚取到的许可）。
+    fn consume_debt(&self, gate: Gate) -> bool {
+        let mut state = self.state.lock().expect("analysis limits poisoned");
+        let slot = gate as usize;
+        if state.debt[slot] == 0 {
+            return false;
+        }
+        state.debt[slot] -= 1;
+        true
+    }
+
+    /// 当前生效上限（测试与诊断用）。
+    #[cfg(test)]
+    fn limit_of(&self, gate: Gate) -> usize {
+        self.state.lock().expect("analysis limits poisoned").limit[gate as usize]
+    }
+
+    /// 尚未偿还的欠账数（测试用）。
+    #[cfg(test)]
+    fn debt_of(&self, gate: Gate) -> usize {
+        self.state.lock().expect("analysis limits poisoned").debt[gate as usize]
+    }
+
+    /// 应用一个 `analysis.*` 设置值（已由调用方规范化：空串=恢复默认）。
+    /// 未知 key 静默忽略——注册表是权威，这里只认自己关心的键。
+    pub fn apply_setting(&self, key: &str, value: &str) {
+        if key.ends_with("_enabled") {
+            self.set_toggle(key, value == "true");
+            return;
+        }
+        let (Some((min, max)), Some(gate)) = (limit_range(key), gate_for_key(key)) else {
+            return;
+        };
+        let Ok(next) = value.parse::<u32>() else {
+            return;
+        };
+        self.adjust_gate(gate, next, min, max);
+    }
+
+    /// 批量应用（PATCH 后调；传入已规范化的 analysis.* 生效值）。
+    pub fn apply_all(&self, values: &HashMap<String, String>) {
+        for (key, value) in values {
+            self.apply_setting(key, value);
+        }
+    }
+
+    /// 启动时从全局库读回 `analysis.*` 覆盖值并应用。读失败不致命，用默认继续。
+    pub async fn apply_stored(&self, global: &Db) {
+        let rows = sqlx::query("SELECT key, value FROM app_settings WHERE key LIKE 'analysis.%'")
+            .fetch_all(global.pool())
+            .await;
+        let Ok(rows) = rows else {
+            tracing::warn!("读取分析设置失败，沿用默认并发与开关");
+            return;
+        };
+        use sqlx::Row;
+        for row in rows {
+            let key: String = row.get("key");
+            let value: String = row.get("value");
+            if value.is_empty() {
+                continue;
+            }
+            self.apply_setting(&key, &value);
         }
     }
 }
@@ -470,6 +767,8 @@ impl Default for WorkerLimits {
 pub struct AnalysisWorker {
     /// 全局库：任务队列。
     global: Db,
+    /// 并发闸门与功能开关（设置热更新的落点，取任务时读开关）。
+    limits: Arc<WorkerLimits>,
     /// 按 job.library_id 解析库内连接与路径。
     registry: Arc<crate::LibraryRegistry>,
     /// ffmpeg 在每次任务执行时解析（D-060）：设置页装完立刻生效，不用重启。
@@ -478,16 +777,8 @@ pub struct AnalysisWorker {
     notifications: Arc<NotificationHub>,
     clip: Arc<ClipService>,
     text: Arc<TextEmbedService>,
+    /// 总闸门的快捷句柄（分类闸门统一走 `limits.acquire_gate`）。
     sem_total: Arc<Semaphore>,
-    sem_image: Arc<Semaphore>,
-    sem_video: Arc<Semaphore>,
-    sem_hash: Arc<Semaphore>,
-    /// ONNX Session 互斥，同时只跑 1 个 embed。
-    sem_embed: Arc<Semaphore>,
-    /// 文本编码比图像便宜得多，给 2 个许可。
-    sem_text: Arc<Semaphore>,
-    /// 转写同时只跑 1 个：whisper 4 线程 + ffmpeg 已经把 4 核吃满。
-    sem_asr: Arc<Semaphore>,
     stopped: AtomicBool,
 }
 
@@ -504,6 +795,7 @@ impl AnalysisWorker {
     ) -> Self {
         Self {
             global,
+            limits: Arc::clone(&limits),
             registry,
             tools,
             events,
@@ -511,13 +803,29 @@ impl AnalysisWorker {
             clip,
             text,
             sem_total: Arc::clone(&limits.total),
-            sem_image: Arc::clone(&limits.image),
-            sem_video: Arc::clone(&limits.video),
-            sem_hash: Arc::clone(&limits.hash),
-            sem_embed: Arc::clone(&limits.embed),
-            sem_text: Arc::clone(&limits.text),
-            sem_asr: Arc::clone(&limits.asr),
             stopped: AtomicBool::new(false),
+        }
+    }
+
+    /// 取总闸门许可，并优先偿还调低上限留下的欠账。
+    ///
+    /// 不复用 `acquire_gate`：这里必须能被 shutdown 打断，否则关停时 worker
+    /// 会卡在等许可上。
+    async fn acquire_total(
+        &self,
+        shutdown: &tokio_util::sync::CancellationToken,
+    ) -> Option<OwnedSemaphorePermit> {
+        loop {
+            let permit = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return None,
+                permit = self.sem_total.clone().acquire_owned() => permit.ok()?,
+            };
+            if !self.limits.consume_debt(Gate::Total) {
+                return Some(permit);
+            }
+            // 拿到就作废：相当于这次不放任务进来，等借出的任务跑完自然收敛。
+            permit.forget();
         }
     }
 
@@ -546,13 +854,9 @@ impl AnalysisWorker {
             }
 
             // 先拿总许可再取任务：取任务就会把状态改成 running，没许可时不能提前占坑。
-            let permit = tokio::select! {
-                biased;
-                _ = shutdown.cancelled() => break,
-                permit = self.sem_total.clone().acquire_owned() => match permit {
-                    Ok(permit) => permit,
-                    Err(_) => break,
-                },
+            // `acquire_total` 会在拿到许可后先偿还调低上限留下的欠账。
+            let Some(permit) = self.acquire_total(&shutdown).await else {
+                break;
             };
 
             match self.fetch_next_job().await {
@@ -585,21 +889,53 @@ impl AnalysisWorker {
 
     async fn fetch_next_job(&self) -> anyhow::Result<Option<JobRow>> {
         let now = now_rfc3339();
-        let job = sqlx::query_as::<_, JobRow>(
+
+        // 被功能开关关掉的类型不取：任务留在 pending，重开后自动接着跑。
+        // job_type 全是内部常量（见 toggle_key_for_job），拼进 NOT IN 无注入风险；
+        // 全部关掉时直接返回 None，调度循环会休眠等下一个 tick，不忙循环。
+        const ALL_JOBS: &[&str] = &[
+            JOB_THUMBNAIL,
+            JOB_COLOR,
+            JOB_HASH_FULL,
+            JOB_EMBED,
+            JOB_EMBED_TEXT,
+            JOB_TRANSCRIBE,
+            subtitle::JOB_EMBED_SUBTITLE,
+        ];
+        let disabled: Vec<&str> = ALL_JOBS
+            .iter()
+            .copied()
+            .filter(|job| !self.limits.job_enabled(job))
+            .collect();
+        if disabled.len() == ALL_JOBS.len() {
+            return Ok(None);
+        }
+        let excluded = if disabled.is_empty() {
+            String::new()
+        } else {
+            let list = disabled
+                .iter()
+                .map(|job| format!("'{job}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" AND job_type NOT IN ({list})")
+        };
+        let sql = format!(
             "UPDATE analysis_jobs
              SET state = 'running', started_at = ?
              WHERE id = (
                  SELECT id FROM analysis_jobs
-                 WHERE state = 'pending'
+                 WHERE state = 'pending'{excluded}
                  ORDER BY priority DESC, created_at ASC
                  LIMIT 1
              )
              RETURNING id, library_id, asset_id, job_type, state, priority, attempts, max_attempts,
-                       error_message, result_json, created_at, started_at, finished_at",
-        )
-        .bind(&now)
-        .fetch_optional(self.global.pool())
-        .await?;
+                       error_message, result_json, created_at, started_at, finished_at"
+        );
+        let job = sqlx::query_as::<_, JobRow>(&sql)
+            .bind(&now)
+            .fetch_optional(self.global.pool())
+            .await?;
         Ok(job)
     }
 
@@ -667,11 +1003,11 @@ impl AnalysisWorker {
         let kind = thumbnail::media_kind(asset.extension.as_deref());
         let _type_permit = match kind {
             thumbnail::MediaKind::Video | thumbnail::MediaKind::Audio => {
-                self.sem_video.clone().acquire_owned().await
+                self.limits.acquire_gate(Gate::Video).await
             }
-            _ => self.sem_image.clone().acquire_owned().await,
+            _ => self.limits.acquire_gate(Gate::Image).await,
         }
-        .map_err(|_| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
+        .ok_or_else(|| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
 
         // 缩略图落点按 storage_mode 分流（迭代 47）：
         // - managed 素材独占 {库根}/assets/{id}/ 文件夹（父目录名 == id）时，
@@ -750,11 +1086,10 @@ impl AnalysisWorker {
 
     async fn run_hash_full(&self, job: &JobRow, lib: &crate::LibraryContext) -> Result<serde_json::Value, JobFailure> {
         let _type_permit = self
-            .sem_hash
-            .clone()
-            .acquire_owned()
+            .limits
+            .acquire_gate(Gate::Hash)
             .await
-            .map_err(|_| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
+            .ok_or_else(|| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
 
         let asset = super::db::get_asset(&lib.db, &job.asset_id)
             .await
@@ -811,11 +1146,10 @@ impl AnalysisWorker {
 
         // 解码属于 CPU 密集活，和缩略图共用图片并发上限。
         let _type_permit = self
-            .sem_image
-            .clone()
-            .acquire_owned()
+            .limits
+            .acquire_gate(Gate::Image)
             .await
-            .map_err(|_| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
+            .ok_or_else(|| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
 
         let decode_path = source.clone();
         let (dominant, palette) =
@@ -893,11 +1227,10 @@ impl AnalysisWorker {
         };
 
         let _permit = self
-            .sem_embed
-            .clone()
-            .acquire_owned()
+            .limits
+            .acquire_gate(Gate::Embed)
             .await
-            .map_err(|_| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
+            .ok_or_else(|| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
 
         let clip = Arc::clone(&self.clip);
         let encode_path = path.clone();
@@ -961,11 +1294,10 @@ impl AnalysisWorker {
         };
 
         let _permit = self
-            .sem_text
-            .clone()
-            .acquire_owned()
+            .limits
+            .acquire_gate(Gate::Text)
             .await
-            .map_err(|_| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
+            .ok_or_else(|| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
 
         let service = Arc::clone(&self.text);
         let passage = description.clone();
@@ -1042,14 +1374,16 @@ impl AnalysisWorker {
             .map_err(|missing| JobFailure::Fatal(missing.message().to_string()))?;
 
         let _permit = self
-            .sem_asr
-            .clone()
-            .acquire_owned()
+            .limits
+            .acquire_gate(Gate::Asr)
             .await
-            .map_err(|_| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
+            .ok_or_else(|| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
 
         let work_dir = lib.config.asr_tmp_dir().join(&job.id);
-        let outcome = asr::transcribe(&engine, &source, &work_dir, asr::DEFAULT_THREADS).await;
+        // 语言与线程每次现读：转写是分钟级任务，一次 KV 查询成本可忽略，
+        // 换来「改设置立即生效」且不需要额外的热更新钩子。
+        let options = read_asr_options(&self.global).await;
+        let outcome = asr::transcribe(&engine, &source, &work_dir, &options).await;
         let output = match outcome {
             Ok(Some(output)) => output,
             // 纯静音：whisper 会幻觉出无意义单字，跳过比写一条假字幕干净。
@@ -1129,11 +1463,10 @@ impl AnalysisWorker {
         }
 
         let _permit = self
-            .sem_text
-            .clone()
-            .acquire_owned()
+            .limits
+            .acquire_gate(Gate::Text)
             .await
-            .map_err(|_| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
+            .ok_or_else(|| JobFailure::Retryable("并发信号量已关闭".to_string()))?;
 
         let mut window_count = 0usize;
         for track in tracks {
@@ -2031,5 +2364,157 @@ mod tests {
         .unwrap();
         assert_eq!(asset_id, failed);
         assert_eq!(state, "pending");
+    }
+
+    #[tokio::test]
+    async fn disabled_job_type_is_skipped_and_resumes_when_reenabled() {
+        let fx = fixture().await;
+        let asset = insert_asset(&fx.db, &fx.library_root, "x.jpg", b"x", "jpg").await;
+        // 缩略图排在前面（priority 更高），哈希排在后面。
+        insert_job(&fx.global, &fx.library_id, &asset, JOB_THUMBNAIL, 3).await;
+        insert_job(&fx.global, &fx.library_id, &asset, JOB_HASH_FULL, 2).await;
+
+        // 关掉缩略图：应跳过它，取到哈希。
+        fx.worker
+            .limits
+            .apply_setting("analysis.thumbnail_enabled", "false");
+        let job = fx.worker.fetch_next_job().await.unwrap().expect("应有哈希任务");
+        assert_eq!(job.job_type, JOB_HASH_FULL, "被禁用的缩略图应被跳过");
+
+        // 被跳过的缩略图仍是 pending，没被作废。
+        let pending: (String,) = sqlx::query_as(
+            "SELECT state FROM analysis_jobs WHERE job_type = ? AND asset_id = ?",
+        )
+        .bind(JOB_THUMBNAIL)
+        .bind(&asset)
+        .fetch_one(fx.global.pool())
+        .await
+        .unwrap();
+        assert_eq!(pending.0, "pending", "关掉开关的任务应保持待处理");
+
+        // 重新开启后能取回缩略图。
+        fx.worker
+            .limits
+            .apply_setting("analysis.thumbnail_enabled", "true");
+        let job = fx.worker.fetch_next_job().await.unwrap().expect("应有缩略图任务");
+        assert_eq!(job.job_type, JOB_THUMBNAIL);
+    }
+
+    #[tokio::test]
+    async fn all_job_types_disabled_returns_no_job() {
+        let fx = fixture().await;
+        let asset = insert_asset(&fx.db, &fx.library_root, "y.jpg", b"y", "jpg").await;
+        insert_job(&fx.global, &fx.library_id, &asset, JOB_THUMBNAIL, 3).await;
+        for key in [
+            "analysis.thumbnail_enabled",
+            "analysis.color_enabled",
+            "analysis.embed_enabled",
+            "analysis.asr_enabled",
+        ] {
+            fx.worker.limits.apply_setting(key, "false");
+        }
+        // hash_full 无开关，但队列里只有 thumbnail，应取不到。
+        assert!(fx.worker.fetch_next_job().await.unwrap().is_none());
+    }
+
+    #[test]
+    fn limits_hot_update_and_clamp() {
+        let limits = WorkerLimits::default();
+        assert!(limits.job_enabled(JOB_THUMBNAIL));
+        // embed 默认 1；调高到 3 再调回，permits 也随之增减。
+        assert_eq!(limits.embed.available_permits(), 1);
+        limits.apply_setting("analysis.max_embed", "3");
+        assert_eq!(limits.embed.available_permits(), 3);
+        limits.apply_setting("analysis.max_embed", "8");
+        assert_eq!(limits.embed.available_permits(), 8);
+        // 超出范围被 clamp 到上限。
+        limits.apply_setting("analysis.max_embed", "999");
+        assert_eq!(limits.embed.available_permits(), 8);
+        // 非法值忽略。
+        limits.apply_setting("analysis.max_embed", "abc");
+        assert_eq!(limits.embed.available_permits(), 8);
+        // 调低只收缩未来许可。
+        limits.apply_setting("analysis.max_embed", "2");
+        assert_eq!(limits.embed.available_permits(), 2);
+    }
+
+    /// 回归：闸门被借满时调低上限。
+    ///
+    /// 旧实现直接调 `forget_permits`，借出去的许可收不回来，差额被丢掉——
+    /// 结果是「界面显示调低了、实际并发没变」，而且调回时 `add_permits` 会凭空翻倍。
+    /// 现在差额记账（`debt`），由后续 acquire 逐个作废偿还。
+    #[tokio::test]
+    async fn lowering_while_saturated_records_debt_and_never_inflates() {
+        let limits = WorkerLimits::default();
+        // 借满默认的 1 个 embed 许可（真实 worker 也是这样把许可借出去的）。
+        let held = limits.acquire_gate(Gate::Embed).await.expect("embed permit");
+        assert_eq!(limits.sem(Gate::Embed).available_permits(), 0);
+
+        // 先调到 3：空闲时补 2 个可用。
+        limits.apply_setting("analysis.max_embed", "3");
+        assert_eq!(limits.sem(Gate::Embed).available_permits(), 2);
+        let held2 = limits.acquire_gate(Gate::Embed).await.expect("permit");
+        let held3 = limits.acquire_gate(Gate::Embed).await.expect("permit");
+        assert_eq!(limits.sem(Gate::Embed).available_permits(), 0);
+
+        // 借满时调低到 1：收不回借出的 2 个，必须记账而不是丢掉。
+        limits.apply_setting("analysis.max_embed", "1");
+        assert_eq!(limits.limit_of(Gate::Embed), 1);
+        assert_eq!(
+            limits.debt_of(Gate::Embed),
+            2,
+            "借出在外的许可收不回来，应记进 debt"
+        );
+
+        // 归还后调回 3：必须先抵扣欠账，不能凭空补许可（旧实现这里会变成 5）。
+        drop(held2);
+        drop(held3);
+        limits.apply_setting("analysis.max_embed", "3");
+        assert_eq!(limits.debt_of(Gate::Embed), 0, "调高应先抵扣欠账");
+        assert_eq!(
+            limits.sem(Gate::Embed).available_permits() + 1, // 仍有 held 借出
+            3,
+            "总许可（可用 + 借出）必须等于目标值"
+        );
+        drop(held);
+    }
+
+    /// 回归：欠账由 worker 后续「拿到就作废」逐个偿还，最终收敛到新上限。
+    #[tokio::test]
+    async fn debt_is_repaid_by_subsequent_acquisitions() {
+        let limits = WorkerLimits::default();
+        // 借满 4 个，再调低到 2：4 个都在外面，debt = 2。
+        limits.apply_setting("analysis.max_embed", "4");
+        let held: Vec<_> = {
+            let mut permits = Vec::new();
+            for _ in 0..4 {
+                permits.push(limits.acquire_gate(Gate::Embed).await.expect("permit"));
+            }
+            permits
+        };
+        assert_eq!(limits.sem(Gate::Embed).available_permits(), 0);
+        limits.apply_setting("analysis.max_embed", "2");
+        assert_eq!(limits.debt_of(Gate::Embed), 2);
+
+        // 放回 2 个。worker 的下一轮会把这两个作废（等价于这次不放任务进来）。
+        let mut held = held;
+        drop(held.pop());
+        drop(held.pop());
+        assert_eq!(limits.sem(Gate::Embed).available_permits(), 2);
+        for _ in 0..2 {
+            let permit = limits
+                .sem(Gate::Embed)
+                .clone()
+                .try_acquire_owned()
+                .expect("应还有可用许可");
+            assert!(limits.consume_debt(Gate::Embed), "每拿到一个应偿还一个欠账");
+            permit.forget();
+        }
+        assert_eq!(limits.debt_of(Gate::Embed), 0);
+        assert_eq!(
+            limits.sem(Gate::Embed).available_permits(),
+            0,
+            "还清欠账后可用应为 0（2 个仍借出，上限正好 2）"
+        );
     }
 }

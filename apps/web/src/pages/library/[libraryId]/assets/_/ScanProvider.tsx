@@ -12,11 +12,12 @@ export function ScanProvider({ children }: { children: ReactNode }) {
   const scan = useScan();
   const { startScan } = scan;
 
-  // 托盘“添加素材”等价于“添加文件夹（只索引）”；挂在布局层，不依赖顶栏按钮。
+  // 托盘"添加素材"等价于"添加文件夹"：存储策略走设置页的 `scan.default_mode`
+  // （索引 / 复制），不传 mode 由 useScan 解析偏好。挂在布局层，不依赖顶栏按钮。
   const pickFoldersFromTray = useCallback(async () => {
     const paths = await pickAssets("folders");
     if (paths.length === 0) return;
-    await startScan(paths, "index");
+    await startScan(paths);
   }, [startScan]);
 
   useEffect(() => {

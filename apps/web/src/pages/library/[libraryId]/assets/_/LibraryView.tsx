@@ -62,7 +62,7 @@ import { virtualFolderBreadcrumb } from "@assets/_/virtualFolderTree"
 import { FilterChips } from "@assets/_/search/FilterChips"
 import { useAssetsSearchStore } from "@assets/_/search/assetsSearchStore"
 import {
-  DEFAULT_SORT,
+  defaultUrlState,
   SORT_OPTIONS,
   buildSearchRequest,
   isFilterEmpty,
@@ -299,7 +299,9 @@ export function LibraryView({ scope }: LibraryViewProps) {
   ])
 
   const forcedUnclassified = scope === "unclassified"
-  const defaultSort = sort === DEFAULT_SORT.sort && order === DEFAULT_SORT.order
+  // 「是否偏离默认排序」按用户偏好判定：偏好改了之后，裸 URL 仍算默认，不必走 search 接口。
+  const urlDefaults = defaultUrlState()
+  const defaultSort = sort === urlDefaults.sort && order === urlDefaults.order
 
   const source = useMemo<LibrarySource>(() => {
     const needsSearch =

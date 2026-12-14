@@ -6,6 +6,7 @@ import {
   ThemeContext,
   systemPrefersDark,
   readStoredMode,
+  persistThemeMode,
   useTheme,
   type ResolvedTheme,
   type ThemeMode,
@@ -45,6 +46,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       /* 存不下就只在本次会话生效 */
     }
+    // 设置页与侧栏按钮走同一个入口，服务端值与本地不会分叉。
+    void persistThemeMode(next);
   }, []);
 
   const value = useMemo(() => ({ mode, resolved, setMode }), [mode, resolved, setMode]);

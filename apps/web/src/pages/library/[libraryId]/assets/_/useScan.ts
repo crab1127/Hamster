@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { assetsApi } from "@/api/assets";
 import { describeError } from "@/lib/errors";
 import { notify } from "@/lib/desktop";
+import { readLocalPreference } from "@/lib/localPreferences";
 import type { ScanMode, ScanState, ScanStatusResponse } from "@/api/types";
 
 /** 轮询间隔：扫描本身按批处理，1s 足够跟手又不会打爆接口。 */
@@ -12,6 +13,21 @@ const FINAL_STATES: ScanState[] = ["done", "failed", "cancelled"];
 
 function isFinal(state: ScanState): boolean {
   return FINAL_STATES.includes(state);
+}
+
+/**
+ * 拖拽 / 托盘「添加素材」时的默认存储策略（设置页 `scan.default_mode`）。
+ *
+ * 只认 `index` / `copy`：若允许 `move` 作默认，用户随手拖一个文件夹就会丢源文件。
+ * 服务端注册表已同值域校验，这里再挡一次是防 localStorage 里的历史脏值。
+ */
+function defaultScanMode(): ScanMode {
+  return readLocalPreference("scan.default_mode") === "copy" ? "copy" : "index";
+}
+
+/** 复制进库时是否按源目录层级建虚拟文件夹；只对 `copy` 有意义。 */
+function defaultMirrorFolders(): boolean {
+  return readLocalPreference("scan.mirror_folders") === "true";
 }
 
 export interface UseScanResult {
@@ -113,19 +129,22 @@ export function useScan(): UseScanResult {
   );
 
   const startScan = useCallback(
-    async (paths: string[], mode: ScanMode = "index", options?: StartScanOptions) => {
+    async (paths: string[], mode?: ScanMode, options?: StartScanOptions) => {
       const cleaned = paths.map((path) => path.trim()).filter((path) => path.length > 0);
       if (cleaned.length === 0) {
         return false;
       }
 
+      // 不传 mode 的调用方（拖拽 / 托盘「添加素材」）走用户偏好；
+      // 显式传 mode 的（侧栏导入菜单、重新扫描）以调用方为准。
+      const resolvedMode = mode ?? defaultScanMode();
+      const mirrorFolders =
+        options?.mirrorFolders ??
+        (resolvedMode === "copy" ? defaultMirrorFolders() : false);
+
       setError(null);
       try {
-        const { scan_id } = await assetsApi.scan(
-          cleaned,
-          mode,
-          options?.mirrorFolders ?? false,
-        );
+        const { scan_id } = await assetsApi.scan(cleaned, resolvedMode, mirrorFolders);
         scanIdRef.current = scan_id;
         setStatus({ scan_id, scanned: 0, total: 0, inserted: 0, filtered: 0, skipped: 0, mirrored_folders: 0, state: "running" });
         void poll(scan_id);

@@ -90,7 +90,7 @@ export function AssetImmersiveCard({
           ? "border-primary/70 ring-1 ring-primary/50"
           : active
             ? "border-primary/45 ring-1 ring-primary/25"
-            : "border-border/70 hover:border-primary/35")
+            : "border-border hover:border-primary/35")
       }
     >
       {kind === "link" ? (

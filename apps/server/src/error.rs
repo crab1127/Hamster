@@ -78,6 +78,9 @@ pub enum ApiError {
     SubtitleNotFound,
     #[error("notification not found")]
     NotificationNotFound,
+    /// 设置 key 不在已知注册表里，或值非法（防止脏设置写进 app_settings）。
+    #[error("invalid setting: {0}")]
+    InvalidSetting(String),
     /// 素材没有 `source_url`，无法回原站补拉字幕。
     #[error("asset has no source url")]
     NoSourceUrl,
@@ -101,7 +104,8 @@ impl ApiError {
             | Self::InvalidTagName(_)
             | Self::FileTooLarge
             | Self::InvalidUrl(_)
-            | Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
+            | Self::InvalidRequest(_)
+            | Self::InvalidSetting(_) => StatusCode::BAD_REQUEST,
             Self::UpstreamUnavailable(_)
             | Self::FetchFailed(_)
             | Self::SubtitleFetchFailed(_) => StatusCode::BAD_GATEWAY,
@@ -146,6 +150,7 @@ impl ApiError {
             Self::InvalidFilter => "INVALID_FILTER",
             Self::InvalidTagName(_) => "INVALID_TAG_NAME",
             Self::InvalidRequest(_) => "INVALID_REQUEST",
+            Self::InvalidSetting(_) => "INVALID_SETTING",
             Self::InvalidUrl(_) => "INVALID_URL",
             Self::UnsupportedType => "UNSUPPORTED_TYPE",
             Self::FetchFailed(_) => "FETCH_FAILED",
