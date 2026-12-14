@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { Home, Plus, X } from "lucide-react";
 import { useBrowserTabStore, type BrowserTab } from "./tabStore";
+import {
+  openStripContextMenu,
+  openTabContextMenu,
+} from "./tabContextMenu";
 import { ModuleHeader } from "@/components";
 
 function TabFavicon({ tab }: { tab: BrowserTab }) {
@@ -50,6 +54,7 @@ function TabChip({
       aria-selected={active}
       tabIndex={0}
       onClick={onSelect}
+      onContextMenu={(e) => openTabContextMenu(e, tab.id)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -94,6 +99,7 @@ export function TabStrip() {
       <div
         role="tablist"
         className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none"
+        onContextMenu={openStripContextMenu}
         onWheel={(e) => {
           if (e.deltaY === 0) return;
           e.currentTarget.scrollLeft += e.deltaY;

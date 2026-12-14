@@ -18,7 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hdm_api_contract::{ScanMode, ScanRequest, ScanState, ScanStatusResponse};
+use hdm_api_contract::{
+    NotificationKind, ScanMode, ScanRequest, ScanState, ScanStatusResponse,
+};
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -36,6 +38,7 @@ use super::{
     embed::{self, JOB_EMBED},
     events::{ScanDonePayload, ScanProgressPayload, SseEvent},
     hash,
+    notifications::NotificationHub,
     scan_filter::{CompiledFilter, ScanFilter},
     search, thumbnail, virtual_folder,
 };
@@ -339,6 +342,7 @@ pub fn start_scan(
     library_id: String,
     config: Arc<crate::config::ServerConfig>,
     events: broadcast::Sender<SseEvent>,
+    notifications: Arc<NotificationHub>,
     filter: Arc<ScanFilter>,
     request: &ScanRequest,
 ) -> Result<String, ApiError> {
@@ -367,6 +371,7 @@ pub fn start_scan(
     let mode = request.mode;
     let mirror_folders = request.mirror_folders;
     let task_scan_id = scan_id.clone();
+    let label = entry.label.clone();
     tokio::spawn(async move {
         run_scan(
             db,
@@ -374,8 +379,10 @@ pub fn start_scan(
             library_id,
             config,
             events,
+            notifications,
             entry,
             task_scan_id,
+            label,
             roots,
             filter,
             mode,
@@ -394,8 +401,10 @@ async fn run_scan(
     library_id: String,
     config: Arc<crate::config::ServerConfig>,
     events: broadcast::Sender<SseEvent>,
+    notifications: Arc<NotificationHub>,
     entry: Arc<ScanEntry>,
     scan_id: String,
+    label: String,
     roots: Vec<PathBuf>,
     filter: Arc<ScanFilter>,
     mode: ScanMode,
@@ -429,13 +438,21 @@ async fn run_scan(
     let collected = match collected {
         Ok(collected) => collected,
         Err(error) => {
+            let message = format!("扫描任务异常: {error}");
             entry.set_state(ScanState::Failed);
-            entry.set_error(format!("扫描任务异常: {error}"));
+            entry.set_error(message.clone());
             let _ = events.send(SseEvent::ScanDone(done_payload(
                 &entry,
                 &scan_id,
                 ScanState::Failed,
             )));
+            notifications.push(
+                NotificationKind::ScanFailed,
+                "扫描失败",
+                format!("{label}：{message}"),
+                library_id,
+                "",
+            );
             return;
         }
     };
@@ -561,6 +578,17 @@ async fn run_scan(
     };
     entry.set_state(state);
     let _ = events.send(SseEvent::ScanDone(done_payload(&entry, &scan_id, state)));
+
+    let failed_files = entry.failed.load(Ordering::Relaxed);
+    if !cancelled && failed_files > 0 {
+        notifications.push(
+            NotificationKind::ScanWarning,
+            "扫描部分失败",
+            format!("{label}：{failed_files} 个文件未能入库"),
+            library_id,
+            "",
+        );
+    }
 }
 
 fn done_payload(entry: &ScanEntry, scan_id: &str, state: ScanState) -> ScanDonePayload {
@@ -1796,13 +1824,17 @@ mod tests {
             db_path: dir.path().join("scan.db"),
             ..crate::config::ServerConfig::default()
         });
+        let events = analysis::event_channel();
+        let notifications =
+            Arc::new(crate::assets::notifications::NotificationHub::new(events.clone()));
         let scan_id = start_scan(
             &registry,
             db.clone(),
             fx.global.clone(),
             fx.library_id.clone(),
             config,
-            analysis::event_channel(),
+            events,
+            notifications,
             Arc::new(ScanFilter::new(dir.path())),
             &request,
         )

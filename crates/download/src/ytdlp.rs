@@ -8,7 +8,7 @@
 //! - `bilisearch` 裸跑 412，必须带 `Referer` + 浏览器 UA；
 //! - `--flat-playlist` 不返回标题 / 封面，所以搜索**不加** flat；
 //! - `--continue` 续传会打印 `Resuming download at byte N`；
-//! - `--print after_move:filepath` 给最终绝对路径，不必 glob。
+//! - `--print after_move:` / `after_video:` 给最终路径；已存在文件时 runner 再扫目录兜底。
 
 /// B 站搜索与下载都必须带的 Referer（缺它返回 412 Precondition Failed）。
 pub const BILIBILI_REFERER: &str = "https://www.bilibili.com/";
@@ -26,8 +26,17 @@ pub const DONE_PREFIX: &str = "HDMDONE|";
 pub const PROGRESS_TEMPLATE: &str =
     "HDMPROG|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.filename)s";
 
-/// 完成模板：`after_move` 表示「合并 / 改名之后」，此时路径才是最终文件。
-pub const DONE_TEMPLATE: &str = "after_move:HDMDONE|%(filepath)s";
+/// 完成行前缀见 [`DONE_PREFIX`]。
+///
+/// - `after_move`：合并 / 改名之后（最理想）
+/// - `after_video`：单路视频写完时（无合并、或已存在跳过 move 时仍可能打出）
+///
+/// 两行都用同一前缀，解析侧只认 `HDMDONE|`；已存在文件时两者都可能不打，
+/// 那时由 runner 回落扫描下载目录。
+pub const DONE_TEMPLATE_AFTER_MOVE: &str = "after_move:HDMDONE|%(filepath)s";
+pub const DONE_TEMPLATE_AFTER_VIDEO: &str = "after_video:HDMDONE|%(filepath)s";
+/// 兼容旧名：等同 `after_move`。
+pub const DONE_TEMPLATE: &str = DONE_TEMPLATE_AFTER_MOVE;
 
 /// 搜索条数上限。非 flat 模式下每条要顺序解析（实测 ~0.8s），
 /// 放到 20 条已经是 15s 量级，再高用户会以为卡死。
@@ -245,8 +254,9 @@ pub fn search_args(provider: Provider, keyword: &str, limit: u32) -> Vec<String>
 
 /// 下载参数。
 ///
-/// `output_dir` 由调用方决定，**输出模板写死** `%(id)s.%(ext)s`：不接受用户
-/// 提供的模板，避免 `../` 之类把文件写到下载目录之外。
+/// `output_dir` 由调用方决定；输出模板固定为标题优先（见
+/// [`crate::filename::YTDLP_OUTPUT_TEMPLATE`]），不接受用户自定义模板，
+/// 避免 `../` 把文件写到下载目录之外。
 pub fn download_args(
     url: &str,
     quality: Quality,
@@ -267,13 +277,18 @@ pub fn download_args(
         "--no-playlist".to_string(),
         "--no-update".to_string(),
         "--no-warnings".to_string(),
+        // B 站标题常带 `:?*|` 等，Windows 开文件会 Errno 22
+        "--windows-filenames".to_string(),
         // 进度靠模板输出，必须逐行刷新
         "--newline".to_string(),
         "--progress".to_string(),
         "--progress-template".to_string(),
         PROGRESS_TEMPLATE.to_string(),
+        // 两条完成线：已存在 / 无 merge 时 after_move 常缺席
         "--print".to_string(),
-        DONE_TEMPLATE.to_string(),
+        DONE_TEMPLATE_AFTER_MOVE.to_string(),
+        "--print".to_string(),
+        DONE_TEMPLATE_AFTER_VIDEO.to_string(),
         // 断点续传：暂停后重跑就从 .part 接着下
         "--continue".to_string(),
         "-f".to_string(),
@@ -313,7 +328,7 @@ pub fn download_args(
         output_dir.to_string_lossy().replace('\\', "/")
     ));
     args.push("-o".to_string());
-    args.push("%(id)s.%(ext)s".to_string());
+    args.push(crate::filename::YTDLP_OUTPUT_TEMPLATE.to_string());
     args.push(url.to_string());
     args
 }
@@ -741,7 +756,8 @@ pub fn parse_progress_line(line: &str) -> Option<ProgressLine> {
 
 pub fn parse_done_line(line: &str) -> Option<String> {
     let body = line.trim().strip_prefix(DONE_PREFIX)?.trim();
-    if body.is_empty() {
+    // yt-dlp 模板取不到时会打印字面量 `NA`
+    if body.is_empty() || body.eq_ignore_ascii_case("NA") {
         None
     } else {
         Some(body.to_string())
@@ -830,10 +846,28 @@ mod tests {
             .windows(2)
             .any(|w| w[0] == "--add-header" && w[1].starts_with("Referer:")));
         assert!(video.iter().any(|a| a == "--continue"), "恢复依赖断点续传");
+        assert!(
+            video.iter().any(|a| a == "--windows-filenames"),
+            "Windows 标题落盘必须洗文件名"
+        );
         assert!(video
             .windows(2)
             .any(|w| w[0] == "-P" && w[1] == "home:C:/tmp/dl"));
-        assert!(video.windows(2).any(|w| w[0] == "-o" && w[1] == "%(id)s.%(ext)s"));
+        assert!(video.windows(2).any(|w| {
+            w[0] == "-o" && w[1] == crate::filename::YTDLP_OUTPUT_TEMPLATE
+        }));
+        assert!(
+            video
+                .windows(2)
+                .any(|w| w[0] == "--print" && w[1] == DONE_TEMPLATE_AFTER_MOVE),
+            "需要 after_move 完成行"
+        );
+        assert!(
+            video
+                .windows(2)
+                .any(|w| w[0] == "--print" && w[1] == DONE_TEMPLATE_AFTER_VIDEO),
+            "需要 after_video 完成行兜底"
+        );
 
         let audio = download_args("https://example.com/x", Quality::Audio, dir, None, None, None);
         assert!(audio.iter().any(|a| a == "--extract-audio"));
@@ -873,7 +907,9 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|w| w[0] == "-P" && w[1] == "home:C:/tmp/dl"));
-        assert!(args.windows(2).any(|w| w[0] == "-o" && w[1] == "%(id)s.%(ext)s"));
+        assert!(args.windows(2).any(|w| {
+            w[0] == "-o" && w[1] == crate::filename::YTDLP_OUTPUT_TEMPLATE
+        }));
     }
 
     #[test]
@@ -978,6 +1014,7 @@ mod tests {
             Some("C:\\Users\\x\\a.mp4")
         );
         assert!(parse_done_line("HDMDONE|   ").is_none());
+        assert!(parse_done_line("HDMDONE|NA").is_none());
         assert!(parse_done_line("[download] 100%").is_none());
 
         assert_eq!(

@@ -1,0 +1,12 @@
+[package]
+name = "download"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Media download engine: classify, HTTP/aria2/yt-dlp strategy, naming (no DB)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

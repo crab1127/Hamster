@@ -28,6 +28,7 @@ import { queryKeys, useTags } from "@assets/_/hooks";
 import { useAssetsUiStore } from "@assets/_/selectionStore";
 import { useAssetsPaths } from "@assets/_paths";
 import { describeError } from "@/lib/errors";
+import { useKeepAliveActive } from "@/router/keepAlive";
 
 const DEFAULT_COLOR = "#64748b";
 const PRESET_COLORS = [
@@ -121,6 +122,8 @@ export function TagsView() {
   const navigate = useNavigate();
   const paths = useAssetsPaths();
   const queryClient = useQueryClient();
+  // 后台页不抢 Esc / 点击外部：浮层监听只在当前前台页生效。
+  const keepAliveActive = useKeepAliveActive();
   const tagsQuery = useTags();
   const tags = tagsQuery.data ?? [];
   const setTarget = useAssetsUiStore((state) => state.setTarget);
@@ -284,7 +287,7 @@ export function TagsView() {
    * 点击锚定的 chip 本身交给它的 onClick 做 toggle，不在这里重复处理。
    */
   useEffect(() => {
-    if (!editingTag) {
+    if (!editingTag || !keepAliveActive) {
       return;
     }
     const onPointerDown = (event: PointerEvent) => {
@@ -313,7 +316,7 @@ export function TagsView() {
       window.removeEventListener("scroll", onScrollResize, true);
       window.removeEventListener("resize", onScrollResize);
     };
-  }, [editingTag]);
+  }, [editingTag, keepAliveActive]);
 
   const createMutation = useMutation({
     mutationFn: async () => {

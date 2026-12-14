@@ -18,7 +18,14 @@ const IMAGE_EXT = new Set([
   "tiff",
   "svg",
   "avif",
+  "heic",
+  "heif",
   "ico",
+  "tga",
+  "dds",
+  "hdr",
+  "exr",
+  "qoi",
 ]);
 
 const VIDEO_EXT = new Set([
@@ -33,9 +40,32 @@ const VIDEO_EXT = new Set([
   "wmv",
   "mpg",
   "mpeg",
+  "3gp",
+  "ogv",
+  "asf",
+  "m2ts",
+  "mts",
+  "vob",
+  "f4v",
 ]);
 
-const AUDIO_EXT = new Set(["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"]);
+const AUDIO_EXT = new Set([
+  "mp3",
+  "wav",
+  "flac",
+  "aac",
+  "m4a",
+  "ogg",
+  "opus",
+  "wma",
+  "aiff",
+  "aif",
+  "ac3",
+  "weba",
+  "oga",
+  "mid",
+  "midi",
+]);
 
 /** 浏览器里能解的容器/编码（用于 `canPlayType` 的 MIME 提示，也用于无 DOM 时的回退判断）。 */
 const MEDIA_MIME: Record<string, string> = {

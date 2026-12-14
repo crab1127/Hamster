@@ -15,46 +15,24 @@ use model_runtime::{parse_probe_json, probe_args, ProbeInfo};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 能直接走图片导入的后缀。命中就不跑 yt-dlp——它对图床经常直接失败，还慢。
-const IMAGE_EXT: [&str; 8] = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif"];
-
-/// 音频后缀：`formats` 为空时靠它判「纯音频直链」。
-const AUDIO_EXT: [&str; 6] = ["mp3", "m4a", "aac", "flac", "wav", "opus"];
-
-/// 通用直链后缀（迭代 30）：命中则走 aria2，不再问 yt-dlp。
-const DIRECT_FILE_EXT: [&str; 49] = [
-    // 图片
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "avif", "heic",
-    // 音视频
-    "mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "ts", "m4s",
-    "mp3", "m4a", "aac", "flac", "wav", "opus", "ogg",
-    // 文档 / 压缩包 / 其它二进制
-    "pdf", "zip", "rar", "7z", "gz", "tgz", "tar", "bz2", "xz",
-    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "mobi",
-    "exe", "dmg", "iso", "apk", "deb", "rpm",
+const IMAGE_EXT: [&str; 16] = [
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "avif", "heic", "heif", "ico",
+    "svg", "tga", "qoi", "hdr",
 ];
 
-fn has_ext(path: &str, extensions: &[&str]) -> bool {
-    extensions.iter().any(|ext| {
-        // B 站图床把裁剪参数写在扩展名后面：`cover.jpg@672w_378h_1c`。
-        path.ends_with(&format!(".{ext}")) || path.contains(&format!(".{ext}@"))
-    })
-}
-
-fn path_of(url: &str) -> String {
-    url.split(['?', '#'])
-        .next()
-        .unwrap_or(url)
-        .to_ascii_lowercase()
-}
+/// 音频后缀：`formats` 为空时靠它判「纯音频直链」。
+const AUDIO_EXT: [&str; 12] = [
+    "mp3", "m4a", "aac", "flac", "wav", "opus", "ogg", "wma", "aiff", "aif", "weba", "oga",
+];
 
 /// 图片地址判定。命中直接给 `route=import`，前端走同步导入。
 pub fn looks_like_image(url: &str) -> bool {
-    has_ext(&path_of(url), &IMAGE_EXT)
+    download::looks_like_image(url)
 }
 
-/// 通用文件直链判定（迭代 30）。命中走 aria2，不跑 yt-dlp。
+/// 通用文件直链判定。命中走 HTTP/aria2，不跑 yt-dlp（流媒体分片除外）。
 pub fn looks_like_direct_file(url: &str) -> bool {
-    has_ext(&path_of(url), &DIRECT_FILE_EXT)
+    download::looks_like_direct_file(url) && !download::looks_like_stream(url)
 }
 
 /// 跑一次解析。失败时返回一句可直接展示给用户的话。

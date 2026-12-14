@@ -106,6 +106,13 @@ export function useKeepAliveActive() {
 type KeepAliveOutletProps = {
   /** 同时保留的最大分支数（含当前）。超出按 LRU 丢弃。 */
   max?: number;
+  /**
+   * 只保留匹配的 cacheKey；不匹配的分支离开即卸载（照常销毁）。
+   *
+   * 叶子层用它把「文件夹 / 画布下钻」排除在缓存外：那两类是不同数据集，
+   * 各自带独立选中态与滚动位置，留着只会白占内存。
+   */
+  match?: (cacheKey: string) => boolean;
 };
 
 /**
@@ -149,7 +156,17 @@ function useOutletCacheKey(depth: number): string {
   }
   // `/library/:libraryId/:module/...` → `/library/:libraryId/:module`
   if (segments[0] === "library" && segments[1] && segments[2]) {
-    return `/library/${segments[1]}/${segments[2]}`;
+    const base = `/library/${segments[1]}/${segments[2]}`;
+    // 模块层：按模块取，子路由不拆份。
+    if (depth === 1) return base;
+    // 叶子层（模块内的菜单页）：按一级叶子段归一，让「全部 / 标签 / 回收站 /
+    // 未分类」各留一份 DOM —— 切菜单不再卸载重建，滚动位置与已解码缩略图都保住。
+    // folders / boards 下钻是不同数据集、各带独立选中态，共享会串，故不归一
+    // （由上层 KeepAliveOutlet 的 match 排除，不进保留名单）。
+    const leaf = segments[3];
+    if (!leaf) return base;
+    if (leaf === "folders" || leaf === "boards") return pathname;
+    return `${base}/${leaf}`;
   }
   return pathname.startsWith("/") ? pathname : `/${pathname}`;
 }
@@ -159,7 +176,7 @@ function useOutletCacheKey(depth: number): string {
  *
  * 隐藏分支会冻结 Location/Route context，避免后台页读到前台 URL。
  */
-export function KeepAliveOutlet({ max = 8 }: KeepAliveOutletProps) {
+export function KeepAliveOutlet({ max = 8, match }: KeepAliveOutletProps) {
   const parent = useKeepAliveContext();
   const outlet = useOutlet();
   const depth = useContext(OutletDepthContext);
@@ -182,11 +199,14 @@ export function KeepAliveOutlet({ max = 8 }: KeepAliveOutletProps) {
     return segments[0] === "library" && segments[1] ? `/library/${segments[1]}` : null;
   })();
 
+  // 当前 key 是否允许进保留名单；不匹配的（如文件夹/画布下钻）离开即销毁。
+  const keepable = !match || match(cacheKey);
+
   useLayoutEffect(() => {
-    if (parent.activeRequested) {
+    if (parent.activeRequested && keepable) {
       parent.include(cacheKey);
     }
-  }, [parent, cacheKey, parent.activeRequested]);
+  }, [parent, cacheKey, parent.activeRequested, keepable]);
 
   useLayoutEffect(() => {
     const prevKey = prevKeyRef.current;

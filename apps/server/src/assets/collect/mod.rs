@@ -10,6 +10,7 @@
 
 pub mod aria2_runner;
 pub mod gallery;
+pub mod http_runner;
 pub mod probe;
 pub mod runner;
 pub mod search;
@@ -136,6 +137,8 @@ struct Inner {
     cache: HashMap<String, CacheEntry>,
     /// 链接解析结果，key 是规范化后的 URL。
     probe_cache: HashMap<String, ProbeCacheEntry>,
+    /// 任务级 Referer（防盗链）；不落库，进程内有效。
+    referers: HashMap<String, String>,
     /// 自上次落库以来有变化的任务
     dirty: HashSet<String>,
 }
@@ -263,6 +266,8 @@ impl CollectService {
     pub fn start(self: &Arc<Self>) {
         let svc = Arc::clone(self);
         tokio::spawn(async move {
+            // 先杀掉本轮还挂在控制表里的子进程，再把 preparing/downloading 收回 paused。
+            svc.kill_all_tracked_processes();
             if let Err(error) = task::recover_stale(&svc.global).await {
                 tracing::warn!(error = %format!("{error:#}"), "恢复中断下载任务失败");
             }
@@ -279,6 +284,26 @@ impl CollectService {
                 svc.flush().await;
             }
         });
+    }
+
+    /// 杀掉控制表里登记过的下载进程树（启动回收 / 防僵尸 yt-dlp）。
+    pub fn kill_all_tracked_processes(&self) {
+        let pids: Vec<u32> = {
+            let guard = self.inner.lock().expect("collect inner poisoned");
+            guard
+                .control
+                .values()
+                .filter_map(|c| c.pid())
+                .collect()
+        };
+        for pid in pids {
+            tracing::warn!(pid, "回收卡住的下载进程");
+            kill_tree(pid);
+        }
+        let guard = self.inner.lock().expect("collect inner poisoned");
+        for control in guard.control.values() {
+            control.clear_pid();
+        }
     }
 
     // ---------------- 控制位 ----------------
@@ -298,11 +323,25 @@ impl CollectService {
         guard.control.get(task_id).cloned()
     }
 
+    pub fn remember_referer(&self, task_id: &str, referer: Option<&str>) {
+        let Some(referer) = referer.map(str::trim).filter(|v| !v.is_empty()) else {
+            return;
+        };
+        let mut guard = self.inner.lock().expect("collect inner poisoned");
+        guard.referers.insert(task_id.to_string(), referer.to_string());
+    }
+
+    pub fn referer_of(&self, task_id: &str) -> Option<String> {
+        let guard = self.inner.lock().expect("collect inner poisoned");
+        guard.referers.get(task_id).cloned()
+    }
+
     pub fn drop_control(&self, task_id: &str) {
         let mut guard = self.inner.lock().expect("collect inner poisoned");
         guard.control.remove(task_id);
         guard.live.remove(task_id);
         guard.dirty.remove(task_id);
+        guard.referers.remove(task_id);
     }
 
     // ---------------- 进度 ----------------
@@ -676,7 +715,10 @@ impl CollectService {
     /// 取消时清掉半成品：`.part` 与已经落地但没合并的分片。
     /// 内存里有文件名就用内存的；服务重启过（内存空了）就按 `video_id` 前缀兜底。
     pub async fn cleanup_partials(&self, row: &task::TaskRow) {
-        if row.engine == task::ENGINE_ARIA2 || row.engine == task::ENGINE_GALLERYDL {
+        if row.engine == task::ENGINE_ARIA2
+            || row.engine == task::ENGINE_HTTP
+            || row.engine == task::ENGINE_GALLERYDL
+        {
             // 已入库的文件路径就在任务目录里，删目录等于删素材；只有未入库时才清。
             if row.asset_id.is_none() && row.state != task::STATE_COMPLETED {
                 remove_dir_quiet(&self.aria2_task_dir(&row.id)).await;
@@ -894,36 +936,6 @@ impl CollectService {
             .resolve_target_library_id(request.library_id.as_deref())
             .await?;
         let quality = CollectQuality::parse_loose(request.quality.as_deref());
-        let engine = match request.engine.as_deref().map(str::trim) {
-            Some("aria2") => task::ENGINE_ARIA2,
-            Some("gallerydl") | Some("gallery") => task::ENGINE_GALLERYDL,
-            _ => task::ENGINE_YTDLP,
-        };
-
-        // 图集整集：format_id 存 count:N 供进度分母；单图应走 aria2（前端直接传图片 URL）。
-        let format_id = if engine == task::ENGINE_GALLERYDL {
-            let raw = request
-                .format_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
-            Some(match raw {
-                Some(value) if value.starts_with("count:") => value.to_string(),
-                _ => "count:0".to_string(),
-            })
-        } else if engine == task::ENGINE_ARIA2 {
-            None
-        } else {
-            // probe 给的选择器（可能形如 `137+ba`）。它会被拼进 `yt-dlp -f`，必须先洗。
-            request
-                .format_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(model_runtime::validate_format_id)
-                .transpose()
-                .map_err(ApiError::InvalidRequest)?
-        };
 
         // 直链优先；没直链就用 video_id + provider 拼站点 URL
         let (url, provider, video_id) = if let Some(raw) = request
@@ -956,8 +968,59 @@ impl CollectService {
             ));
         };
 
+        // 去掉追踪参数，避免同一 BV 因 trackid 不同反复入队。
+        let url = canonicalize_collect_url(&url);
+
+        // 同 URL 已有进行中任务：直接复用，禁止并发第二份 yt-dlp（Windows 上易 Errno 22）。
+        if let Some(existing) = task::find_active_by_url(&self.global, &library_id, &url)
+            .await
+            .map_err(ApiError::Internal)?
+        {
+            tracing::info!(
+                task_id = %existing.id,
+                %url,
+                "复用进行中的同 URL 下载任务"
+            );
+            return Ok(self.to_dto(existing));
+        }
+
+        let engine = self
+            .resolve_engine(
+                request.engine.as_deref(),
+                &url,
+                request.hint.as_deref(),
+                request.format_id.as_deref(),
+            )
+            .await?;
+
+        // 图集整集：format_id 存 count:N 供进度分母；单图应走 aria2（前端直接传图片 URL）。
+        let format_id = if engine == task::ENGINE_GALLERYDL {
+            let raw = request
+                .format_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            Some(match raw {
+                Some(value) if value.starts_with("count:") => value.to_string(),
+                _ => "count:0".to_string(),
+            })
+        } else if engine == task::ENGINE_ARIA2 || engine == task::ENGINE_HTTP {
+            None
+        } else {
+            // probe 给的选择器（可能形如 `137+ba`）。它会被拼进 `yt-dlp -f`，必须先洗。
+            request
+                .format_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(model_runtime::validate_format_id)
+                .transpose()
+                .map_err(ApiError::InvalidRequest)?
+        };
+
         // 工具不在就当场拒，别让用户等一个必然失败的任务
         match engine {
+            task::ENGINE_HTTP => {}
             task::ENGINE_ARIA2 => {
                 if self.tools.executable(ToolId::Aria2).is_none() {
                     return Err(ApiError::ToolNotReady {
@@ -991,6 +1054,7 @@ impl CollectService {
         }
 
         let id = uuid::Uuid::now_v7().to_string();
+        self.remember_referer(&id, request.referer.as_deref());
         let row = task::insert(
             &self.global,
             task::NewTask {
@@ -1013,6 +1077,59 @@ impl CollectService {
         .map_err(ApiError::Internal)?;
 
         Ok(self.to_dto(row))
+    }
+
+    /// 显式引擎，或 `auto`/缺省时按 `download` crate 分流。
+    async fn resolve_engine(
+        &self,
+        raw: Option<&str>,
+        url: &str,
+        hint: Option<&str>,
+        format_id: Option<&str>,
+    ) -> Result<&'static str, ApiError> {
+        match raw.map(str::trim).filter(|v| !v.is_empty()) {
+            Some("aria2") => Ok(task::ENGINE_ARIA2),
+            Some("http") => Ok(task::ENGINE_HTTP),
+            Some("gallerydl") | Some("gallery") => Ok(task::ENGINE_GALLERYDL),
+            Some("ytdlp") => Ok(task::ENGINE_YTDLP),
+            Some("auto") | None => self.auto_engine(url, hint, format_id).await,
+            Some(other) => Err(ApiError::InvalidRequest(format!("未知下载引擎: {other}"))),
+        }
+    }
+
+    async fn auto_engine(
+        &self,
+        url: &str,
+        hint: Option<&str>,
+        format_id: Option<&str>,
+    ) -> Result<&'static str, ApiError> {
+        // 带 yt-dlp 格式选择器 → 页面链下载
+        if format_id
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.starts_with("count:"))
+            .is_some()
+        {
+            return Ok(task::ENGINE_YTDLP);
+        }
+
+        let kind = download::classify(url, hint);
+        let aria2_ready = self.tools.executable(ToolId::Aria2).is_some();
+        let content_length = match kind {
+            download::SourceKind::DirectFile | download::SourceKind::Image => {
+                aria2_runner::probe_content_length(url).await
+            }
+            _ => None,
+        };
+        let cfg = download::DownloadConfig::default();
+        match download::choose_engine(kind, content_length, aria2_ready, &cfg) {
+            Ok(download::Engine::Http) => Ok(task::ENGINE_HTTP),
+            Ok(download::Engine::Aria2 | download::Engine::Aria2Torrent | download::Engine::Aria2Magnet) => {
+                Ok(task::ENGINE_ARIA2)
+            }
+            Ok(download::Engine::YtDlp) => Ok(task::ENGINE_YTDLP),
+            Ok(download::Engine::GalleryDl) => Ok(task::ENGINE_GALLERYDL),
+            Err(err) => Err(ApiError::InvalidRequest(err.to_string())),
+        }
     }
 
     /// 批量 HTTP(S) 直链 → aria2 任务（迭代 30）。上限 20。
@@ -1399,6 +1516,7 @@ impl CollectService {
             )));
         }
         match row.engine.as_str() {
+            task::ENGINE_HTTP => {}
             task::ENGINE_ARIA2 => {
                 if self.tools.executable(ToolId::Aria2).is_none() {
                     return Err(ApiError::ToolNotReady {
@@ -1546,7 +1664,35 @@ fn infer_provider(url: &str) -> Option<CollectProvider> {
     }
 }
 
+/// 采集任务 URL 规范化：B 站 / YouTube 页去掉 query/fragment，避免同片反复入队。
+fn canonicalize_collect_url(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let host_path = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(lower.as_str());
+    let host = host_path.split(['/', '?', '#']).next().unwrap_or("");
+    let path = host_path
+        .find('/')
+        .map(|i| &host_path[i..])
+        .unwrap_or("")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    let strip_tracking = (host.contains("bilibili.com") && path.contains("/video/"))
+        || (host.contains("youtube.com") && path.starts_with("/watch"))
+        || host == "youtu.be"
+        || host.ends_with(".youtu.be");
+    if !strip_tracking {
+        return raw.to_string();
+    }
+    // Keep original scheme/host/path casing; drop query + fragment.
+    let end = raw.find(['?', '#']).unwrap_or(raw.len());
+    raw[..end].to_string()
+}
+
 /// 下载目录里以某前缀开头的文件（重启后清理半成品用）。
+
 async fn scan_by_prefix(dir: &FsPath, prefix: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut entries = match tokio::fs::read_dir(dir).await {

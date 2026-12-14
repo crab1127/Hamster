@@ -1,21 +1,21 @@
-import { useCallback } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { useTags } from "@assets/_/hooks";
-import { useAssetsUiStore } from "@assets/_/selectionStore";
-import { useAssetsPaths, useRouteLibraryId } from "@assets/_paths";
+import { useCallback } from "react"
+import { useLocation, useNavigate } from "react-router-dom"
+import { useTags } from "@assets/_/hooks"
+import { useAssetsUiStore } from "@assets/_/selectionStore"
+import { useAssetsPaths, useRouteLibraryId } from "@assets/_paths"
 import {
   SearchBar,
   filterPatchForMode,
   modeFromFilter,
   type SearchMode,
-} from "./SearchBar";
-import { SearchPresets } from "./SearchPresets";
-import { FilterPanel } from "./FilterPanel";
-import { useAssetsSearchStore } from "./assetsSearchStore";
-import { isFilterEmpty, urlStateToParams, type LibraryFilter } from "./filters";
+} from "./SearchBar"
+import { SearchPresets } from "./SearchPresets"
+import { FilterPanel } from "./FilterPanel"
+import { useAssetsSearchStore } from "./assetsSearchStore"
+import { isFilterEmpty, urlStateToParams, type LibraryFilter } from "./filters"
 
 function isTagsPath(pathname: string): boolean {
-  return pathname.replace(/\/+$/, "").includes("/assets/tags");
+  return pathname.replace(/\/+$/, "").includes("/assets/tags")
 }
 
 /**
@@ -23,56 +23,56 @@ function isTagsPath(pathname: string): boolean {
  * 标签管理页不落地筛选结果；一旦发起搜索/筛选，跳到「全部素材」。
  */
 export function AssetsModuleSearch() {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const paths = useAssetsPaths();
-  const libraryId = useRouteLibraryId();
-  const tagsQuery = useTags();
-  const tags = tagsQuery.data ?? [];
-  const clearTarget = useAssetsUiStore((state) => state.clearTarget);
+  const location = useLocation()
+  const navigate = useNavigate()
+  const paths = useAssetsPaths()
+  const libraryId = useRouteLibraryId()
+  const tagsQuery = useTags()
+  const tags = tagsQuery.data ?? []
+  const clearTarget = useAssetsUiStore((state) => state.clearTarget)
 
-  const filter = useAssetsSearchStore((state) => state.filter);
-  const sort = useAssetsSearchStore((state) => state.sort);
-  const order = useAssetsSearchStore((state) => state.order);
-  const updateFilter = useAssetsSearchStore((state) => state.updateFilter);
-  const resetFilter = useAssetsSearchStore((state) => state.resetFilter);
-  const applyPreset = useAssetsSearchStore((state) => state.applyPreset);
-  const toUrlState = useAssetsSearchStore((state) => state.toUrlState);
+  const filter = useAssetsSearchStore((state) => state.filter)
+  const sort = useAssetsSearchStore((state) => state.sort)
+  const order = useAssetsSearchStore((state) => state.order)
+  const updateFilter = useAssetsSearchStore((state) => state.updateFilter)
+  const resetFilter = useAssetsSearchStore((state) => state.resetFilter)
+  const applyPreset = useAssetsSearchStore((state) => state.applyPreset)
+  const toUrlState = useAssetsSearchStore((state) => state.toUrlState)
 
   /** 标签页有有效搜索条件时，跳到全部素材并把条件写进 URL。 */
   const leaveTagsIfSearching = useCallback(
     (nextFilter?: LibraryFilter) => {
-      if (!isTagsPath(location.pathname)) return;
-      const snapshot = nextFilter ?? useAssetsSearchStore.getState().filter;
-      if (isFilterEmpty(snapshot)) return;
-      const params = urlStateToParams(toUrlState());
-      const search = params.toString();
+      if (!isTagsPath(location.pathname)) return
+      const snapshot = nextFilter ?? useAssetsSearchStore.getState().filter
+      if (isFilterEmpty(snapshot)) return
+      const params = urlStateToParams(toUrlState())
+      const search = params.toString()
       void navigate({
         pathname: paths.root,
         search: search ? `?${search}` : "",
-      });
+      })
     },
-    [location.pathname, navigate, paths.root, toUrlState],
-  );
+    [location.pathname, navigate, paths.root, toUrlState]
+  )
 
   const patchFilter = useCallback(
     (patch: Partial<LibraryFilter>) => {
-      clearTarget();
-      updateFilter(patch);
-      leaveTagsIfSearching(useAssetsSearchStore.getState().filter);
+      clearTarget()
+      updateFilter(patch)
+      leaveTagsIfSearching(useAssetsSearchStore.getState().filter)
     },
-    [clearTarget, leaveTagsIfSearching, updateFilter],
-  );
+    [clearTarget, leaveTagsIfSearching, updateFilter]
+  )
 
   const handleModeChange = useCallback(
     (mode: SearchMode) => {
-      clearTarget();
+      clearTarget()
       // 关键词字段随 filterPatchForMode 一起写进 filter，不再单独存。
-      updateFilter(filterPatchForMode(mode));
-      leaveTagsIfSearching(useAssetsSearchStore.getState().filter);
+      updateFilter(filterPatchForMode(mode))
+      leaveTagsIfSearching(useAssetsSearchStore.getState().filter)
     },
-    [clearTarget, leaveTagsIfSearching, updateFilter],
-  );
+    [clearTarget, leaveTagsIfSearching, updateFilter]
+  )
 
   return (
     <SearchBar
@@ -80,7 +80,7 @@ export function AssetsModuleSearch() {
       onChange={(value) => patchFilter({ query: value, similarTo: "" })}
       mode={modeFromFilter(filter)}
       onModeChange={handleModeChange}
-      className="w-full max-w-2xl"
+      className="w-full max-w-md"
       trailing={
         <>
           <SearchPresets
@@ -89,17 +89,17 @@ export function AssetsModuleSearch() {
             sort={sort}
             order={order}
             onApply={(preset) => {
-              clearTarget();
-              applyPreset(preset);
-              leaveTagsIfSearching(useAssetsSearchStore.getState().filter);
+              clearTarget()
+              applyPreset(preset)
+              leaveTagsIfSearching(useAssetsSearchStore.getState().filter)
             }}
           />
           <FilterPanel
             filter={filter}
             onChange={patchFilter}
             onReset={() => {
-              clearTarget();
-              resetFilter();
+              clearTarget()
+              resetFilter()
             }}
             tags={tags}
             tagsLoading={tagsQuery.isLoading}
@@ -108,5 +108,5 @@ export function AssetsModuleSearch() {
         </>
       }
     />
-  );
+  )
 }

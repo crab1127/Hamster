@@ -261,8 +261,13 @@ export function buildSearchRequest(
 
 // ============ URL ============
 
-/** 素材浏览视图；grid 是默认值，URL 里省略。 */
-export type LibraryViewMode = "grid" | "list";
+/**
+ * 素材浏览视图；grid 是默认值，URL 里省略。
+ * justified = 行高浮动/宽度自适应（Bing 风格）；masonry = 瀑布流。
+ */
+export type LibraryViewMode = "grid" | "list" | "justified" | "masonry";
+
+const VIEW_MODES: readonly LibraryViewMode[] = ["grid", "list", "justified", "masonry"];
 
 export interface LibraryUrlState {
   filter: LibraryFilter;
@@ -312,7 +317,7 @@ export function readUrlState(search: string): LibraryUrlState {
       color: sanitizeHex(params.get("color") ?? ""),
     },
     ...readSort(params),
-    view: params.get("view") === "list" ? "list" : "grid",
+    view: VIEW_MODES.find((mode) => mode === params.get("view")) ?? "grid",
   };
 }
 
@@ -344,7 +349,7 @@ export function urlStateToParams(state: LibraryUrlState): URLSearchParams {
 
   if (state.sort !== DEFAULT_SORT.sort) params.set("sort", state.sort);
   if (state.order !== DEFAULT_SORT.order) params.set("order", state.order);
-  if (state.view === "list") params.set("view", "list");
+  if (state.view !== "grid") params.set("view", state.view);
 
   return params;
 }

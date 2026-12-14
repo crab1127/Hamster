@@ -21,8 +21,9 @@ const PALETTE_SIZE: usize = 5;
 const MIN_ALPHA: u8 = 8;
 
 /// 参与颜色提取的扩展名。视频/音频一律跳过，不靠解码失败来兜底。
-pub const SUPPORTED_EXTENSIONS: [&str; 8] =
-    ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"];
+/// 抽色需要 `image` 能直接打开的位图；AVIF/HEIC/SVG 走缩略图回落，不在此列。
+pub const SUPPORTED_EXTENSIONS: [&str; 9] =
+    ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "ico"];
 
 /// 生成 SQL 的 `IN ('jpg','jpeg',...)` 片段。
 ///

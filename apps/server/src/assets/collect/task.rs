@@ -16,6 +16,8 @@ pub const STATE_CANCELLED: &str = "cancelled";
 pub const ENGINE_YTDLP: &str = "ytdlp";
 pub const ENGINE_ARIA2: &str = "aria2";
 pub const ENGINE_GALLERYDL: &str = "gallerydl";
+/// 小文件 / 无 aria2 时的同步 HTTP 直链。
+pub const ENGINE_HTTP: &str = "http";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TaskRow {

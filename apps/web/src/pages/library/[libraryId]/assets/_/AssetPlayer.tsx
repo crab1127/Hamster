@@ -5,8 +5,37 @@ import { Film, Music } from "lucide-react";
 import { assetsApi } from "@/api/assets";
 import type { AssetDTO, SubtitleSegmentDTO } from "@/api/types";
 
-const VIDEO_EXTENSIONS = ["mp4", "webm", "mkv", "mov", "avi", "m4v"];
-const AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"];
+const VIDEO_EXTENSIONS = [
+  "mp4",
+  "webm",
+  "mkv",
+  "mov",
+  "avi",
+  "m4v",
+  "flv",
+  "3gp",
+  "ogv",
+  "wmv",
+  "mpg",
+  "mpeg",
+  "m2ts",
+  "mts",
+  "f4v",
+];
+const AUDIO_EXTENSIONS = [
+  "mp3",
+  "wav",
+  "flac",
+  "aac",
+  "m4a",
+  "ogg",
+  "opus",
+  "wma",
+  "aiff",
+  "aif",
+  "weba",
+  "oga",
+];
 
 /** 字幕语言优先级，与服务端 `LANG_PRIORITY` 保持一致。 */
 const LANG_PRIORITY = ["zh-Hans", "zh-CN", "zh", "zh-Hant", "en"];

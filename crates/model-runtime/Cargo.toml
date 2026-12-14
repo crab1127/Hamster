@@ -7,6 +7,7 @@ authors.workspace = true
 description = "Local model catalog, download, checksum, and enablement (D-056)"
 
 [dependencies]
+download = { path = "../download" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

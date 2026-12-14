@@ -2,6 +2,8 @@
 
 用 **React + TSX** 编写，打成单文件 IIFE；运行时挂到 **Shadow DOM**，样式与站点隔离。
 
+页内专用工具窗（不是侧栏复刻）：可拖可缩放、类型视图与选中解耦、筛选抽屉支持自定义阈值。
+
 ## 开发
 
 ```bash
@@ -23,19 +25,23 @@ window.__HDM_MOUNT_SNIFF_OVERLAY__(label)
 
 | 文件 | 作用 |
 |------|------|
-| `main.ts` | IIFE 入口，挂载全局 `__HDM_MOUNT_SNIFF_OVERLAY__` |
+| `main.ts` | IIFE 入口 |
 | `mount.tsx` | Shadow Root + `createRoot` |
-| `App.tsx` | FAB / 嗅探 / 解析 UI |
-| `sniff.ts` | 页内资源嗅探 |
-| `bridge.ts` | emit、拖放 URL 解析等 |
+| `App.tsx` | 工具窗壳：拖拽缩放、模式、入库 |
+| `panelGeometry.ts` | 位置/尺寸 clamp + localStorage |
+| `FilterBar.tsx` | 类型视图 + 操作栏 + 筛选抽屉 |
+| `MediaCard.tsx` | 网格卡片（单击选 / 双击入库） |
+| `ProbePanel.tsx` | 链接解析（模块级 store） |
+| `filter.ts` | 筛选与排序 |
 | `styles.ts` | Shadow 内联 CSS |
 
-## 功能
+## 交互要点
 
-- **嗅探**：页内媒体列表，一键入库
-- **解析**：拖链接到 FAB / 面板，或剪贴板解析 → `POST /api/collect/probe`，再选格式下载
-- **工具条**：整页截图 / 区域截图 / 保存页面（剪藏） / 保存选中（摘录）
-- **选区气泡**：划选文字后出现「摘录」，走 `POST /api/assets/texts`
+- **拖移**：按住顶栏空白拖动；**缩放**：右下角手柄；**⌂** 复位；位置写入 `localStorage`
+- **类型 pill** = 换视图，并清空勾选（与全选不再打架）
+- **筛选抽屉**：分辨率 / 大小可自定义短边与 KB；默认隐藏小图
+- **单击**勾选，**双击**入库；主 CTA 仅「入库 n」
+- **工具 ▾**：截图 / 剪藏；「采集本页」在解析里的「解析本页」
 
 ## 通信
 
@@ -43,6 +49,3 @@ window.__HDM_MOUNT_SNIFF_OVERLAY__(label)
 |------|-------------|
 | 页 → 主窗 | `resource-sniffed`、`sniff-ingest-request`、`sniff-probe-request`、`capture-*-request`、`clip-request`、`capture-rpc-reply` |
 | 主窗 → 页 | `eval_in_webview` → `__HDM_*_RESULT__` / `__HDM_CAPTURE_RPC__` / `__HDM_TOOL_RESULT__` |
-
-图片 / `route=import` → `POST /api/import/url`；其余 → `POST /api/collect/tasks`（可带 `format_id`）。  
-截图 → `POST /api/assets/screenshots`；剪藏 → `POST /api/assets/clips`。

@@ -2,4 +2,5 @@
 // 纯组件（无业务语义）放 packages；只服务单个页面的放该页面 `_/`。
 
 export { ModuleHeader } from "./ModuleHeader";
+export { NotificationBell } from "./NotificationBell";
 export { WindowControls } from "./WindowControls";

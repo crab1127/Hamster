@@ -38,34 +38,17 @@ const MAX_HOST_SCAN = 4_000;
  */
 const IMPORTABLE_IMAGE = /\.(jpe?g|png|webp|gif|bmp|tiff?)(?:@[^/]*)?$/i;
 
-/**
- * 能列出来但入不了库的位图（迭代 23 / D-078）。
- *
- * AVIF / HEIC 现在到处都是，直接丢弃等于让用户以为扩展漏了；列出来、标「不可入库」，
- * 勾选时禁用并说明原因，比静默吞掉诚实。
- */
-const UNIMPORTABLE_IMAGE = /\.(avif|heic|heif)(?:@[^/]*)?$/i;
-
-/** 矢量图 / 站点图标：没有素材价值，丢弃并计入「不支持格式」。 */
-const DROPPED_IMAGE = /\.(svg|ico)(?:@[^/]*)?$/i;
-
-/** `<source type>` 声明为矢量 / 图标的，即使 URL 后缀不可信也要跳过。 */
-const DROPPED_SOURCE_TYPES = new Set(["image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon"]);
-
 /** 懒加载站点的真实地址常放这几个属性里。 */
 const LAZY_ATTRS = ["data-src", "data-original", "data-lazy-src", "data-url"] as const;
 
 type SkipKey = keyof MediaSkipped;
-type Resolved = { url: string; unimportable?: boolean } | { skip: SkipKey };
+type Resolved = { url: string } | { skip: SkipKey };
 
 /**
  * 把元素上的地址解析成绝对 http(s) URL。
- *
- * `checkImage` 时按后缀剔除服务端解不了的格式；后缀不可信的站点（CDN 无扩展名）
- * 仍然放行——真正的判定在服务端解析魔数，这里只是提前止损。
- * AVIF / HEIC 不再算「解不了」：放行但标 `unimportable`（D-078）。
+ * AVIF / HEIC / SVG / ICO 均可入库，这里不再按后缀剔除。
  */
-function resolveUrl(raw: string | null | undefined, checkImage = false): Resolved {
+function resolveUrl(raw: string | null | undefined, _checkImage = false): Resolved {
   const value = raw?.trim();
   if (!value) {
     return { skip: "other" };
@@ -87,13 +70,7 @@ function resolveUrl(raw: string | null | undefined, checkImage = false): Resolve
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { skip: "other" };
   }
-  if (checkImage && DROPPED_IMAGE.test(parsed.pathname)) {
-    return { skip: "unsupported" };
-  }
-  return {
-    url: parsed.href,
-    unimportable: checkImage && UNIMPORTABLE_IMAGE.test(parsed.pathname),
-  };
+  return { url: parsed.href };
 }
 
 interface SrcsetCandidate {
@@ -102,13 +79,10 @@ interface SrcsetCandidate {
   weight: number;
   /** 只有 `w` 描述符才给得出真实像素宽度（`x` 只说明密度）。 */
   width: number | null;
-  /** AVIF / SVG 之类服务端解不了的候选，挑原图时必须跳过。 */
-  rejected: boolean;
 }
 
 interface SrcsetGroup {
   srcset: string | null | undefined;
-  /** 这一组来自哪个 `<source type="...">`，用于提前剔除 AVIF 等格式。 */
   types?: string[];
 }
 
@@ -117,8 +91,6 @@ function parseSrcset(group: SrcsetGroup): SrcsetCandidate[] {
     return [];
   }
 
-  const types = (group.types ?? []).map((type) => type.trim().toLowerCase());
-  const typeRejected = types.some((type) => DROPPED_SOURCE_TYPES.has(type));
   const candidates: SrcsetCandidate[] = [];
   for (const raw of group.srcset.split(",")) {
     const part = raw.trim();
@@ -132,15 +104,6 @@ function parseSrcset(group: SrcsetGroup): SrcsetCandidate[] {
       continue;
     }
 
-    let rejected = typeRejected;
-    try {
-      const pathname = new URL(url, document.baseURI).pathname;
-      // AVIF / HEIC 也标成「次选」：能选到 WebP / JPEG 就别选它（服务端解不了）。
-      rejected ||= DROPPED_IMAGE.test(pathname) || UNIMPORTABLE_IMAGE.test(pathname);
-    } catch {
-      // 解析失败的地址留给下面的 resolveUrl 统一跳过。
-    }
-
     const descriptor = space === -1 ? "" : part.slice(space).trim();
     const width = /^(\d+(?:\.\d+)?)w$/i.exec(descriptor);
     const density = /^(\d+(?:\.\d+)?)x$/i.exec(descriptor);
@@ -148,26 +111,16 @@ function parseSrcset(group: SrcsetGroup): SrcsetCandidate[] {
       url,
       weight: width ? Number(width[1]) * 1000 : density ? Number(density[1]) : 1,
       width: width ? Math.round(Number(width[1])) : null,
-      rejected,
     });
   }
   return candidates;
 }
 
-/**
- * 从多组 srcset 里挑最大的**可入库**候选。
- *
- * `<picture>` 的分支通常只是格式不同、内容一样；浏览器（Chrome / Edge）会把
- * `<source type="image/avif">` 排在前面并实际加载它，但服务端解不了 AVIF。
- * 这里不能跟着 `currentSrc` 走，必须往后找 WebP / JPEG 分支。
- */
+/** 从多组 srcset 里挑最大的候选（含 AVIF / SVG）。 */
 function bestOfSrcset(...groups: SrcsetGroup[]): SrcsetCandidate | null {
   let best: SrcsetCandidate | null = null;
   for (const group of groups) {
     for (const candidate of parseSrcset(group)) {
-      if (candidate.rejected) {
-        continue;
-      }
       if (!best || candidate.weight > best.weight) {
         best = candidate;
       }
@@ -249,24 +202,10 @@ function aspectRatio(img: HTMLImageElement): number | null {
 function readImage(img: HTMLImageElement, skipped: MediaSkipped): MediaItem | null {
   // 懒加载占位图（1×1 gif / 透明图）的 currentSrc 是假的，此时才去读 data-src。
   const lazy = img.naturalWidth <= 1;
-  const rawSrc = img.getAttribute("src");
   const displayedSrc = img.currentSrc || img.src;
-  const displayed = resolveUrl(displayedSrc, true);
-  // 预览用原地址：AVIF 虽然不能入库，浏览器能显示，侧栏缩略图不该跟着变空。
-  const preview = resolveUrl(displayedSrc);
-  const displayedUrl = "url" in preview ? preview.url : null;
-  const lazyResolved = lazy ? resolveUrl(lazySource(img), true) : null;
-  const srcResolved = resolveUrl(rawSrc, true);
-
-  // B 站首页的 `<picture>` 把 AVIF 放第一，currentSrc 也指向它；服务端解不了，
-  // 这时退回 `img[src]` 指向的 JPEG / WebP，而不是把整张封面丢掉。
-  const displayedUnusable =
-    ("skip" in displayed && displayed.skip === "unsupported") ||
-    ("url" in displayed && displayed.unimportable === true);
-  const fallbackSrcUrl =
-    displayedUnusable && "url" in srcResolved && srcResolved.unimportable !== true
-      ? srcResolved.url
-      : null;
+  const displayed = resolveUrl(displayedSrc);
+  const displayedUrl = "url" in displayed ? displayed.url : null;
+  const lazyResolved = lazy ? resolveUrl(lazySource(img)) : null;
 
   const srcset = bestOfSrcset(
     { srcset: img.getAttribute("srcset") },
@@ -274,25 +213,21 @@ function readImage(img: HTMLImageElement, skipped: MediaSkipped): MediaItem | nu
     { srcset: lazy ? img.getAttribute("data-srcset") : null },
   );
 
-  // 优先级：外层原图链接 → srcset 最大候选 → 懒加载真实地址 → img[src] 兜底 → 当前显示的那张。
+  // 优先级：外层原图链接 → srcset 最大候选 → 懒加载真实地址 → 当前显示的那张。
   const candidates: { raw: string | null | undefined; width: number | null }[] = [
     { raw: anchorImageHref(img), width: null },
     { raw: srcset?.url, width: srcset?.width ?? null },
     { raw: lazy ? lazySource(img) : null, width: null },
-    { raw: fallbackSrcUrl, width: null },
     { raw: displayedSrc, width: null },
   ];
 
   let target: string | null = null;
   let targetWidth: number | null = null;
-  let targetUnimportable = false;
   for (const candidate of candidates) {
-    const resolved = resolveUrl(candidate.raw, true);
+    const resolved = resolveUrl(candidate.raw);
     if ("url" in resolved) {
       target = resolved.url;
       targetWidth = candidate.width;
-      // AVIF / HEIC：照样列出来，但入库按钮要禁用（D-078）。
-      targetUnimportable = resolved.unimportable === true;
       break;
     }
   }
@@ -312,9 +247,8 @@ function readImage(img: HTMLImageElement, skipped: MediaSkipped): MediaItem | nu
     const ratio = aspectRatio(img);
     width = targetWidth;
     height = ratio === null ? null : Math.round(targetWidth * ratio);
-  } else if (target === displayedUrl || (fallbackSrcUrl !== null && target === fallbackSrcUrl)) {
+  } else if (target === displayedUrl) {
     // 没有 srcset 描述符：naturalWidth 就是文件尺寸；没加载完（0）就退回布局尺寸。
-    // currentSrc 是 AVIF 时，naturalWidth 描述的仍是同一张封面，可以照用。
     [width, height] = measure(img, img.naturalWidth, img.naturalHeight);
   }
 
@@ -334,7 +268,7 @@ function readImage(img: HTMLImageElement, skipped: MediaSkipped): MediaItem | nu
     // 内容脚本拿不到响应头，MIME 只能留给网络嗅探补。
     mime: null,
     source: "dom",
-    importable: !targetUnimportable,
+    importable: true,
     pageUrl: location.href,
   };
 }

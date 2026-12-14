@@ -109,11 +109,19 @@ pub const ASSET_CLIPS_PATH: &str = "/api/assets/clips";
 /// 网页截图：请求体是 PNG 原始字节，元信息走 query（迭代 25）。
 pub const ASSET_SCREENSHOTS_PATH: &str = "/api/assets/screenshots";
 
-// ============ 任务中心（迭代 28 / D-084） ============
-// 把下载 / 扫描 / 分析 / 模型 / 工具五类后台任务聚合成一份视图。
+// ============ 任务中心（迭代 28 / D-084，后收窄为下载/模型/工具） ============
 pub const TASKS_PATH: &str = "/api/tasks";
 pub const TASK_CANCEL_PATH: &str = "/api/tasks/{source}/{id}/cancel";
 pub const TASK_RETRY_PATH: &str = "/api/tasks/{source}/{id}/retry";
+pub const TASK_PAUSE_PATH: &str = "/api/tasks/{source}/{id}/pause";
+pub const TASK_RESUME_PATH: &str = "/api/tasks/{source}/{id}/resume";
+pub const TASK_REMOVE_PATH: &str = "/api/tasks/{source}/{id}";
+
+// ============ 通知（扫描 / 分析失败等） ============
+pub const NOTIFICATIONS_PATH: &str = "/api/notifications";
+pub const NOTIFICATIONS_READ_ALL_PATH: &str = "/api/notifications/read-all";
+pub const NOTIFICATION_READ_PATH: &str = "/api/notifications/{id}/read";
+pub const NOTIFICATION_BY_ID_PATH: &str = "/api/notifications/{id}";
 
 // ============ 搜索 ============
 pub const SEARCH_PATH: &str = "/api/search";

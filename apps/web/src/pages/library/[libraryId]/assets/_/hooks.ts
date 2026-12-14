@@ -18,6 +18,7 @@ import type {
   TagDTO,
   VirtualFolderNodeDTO,
   WatchRootDTO,
+  WatchSubfolderDTO,
 } from "@/api/types";
 
 /** 一页 100 条：契合虚拟滚动，也让 `page_size` 远低于服务端上限 200。 */
@@ -110,6 +111,19 @@ export function useWatchRoots() {
   return useQuery<WatchRootDTO[]>({
     queryKey: queryKeys.watchRoots(),
     queryFn: watchRootsApi.list,
+    staleTime: 30_000,
+  });
+}
+
+/**
+ * 监控根下某一层的已入库子目录（文件夹页上方的文件夹卡片区用）。
+ * 与侧栏 FolderTree 共用同一个 queryKey，展开树后进页面不重复请求。
+ */
+export function useWatchSubfolders(rootId: string | undefined, rel: string | undefined) {
+  return useQuery<WatchSubfolderDTO[]>({
+    queryKey: [...queryKeys.watchRoots(), "sub", rootId ?? "", rel ?? ""],
+    queryFn: () => watchRootsApi.subfolders(rootId as string, rel || undefined),
+    enabled: Boolean(rootId),
     staleTime: 30_000,
   });
 }

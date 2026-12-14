@@ -1,5 +1,5 @@
-import { cn } from "cn";
-import type { ReactNode } from "react";
+import { cn } from "cn"
+import type { ReactNode } from "react"
 /**
  * 各模块顶栏：与侧栏同色、无分割线；右侧挂窗口控件（仅桌面端显示）。
  *
@@ -10,14 +10,17 @@ export function ModuleHeader({
   children,
   className,
 }: {
-  title?: ReactNode;
-  children?: ReactNode;
-  className?: string;
+  title?: ReactNode
+  children?: ReactNode
+  className?: string
 }) {
   return (
     <header
       data-tauri-drag-region="deep"
-      className={cn("flex h-9 shrink-0 select-none items-center gap-2 pr-36", className)}
+      className={cn(
+        "flex h-10 shrink-0 items-center gap-2 pr-44 select-none",
+        className
+      )}
     >
       {title && (
         <span className="flex min-w-0 shrink-0 items-center gap-1.5 truncate text-[12px] font-semibold tracking-tight">
@@ -26,5 +29,5 @@ export function ModuleHeader({
       )}
       {children}
     </header>
-  );
+  )
 }

@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use download::{filename_hint, Aria2Mode, Aria2Request};
 use model_runtime::{ProgressLine, ToolId};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -41,7 +42,14 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     }
 
     let out_name = filename_hint(&row.url, row.title.as_deref());
-    let args = build_args(&task_dir, &out_name, &row.url);
+    let referer = svc.referer_of(&row.id);
+    let args = download::aria2_build_args(&Aria2Request {
+        dir: &task_dir,
+        out_name: &out_name,
+        url: &row.url,
+        referer: referer.as_deref(),
+        mode: Aria2Mode::Direct,
+    });
     let total_hint = probe_content_length(&row.url).await;
 
     let control = svc.control_for(&row.id);
@@ -159,93 +167,8 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     }
 }
 
-fn build_args(dir: &Path, out_name: &str, url: &str) -> Vec<String> {
-    let dir = strip_unc_prefix(dir);
-    vec![
-        format!("--dir={}", dir.display()),
-        format!("--out={out_name}"),
-        "--continue=true".to_string(),
-        "--max-connection-per-server=8".to_string(),
-        "--split=8".to_string(),
-        "--min-split-size=1M".to_string(),
-        "--file-allocation=none".to_string(),
-        "--retry-wait=2".to_string(),
-        "--max-tries=5".to_string(),
-        "--console-log-level=error".to_string(),
-        "--summary-interval=0".to_string(),
-        url.to_string(),
-    ]
-}
-
-/// MinGW 编译的 aria2c 解析不了 `\\?\` 前缀（rayburst 同坑）。
-fn strip_unc_prefix(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(stripped)
-    } else {
-        path.to_path_buf()
-    }
-}
-
-fn filename_hint(url: &str, title: Option<&str>) -> String {
-    if let Some(title) = title.map(str::trim).filter(|value| !value.is_empty()) {
-        let sanitized = sanitize_filename(title);
-        if !sanitized.is_empty() && sanitized != "_" {
-            if Path::new(&sanitized).extension().is_none() {
-                if let Some(ext) = url_extension(url) {
-                    return format!("{sanitized}.{ext}");
-                }
-            }
-            return sanitized;
-        }
-    }
-
-    if let Some(name) = url_basename(url) {
-        let sanitized = sanitize_filename(&name);
-        if !sanitized.is_empty() && sanitized != "_" {
-            return sanitized;
-        }
-    }
-    "download.bin".to_string()
-}
-
-fn url_basename(url: &str) -> Option<String> {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let name = path.rsplit('/').next().unwrap_or("");
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_string())
-    }
-}
-
-fn url_extension(url: &str) -> Option<String> {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase())
-}
-
-fn sanitize_filename(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => out.push('_'),
-            c if c.is_control() => out.push('_'),
-            c => out.push(c),
-        }
-    }
-    let trimmed = out.trim().trim_matches('.');
-    if trimmed.is_empty() {
-        "_".to_string()
-    } else {
-        trimmed.chars().take(180).collect()
-    }
-}
-
 /// 轻量 HEAD 拿 Content-Length；失败就返回 None，进度仍可显示已下载字节。
-async fn probe_content_length(url: &str) -> Option<u64> {
+pub async fn probe_content_length(url: &str) -> Option<u64> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(10))
@@ -265,8 +188,6 @@ async fn poll_bytes(dir: &Path, preferred: &str, total_hint: Option<u64>) -> Opt
     // 分段未合并时可能只有 `.aria2` / 临时碎片；也把目录里非控制文件算上。
     if done == 0 {
         done = dir_download_bytes(dir).await;
-    } else {
-        // 主文件 + 同名 `.aria2` 控制文件不算进进度（那是元数据）。
     }
     if done == 0 {
         return None;
@@ -357,25 +278,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_unc_prefix_on_windows_paths() {
-        let path = PathBuf::from(r"\\?\D:\data\downloads\task");
-        assert_eq!(
-            strip_unc_prefix(&path),
-            PathBuf::from(r"D:\data\downloads\task")
-        );
-        let normal = PathBuf::from(r"D:\data\downloads\task");
-        assert_eq!(strip_unc_prefix(&normal), normal);
-    }
-
-    #[test]
     fn filename_from_url_keeps_extension() {
         let name = filename_hint("https://cdn.example.com/files/a%20b.pdf?x=1", None);
         assert!(name.ends_with(".pdf"), "{name}");
         assert!(!name.contains('?'));
-    }
-
-    #[test]
-    fn sanitize_replaces_illegal_chars() {
-        assert_eq!(sanitize_filename("a/b:c*.txt"), "a_b_c_.txt");
     }
 }

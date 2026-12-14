@@ -66,6 +66,7 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
         .merge(crate::local_tools::router())
         .merge(crate::assets::collect::router())
         .merge(crate::assets::routes::tasks_router())
+        .merge(crate::assets::notifications::router())
         .merge(library_routes)
         .with_state(state.clone());
 

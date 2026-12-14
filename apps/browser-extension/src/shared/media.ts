@@ -78,7 +78,7 @@ export interface NetworkSnapshot {
 export interface MediaSkipped {
   /** `blob:` 等页面内联流（MSE / 播放器自己拼的流），服务端拿不到地址。 */
   inline: number;
-  /** svg / avif / ico 等没有解码器、不该当素材入库的格式。 */
+  /** 历史字段：曾统计「服务端解不了」的格式；现已可入库，通常为 0。 */
   unsupported: number;
   /** 其它：`data:`、相对地址解析失败、空 src。 */
   other: number;
@@ -125,27 +125,18 @@ export function canonicalUrl(url: string): string {
 }
 
 /**
- * 服务端有解码器的图片格式（`assets/import.rs::detect_image`），与 `content/sniff.ts` 同源。
+ * 可入库的图片后缀（与服务端 `import::detect_image` / 缩略图清单对齐）。
  *
- * 后缀允许再跟一段 `@...`（B 站图床的裁剪标记，如 `cover.jpg@672w_378h_1c_!web-home-common-cover`）。
- * 这种 URL 没有“以图片扩展名结尾”，但内容确实是可解码的 JPEG。
+ * 后缀允许再跟一段 `@...`（B 站图床裁剪标记）。
  */
-const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|tiff?)(?:@[^/]*)?$/i;
-
-/**
- * 能列出来但**入不了库**的图片格式（迭代 23 / D-078）。
- *
- * AVIF / HEIC 现在到处都是（B 站、知乎、小红书），直接丢弃等于让用户以为扩展漏了；
- * 列出来、标「不可入库」、禁用勾选，比静默吞掉诚实。
- */
-const UNIMPORTABLE_EXT = /\.(avif|heic|heif)(?:@[^/]*)?$/i;
-
-/** 连显示价值都没有的：矢量图与站点图标，丢弃并计入「不支持格式」。 */
-const DROPPED_EXT = /\.(svg|ico)(?:@[^/]*)?$/i;
+const IMAGE_EXT =
+  /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif|ico|svg|tga|qoi)(?:@[^/]*)?$/i;
 
 /** 常见音视频后缀：网络嗅探拿不到 content-type 时靠它兜底。 */
-const VIDEO_EXT = /\.(mp4|m4v|webm|mov|mkv|avi|flv|mpe?g|m3u8|mpd)$/i;
-const AUDIO_EXT = /\.(mp3|m4a|aac|wav|ogg|oga|flac|opus|weba)$/i;
+const VIDEO_EXT =
+  /\.(mp4|m4v|webm|mov|mkv|avi|flv|mpe?g|m3u8|mpd|3gp|ogv|asf|m2ts|mts|vob|f4v|wmv)$/i;
+const AUDIO_EXT =
+  /\.(mp3|m4a|aac|wav|ogg|oga|flac|opus|weba|wma|aiff?|ac3|midi?)$/i;
 
 /** HLS / DASH 的分片：一页能拉几百个，单独列出来只会把列表淹没。 */
 const SEGMENT_EXT = /\.(ts|m4s)$/i;
@@ -158,11 +149,7 @@ export function kindFromUrl(url: string): MediaKind | null {
   } catch {
     return null;
   }
-  if (DROPPED_EXT.test(pathname)) {
-    return null;
-  }
-  // AVIF / HEIC 是图片，只是服务端解不了——类型照给，`importable` 另外标。
-  if (IMAGE_EXT.test(pathname) || UNIMPORTABLE_EXT.test(pathname)) {
+  if (IMAGE_EXT.test(pathname)) {
     return "image";
   }
   if (VIDEO_EXT.test(pathname)) {
@@ -194,10 +181,6 @@ export function kindFromMime(mime: string | null): MediaKind | null {
     default:
       break;
   }
-  // 矢量图与图标没有素材价值，直接丢；AVIF / HEIC 是图片，类型照给（能不能入库另说）。
-  if (DROPPED_ESSENCE.has(essence)) {
-    return null;
-  }
   if (essence.startsWith("image/")) {
     return "image";
   }
@@ -214,26 +197,12 @@ function essenceOf(mime: string): string {
   return mime.split(";")[0]?.trim().toLowerCase() ?? "";
 }
 
-/** 矢量图 / 图标：丢弃。 */
-const DROPPED_ESSENCE = new Set(["image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon"]);
-
-/** 服务端没有解码器的位图：列出来但标不可入库（D-078）。 */
-const UNIMPORTABLE_ESSENCE = new Set(["image/avif", "image/heic", "image/heif"]);
-
 /**
- * 能不能入库：AVIF / HEIC 会被服务端 422 拒掉。
- *
- * 两路都要判：URL 后缀（`kindFromUrl` 认得出）与响应头 MIME（无后缀 CDN 只有它）。
+ * 历史 API：服务端已支持 AVIF/HEIC/SVG/ICO，一律视为可入库。
+ * 保留函数以免调用方大面积改动。
  */
-export function isUnimportableImage(url: string, mime: string | null): boolean {
-  if (mime !== null && UNIMPORTABLE_ESSENCE.has(essenceOf(mime))) {
-    return true;
-  }
-  try {
-    return UNIMPORTABLE_EXT.test(new URL(url).pathname);
-  } catch {
-    return false;
-  }
+export function isUnimportableImage(_url: string, _mime: string | null): boolean {
+  return false;
 }
 
 /**
@@ -297,12 +266,9 @@ export function kindFromResource(url: string, initiatorType?: string): MediaKind
 }
 
 /** 矢量图 / 图标：连列出都不值得。 */
-export function isDroppedMediaUrl(url: string): boolean {
-  try {
-    return DROPPED_EXT.test(new URL(url).pathname);
-  } catch {
-    return false;
-  }
+/** 历史 API：SVG/ICO 已可入库，不再按 URL 丢弃。 */
+export function isDroppedMediaUrl(_url: string): boolean {
+  return false;
 }
 
 /**

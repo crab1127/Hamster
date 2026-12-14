@@ -32,11 +32,18 @@ pub enum MediaKind {
 /// 扩展名清单是**唯一事实源**：`media_kind` 与「历史素材元数据回填」的 SQL 都引用它。
 ///
 /// 回填要挑出「视频/音频但缺 duration」的素材，把清单抄进 SQL 里迟早会漂移。
-pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"];
-pub const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "mkv", "avi", "webm", "flv", "ts", "wmv", "mpg", "mpeg",
+pub const IMAGE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "avif", "heic", "heif", "ico",
+    "svg", "tga", "dds", "hdr", "exr", "qoi", "pnm",
 ];
-pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"];
+pub const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "mkv", "avi", "webm", "flv", "ts", "wmv", "mpg", "mpeg", "3gp", "ogv",
+    "asf", "m2ts", "mts", "vob", "f4v",
+];
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "aiff", "aif", "ac3", "weba", "oga",
+    "mid", "midi",
+];
 
 /// 这个扩展名**有真实缩略图来源**吗。
 ///
@@ -241,7 +248,15 @@ async fn extract_still(
                 "1",
             ]);
         }
-        _ => return Err(ThumbnailError::UnsupportedFormat),
+        // 静图回落：AVIF / HEIC / 部分 SVG 等 `image` 解不开的格式。
+        MediaKind::Image => {
+            command
+                .arg("-i")
+                .arg(source)
+                .args(["-frames:v", "1"])
+                .args(["-vf", "scale=min(512\\,iw):-2"]);
+        }
+        MediaKind::Other => return Err(ThumbnailError::UnsupportedFormat),
     }
 
     command
@@ -292,14 +307,41 @@ pub async fn generate_all(
 
     match kind {
         MediaKind::Image => {
-            let source = source.to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                from_still_image(&source, &asset_id, &preview_dir)
-            })
-            .await
-            .map_err(|error| {
-                ThumbnailError::Internal(anyhow::anyhow!("缩略图任务 panic: {error}"))
-            })?
+            let source_owned = source.to_path_buf();
+            let direct = {
+                let source = source_owned.clone();
+                let asset_id = asset_id.clone();
+                let preview_dir = preview_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    from_still_image(&source, &asset_id, &preview_dir)
+                })
+                .await
+                .map_err(|error| {
+                    ThumbnailError::Internal(anyhow::anyhow!("缩略图任务 panic: {error}"))
+                })?
+            };
+            match direct {
+                Ok(set) => Ok(set),
+                // AVIF / HEIC / 部分 SVG：`image` 解不开时用 ffmpeg 转一帧再压 WebP。
+                Err(_) => {
+                    let ffmpeg = ffmpeg.ok_or(ThumbnailError::FfmpegUnavailable)?;
+                    let frame = extract_still(&ffmpeg, &source_owned, MediaKind::Image).await?;
+                    let frame_for_task = frame.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        from_still_image(&frame_for_task, &asset_id, &preview_dir)
+                    })
+                    .await
+                    .map_err(|error| {
+                        ThumbnailError::Internal(anyhow::anyhow!("缩略图任务 panic: {error}"))
+                    });
+                    let _ = tokio::fs::remove_file(&frame).await;
+                    if let Some(parent) = frame.parent() {
+                        let _ = tokio::fs::remove_dir(parent).await;
+                    }
+                    // ffmpeg 转出来的尺寸可当作源尺寸写回（比没有强）。
+                    result?
+                }
+            }
         }
         MediaKind::Video | MediaKind::Audio => {
             let ffmpeg = ffmpeg.ok_or(ThumbnailError::FfmpegUnavailable)?;

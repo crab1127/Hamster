@@ -83,6 +83,7 @@ function speedText(task: DownloadTaskDTO): string | undefined {
 
 function engineLabel(task: DownloadTaskDTO): string | undefined {
   if (task.engine === "aria2") return "直链";
+  if (task.engine === "http") return "HTTP";
   if (task.engine === "gallerydl") return "图集";
   if (task.engine === "ytdlp" || !task.engine) return "yt-dlp";
   return task.engine;

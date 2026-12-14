@@ -5,27 +5,51 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  bestSelector,
+  classifyDropUrl,
   emit,
-  formatDuration,
-  formatSize,
-  hash,
-  hostOf,
+  fileNameFromUrl,
+  readDroppedText,
   readDroppedUrl,
 } from "./bridge";
 import { extractClip } from "./clip";
+import {
+  countByKindWithFilters,
+  filterMedia,
+  isTiny,
+  sortMedia,
+} from "./filter";
+import { FilterBar, FilterEmpty } from "./FilterBar";
+import { MediaCard } from "./MediaCard";
+import {
+  clampGeometry,
+  defaultGeometry,
+  loadGeometry,
+  saveGeometry,
+  type PanelGeometry,
+} from "./panelGeometry";
+import {
+  applyProbeResult,
+  beginProbeRequest,
+  ProbePanel,
+  usePendingProbeCount,
+  useProbeCount,
+} from "./ProbePanel";
 import { startSniffer } from "./sniff";
-import type {
-  IngestStatus,
-  ProbeEntry,
-  ProbeResultView,
-  SniffKind,
-  SniffedItem,
+import {
+  DEFAULT_FILTER,
+  selectionScopeKey,
+  type IngestState,
+  type MediaFilter,
+  type ProbeEntry,
+  type ProbeResultView,
+  type SniffedItem,
+  type SortKey,
 } from "./types";
 
-const MAX_PROBE = 12;
+const IDLE: IngestState = { phase: "idle" };
 
 type Mode = "sniff" | "probe";
 
@@ -42,50 +66,158 @@ export function App({ label }: AppProps) {
   const [mode, setMode] = useState<Mode>("sniff");
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<SniffedItem[]>([]);
-  const [status, setStatus] = useState<Record<string, IngestStatus>>({});
-  const [probes, setProbes] = useState<ProbeEntry[]>([]);
-  const [filter, setFilter] = useState<SniffKind | "all">("all");
+  const [status, setStatus] = useState<Record<string, IngestState>>({});
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [filter, setFilter] = useState<MediaFilter>(DEFAULT_FILTER);
+  const [sort, setSort] = useState<SortKey>("default");
+  const [filterDrawer, setFilterDrawer] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [fabDragOver, setFabDragOver] = useState(false);
   const [panelDragOver, setPanelDragOver] = useState(false);
   const [toolBusy, setToolBusy] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [selBubble, setSelBubble] = useState<{
     text: string;
     x: number;
     y: number;
   } | null>(null);
+  const [geom, setGeom] = useState<PanelGeometry>(() => loadGeometry());
+  const [moving, setMoving] = useState<"drag" | "resize" | null>(null);
+
   const stopSniffRef = useRef<(() => void) | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scopeRef = useRef(selectionScopeKey(filter, sort));
+  const geomRef = useRef(geom);
+  const moveRef = useRef<{
+    mode: "drag" | "resize";
+    startX: number;
+    startY: number;
+    origin: PanelGeometry;
+  } | null>(null);
+
+  const probeCount = useProbeCount();
+  const pendingProbe = usePendingProbeCount();
+
+  const pageUrl = typeof location !== "undefined" ? location.href : "";
+  const pageTitle = typeof document !== "undefined" ? document.title : "";
+
+  useEffect(() => {
+    geomRef.current = geom;
+  }, [geom]);
+
+  // 视图/筛选变化 → 清空选中（解决全选与类型切换冲突）。
+  useEffect(() => {
+    const next = selectionScopeKey(filter, sort);
+    if (scopeRef.current !== next) {
+      scopeRef.current = next;
+      setSelected(new Set());
+    }
+  }, [filter, sort]);
+
+  // 窗口变化时把面板夹回可视区。
+  useEffect(() => {
+    const onResize = () => setGeom((g) => clampGeometry(g));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const persistGeom = useCallback((next: PanelGeometry) => {
+    const clamped = clampGeometry(next);
+    setGeom(clamped);
+    saveGeometry(clamped);
+  }, []);
+
+  const resetGeom = useCallback(() => {
+    persistGeom(defaultGeometry());
+  }, [persistGeom]);
+
+  const onHeadPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest(".head-actions")) return;
+    e.preventDefault();
+    moveRef.current = {
+      mode: "drag",
+      startX: e.clientX,
+      startY: e.clientY,
+      origin: { ...geomRef.current },
+    };
+    setMoving("drag");
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const onResizePointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveRef.current = {
+      mode: "resize",
+      startX: e.clientX,
+      startY: e.clientY,
+      origin: { ...geomRef.current },
+    };
+    setMoving("resize");
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const onMovePointerMove = (e: ReactPointerEvent) => {
+    const sess = moveRef.current;
+    if (!sess) return;
+    const dx = e.clientX - sess.startX;
+    const dy = e.clientY - sess.startY;
+    if (sess.mode === "drag") {
+      setGeom(
+        clampGeometry({
+          ...sess.origin,
+          x: sess.origin.x + dx,
+          y: sess.origin.y + dy,
+        }),
+      );
+    } else {
+      setGeom(
+        clampGeometry({
+          ...sess.origin,
+          w: sess.origin.w + dx,
+          h: sess.origin.h + dy,
+        }),
+      );
+    }
+  };
+
+  const onMovePointerUp = (e: ReactPointerEvent) => {
+    if (!moveRef.current) return;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // already released
+    }
+    moveRef.current = null;
+    setMoving(null);
+    saveGeometry(geomRef.current);
+  };
 
   const requestProbe = useCallback(
     (url: string) => {
-      setProbes((prev) => {
-        const next = prev.filter((p) => p.url !== url);
-        next.unshift({
-          url,
-          state: "pending",
-          result: null,
-          error: null,
-          selector: "",
-        });
-        if (next.length > MAX_PROBE) next.length = MAX_PROBE;
-        return next;
-      });
+      beginProbeRequest(url, pageUrl);
       setMode("probe");
       setOpen(true);
+      setFilterDrawer(false);
+      setToolsOpen(false);
       emit("sniff-probe-request", {
         label,
         url,
-        pageUrl: location.href,
+        pageUrl,
       });
     },
-    [label],
+    [label, pageUrl],
   );
 
   const restartSniff = useCallback(() => {
     stopSniffRef.current?.();
     setItems([]);
     setStatus({});
+    setSelected(new Set());
     stopSniffRef.current = startSniffer((item) => {
       setItems((prev) => {
         if (prev.some((x) => x.url === item.url)) return prev;
@@ -119,40 +251,30 @@ export function App({ label }: AppProps) {
   useEffect(() => {
     window.__HDM_SNIFF_INGEST_RESULT__ = (payload) => {
       if (!payload?.url) return;
+      const message = payload.message?.trim() || undefined;
       setStatus((prev) => ({
         ...prev,
-        [payload.url]: payload.ok ? "done" : "error",
+        [payload.url]: payload.ok
+          ? { phase: "done", message }
+          : { phase: "error", message: message || "入库失败" },
       }));
+      if (!payload.ok) {
+        setBatchBusy(false);
+        showToast(false, message || "入库失败");
+      } else if (message) {
+        showToast(true, message);
+      }
     };
     window.__HDM_SNIFF_PROBE_RESULT__ = (payload) => {
       if (!payload?.url) return;
-      setProbes((prev) => {
-        const idx = prev.findIndex((p) => p.url === payload.url);
-        if (idx < 0) return prev;
-        const next = [...prev];
-        if (payload.ok && payload.result) {
-          const result = payload.result;
-          next[idx] = {
-            url: payload.url,
-            state: "ok",
-            result,
-            error: null,
-            selector: bestSelector(result),
-          };
-        } else {
-          next[idx] = {
-            ...next[idx]!,
-            state: "error",
-            result: null,
-            error: payload.message || "解析失败",
-          };
-        }
-        return next;
-      });
+      applyProbeResult(payload.url, payload);
     };
     window.__HDM_TOOL_RESULT__ = (payload) => {
       setToolBusy(false);
-      showToast(Boolean(payload?.ok), payload?.message || (payload?.ok ? "完成" : "失败"));
+      showToast(
+        Boolean(payload?.ok),
+        payload?.message || (payload?.ok ? "完成" : "失败"),
+      );
     };
     return () => {
       delete window.__HDM_SNIFF_INGEST_RESULT__;
@@ -163,22 +285,24 @@ export function App({ label }: AppProps) {
   }, [showToast]);
 
   const runPageCapture = () => {
+    setToolsOpen(false);
     setOpen(false);
     setToolBusy(true);
     emit("capture-page-request", {
       label,
-      pageUrl: location.href,
-      title: document.title,
+      pageUrl,
+      title: pageTitle,
     });
   };
 
   const runRegionCapture = () => {
+    setToolsOpen(false);
     setOpen(false);
     setToolBusy(true);
     emit("capture-region-request", {
       label,
-      pageUrl: location.href,
-      title: document.title,
+      pageUrl,
+      title: pageTitle,
     });
   };
 
@@ -188,12 +312,13 @@ export function App({ label }: AppProps) {
       showToast(false, extracted.error);
       return;
     }
+    setToolsOpen(false);
     setOpen(false);
     setToolBusy(true);
     emit("clip-request", {
       label,
-      pageUrl: location.href,
-      title: extracted.title || document.title,
+      pageUrl,
+      title: extracted.title || pageTitle,
       markdown: extracted.markdown,
       images: extracted.images,
     });
@@ -207,15 +332,16 @@ export function App({ label }: AppProps) {
         return;
       }
       setSelBubble(null);
+      setToolsOpen(false);
       setToolBusy(true);
       emit("text-request", {
         label,
-        pageUrl: location.href,
-        title: document.title,
+        pageUrl,
+        title: pageTitle,
         content,
       });
     },
-    [label, showToast],
+    [label, pageTitle, pageUrl, showToast],
   );
 
   const runSaveSelection = () => {
@@ -225,7 +351,6 @@ export function App({ label }: AppProps) {
 
   useEffect(() => {
     const onMouseUp = () => {
-      // 等浏览器把选区画完再量
       window.setTimeout(() => {
         const sel = window.getSelection();
         const text = sel?.toString().trim() ?? "";
@@ -233,16 +358,13 @@ export function App({ label }: AppProps) {
           setSelBubble(null);
           return;
         }
-        // 点在浮层里松开时不抢选区气泡
         const anchor = sel.anchorNode;
         if (anchor) {
           const el =
             anchor.nodeType === Node.ELEMENT_NODE
               ? (anchor as Element)
               : anchor.parentElement;
-          if (el?.closest?.("[data-hdm-sniff-overlay]")) {
-            return;
-          }
+          if (el?.closest?.("[data-hdm-sniff-overlay]")) return;
         }
         try {
           const rect = sel.getRangeAt(0).getBoundingClientRect();
@@ -297,15 +419,47 @@ export function App({ label }: AppProps) {
           e.stopPropagation();
           depth.n = 0;
           setOver(false);
-          const url = e.dataTransfer ? readDroppedUrl(e.dataTransfer) : null;
-          if (!url) return;
-          setOpen(true);
-          setMode("probe");
-          requestProbe(url);
+          if (!e.dataTransfer) return;
+          const url = readDroppedUrl(e.dataTransfer);
+          if (url) {
+            const kind = classifyDropUrl(url);
+            if (kind === "stream" || kind === "magnet" || kind === "torrent") {
+              showToast(
+                false,
+                kind === "stream"
+                  ? "流媒体分片请拖入页面链接到「解析」"
+                  : "种子/磁力下载尚未开启",
+              );
+              return;
+            }
+            if (kind === "image" || kind === "media") {
+              const itemType = kind === "image" ? "img" : "video";
+              setOpen(true);
+              setMode("sniff");
+              setStatus((prev) => ({
+                ...prev,
+                [url]: { phase: "running" },
+              }));
+              emit("sniff-ingest-request", {
+                label,
+                url,
+                type: itemType,
+                name: fileNameFromUrl(url),
+                pageUrl,
+              });
+              return;
+            }
+            setOpen(true);
+            setMode("probe");
+            requestProbe(url);
+            return;
+          }
+          const text = readDroppedText(e.dataTransfer);
+          if (text) saveSelectionText(text);
         },
       };
     },
-    [requestProbe],
+    [label, pageUrl, requestProbe, saveSelectionText, showToast],
   );
 
   const fabDrop = useMemo(
@@ -317,172 +471,340 @@ export function App({ label }: AppProps) {
     [makeDropHandlers],
   );
 
-  const visibleSniff = useMemo(() => {
-    if (filter === "all") return items;
-    return items.filter((i) => i.kind === filter);
-  }, [filter, items]);
+  const onMeasured = useCallback(
+    (url: string, width: number, height: number) => {
+      setItems((prev) =>
+        prev.map((item) =>
+          item.url === url &&
+          (item.width !== width || item.height !== height)
+            ? { ...item, width, height }
+            : item,
+        ),
+      );
+    },
+    [],
+  );
 
-  const badgeCount = mode === "probe" ? probes.length : items.length;
-  const pendingProbe = probes.filter((p) => p.state === "pending").length;
+  const viewCounts = useMemo(
+    () => countByKindWithFilters(items, filter),
+    [items, filter],
+  );
+  const tinyCount = useMemo(() => items.filter(isTiny).length, [items]);
+  const visible = useMemo(
+    () => sortMedia(filterMedia(items, filter), sort),
+    [items, filter, sort],
+  );
 
-  const pasteProbe = () => {
-    void navigator.clipboard
-      .readText()
-      .then((text) => {
-        const url = readDroppedUrl({
-          getData: (type: string) => (type === "text/plain" ? text : ""),
-        });
-        if (url) requestProbe(url);
-      })
-      .catch(() => {});
-  };
+  const visibleUrls = useMemo(
+    () =>
+      visible
+        .filter((item) => !/\.(m3u8|mpd|m4s|ts)(\?|$)/i.test(item.url))
+        .map((item) => item.url),
+    [visible],
+  );
+  const allVisibleSelected =
+    visibleUrls.length > 0 && visibleUrls.every((url) => selected.has(url));
+  const selectedCount = selected.size;
+  const doneCount = useMemo(
+    () => items.filter((i) => status[i.url]?.phase === "done").length,
+    [items, status],
+  );
 
-  const ingestSniff = (item: SniffedItem) => {
-    setStatus((prev) => ({ ...prev, [item.url]: "running" }));
-    emit("sniff-ingest-request", {
-      label,
-      url: item.url,
-      type: item.kind,
-      name: item.name,
-      pageUrl: item.pageUrl || location.href,
+  const toggleSelect = useCallback((url: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(url)) next.delete(url);
+      else next.add(url);
+      return next;
     });
-  };
+  }, []);
 
-  const ingestProbe = (entry: ProbeEntry, result: ProbeResultView) => {
-    setStatus((prev) => ({ ...prev, [entry.url]: "running" }));
-    emit("sniff-ingest-request", {
-      label,
-      url: result.canonical_url || entry.url,
-      type: result.route === "import" ? "img" : "video",
-      name: result.title,
-      pageUrl: location.href,
-      formatId: entry.selector || undefined,
-      thumbnailUrl: result.thumbnail_url || undefined,
-      probeRoute: result.route,
+  const selectMany = useCallback((urls: string[], checked: boolean) => {
+    setSelected(() => {
+      if (!checked) return new Set();
+      return new Set(urls);
     });
-  };
+  }, []);
+
+  const ingestOne = useCallback(
+    (item: SniffedItem) => {
+      if (classifyDropUrl(item.url) === "stream") {
+        showToast(false, "流媒体分片无法直下，请用页面链接在「解析」下载");
+        return;
+      }
+      setStatus((prev) => ({
+        ...prev,
+        [item.url]: { phase: "running" },
+      }));
+      emit("sniff-ingest-request", {
+        label,
+        url: item.url,
+        type: item.kind,
+        name: item.name,
+        pageUrl: item.pageUrl || pageUrl,
+      });
+    },
+    [label, pageUrl, showToast],
+  );
+
+  const importSelected = useCallback(() => {
+    const targets = items.filter((item) => {
+      if (!selected.has(item.url)) return false;
+      const phase = status[item.url]?.phase;
+      return phase !== "done" && phase !== "running";
+    });
+    if (!targets.length) return;
+    setBatchBusy(true);
+    for (const item of targets) ingestOne(item);
+    window.setTimeout(() => setBatchBusy(false), 400);
+  }, [ingestOne, items, selected, status]);
+
+  const ingestProbe = useCallback(
+    (entry: ProbeEntry, result: ProbeResultView) => {
+      setStatus((prev) => ({
+        ...prev,
+        [entry.url]: { phase: "running" },
+      }));
+      emit("sniff-ingest-request", {
+        label,
+        url: result.canonical_url || entry.url,
+        type: result.route === "import" ? "img" : "video",
+        name: result.title,
+        pageUrl,
+        formatId: entry.selector || undefined,
+        thumbnailUrl: result.thumbnail_url || undefined,
+        probeRoute: result.route,
+      });
+    },
+    [label, pageUrl],
+  );
+
+  const setFilterAndCloseConflict = useCallback((next: MediaFilter) => {
+    setFilter(next);
+  }, []);
+
+  const badgeCount = mode === "probe" ? probeCount : items.length;
+  const sniffing = mode === "sniff";
 
   return (
     <>
       <div
-        className={`panel${open ? " open" : ""}${panelDragOver ? " drag-over" : ""}`}
+        className={`panel${open ? " open" : ""}${panelDragOver ? " drag-over" : ""}${
+          moving === "drag" ? " dragging" : ""
+        }${moving === "resize" ? " resizing" : ""}`}
+        style={{
+          left: geom.x,
+          top: geom.y,
+          width: geom.w,
+          height: geom.h,
+        }}
         {...panelDrop}
       >
-        <div className="head">
-          <h1>{mode === "probe" ? "链接解析" : "资源嗅探"}</h1>
-          <button
-            type="button"
-            title="刷新"
-            onClick={() => {
-              if (mode === "sniff") restartSniff();
-            }}
-          >
-            ↻
-          </button>
-          <button type="button" title="关闭" onClick={() => setOpen(false)}>
-            ×
-          </button>
-        </div>
+        <header
+          className="head"
+          onPointerDown={onHeadPointerDown}
+          onPointerMove={onMovePointerMove}
+          onPointerUp={onMovePointerUp}
+          onPointerCancel={onMovePointerUp}
+        >
+          <div className="head-main">
+            <h1>MediaForge</h1>
+            <p className="page" title={pageUrl}>
+              {pageTitle || pageUrl || "当前页"}
+            </p>
+          </div>
+          <div className="head-actions">
+            {sniffing && (
+              <button
+                type="button"
+                title="重新嗅探"
+                onClick={() => restartSniff()}
+              >
+                ↻
+              </button>
+            )}
+            <button
+              type="button"
+              title="复位位置与大小"
+              onClick={resetGeom}
+            >
+              ⌂
+            </button>
+            <button
+              type="button"
+              title="关闭"
+              onClick={() => {
+                setOpen(false);
+                setToolsOpen(false);
+                setFilterDrawer(false);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        </header>
 
         <div className="tabs">
           <button
             type="button"
             className={mode === "sniff" ? "active" : undefined}
-            onClick={() => setMode("sniff")}
+            aria-pressed={mode === "sniff"}
+            onClick={() => {
+              setMode("sniff");
+              setToolsOpen(false);
+            }}
           >
             嗅探
           </button>
           <button
             type="button"
             className={mode === "probe" ? "active" : undefined}
-            onClick={() => setMode("probe")}
+            aria-pressed={mode === "probe"}
+            onClick={() => {
+              setMode("probe");
+              setFilterDrawer(false);
+              setToolsOpen(false);
+            }}
           >
             解析
           </button>
         </div>
 
-        {mode === "sniff" ? (
-          <div className="filters">
-            {(
-              [
-                ["all", "全部"],
-                ["img", "图片"],
-                ["video", "视频"],
-                ["audio", "音频"],
-              ] as const
-            ).map(([key, text]) => (
-              <button
-                key={key}
-                type="button"
-                className={filter === key ? "active" : undefined}
-                onClick={() => setFilter(key)}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <>
-            <div className="drop-hint">
-              把链接拖到按钮或本面板，或粘贴后点解析
-              <br />
-              <strong>支持视频页 / 直链</strong>
-            </div>
-            <div className="filters" style={{ border: "none" }}>
-              <button type="button" onClick={pasteProbe}>
-                从剪贴板解析
-              </button>
-              <button type="button" onClick={() => setProbes([])}>
-                清空
-              </button>
-            </div>
-          </>
+        {sniffing && items.length > 0 && (
+          <FilterBar
+            filter={filter}
+            onChange={setFilterAndCloseConflict}
+            sort={sort}
+            onSortChange={setSort}
+            counts={viewCounts}
+            tinyCount={tinyCount}
+            shown={visible.length}
+            selectedCount={selectedCount}
+            allVisibleSelected={allVisibleSelected}
+            batchBusy={batchBusy}
+            drawerOpen={filterDrawer}
+            onDrawerOpenChange={setFilterDrawer}
+            onSelectAll={(checked) => selectMany(visibleUrls, checked)}
+            onClearSelection={() => setSelected(new Set())}
+            onImportSelected={importSelected}
+          />
         )}
 
-        <div className="list">
-          {mode === "probe" ? (
-            <ProbeList
-              probes={probes}
-              status={status}
-              onSelector={(url, selector) =>
-                setProbes((prev) =>
-                  prev.map((p) => (p.url === url ? { ...p, selector } : p)),
-                )
-              }
-              onIngest={ingestProbe}
-              onRetry={requestProbe}
-            />
-          ) : (
-            <SniffList
-              rows={visibleSniff}
-              emptyAll={items.length === 0}
-              status={status}
-              onIngest={ingestSniff}
-            />
-          )}
-        </div>
+        {!sniffing ? (
+          <ProbePanel
+            pageUrl={pageUrl}
+            pageTitle={pageTitle}
+            status={status}
+            busy={batchBusy}
+            onRequestProbe={requestProbe}
+            onIngest={ingestProbe}
+          />
+        ) : (
+          <div className="body">
+            {items.length === 0 && (
+              <div className="empty">
+                <div className="title">这一页还没有嗅探到素材</div>
+                <p className="desc">
+                  稍等或点刷新；播放器内联流请切到「解析」点「解析本页」。
+                </p>
+              </div>
+            )}
 
-        <div className="tools">
-          <button type="button" disabled={toolBusy} onClick={runPageCapture}>
-            整页截图
-          </button>
-          <button type="button" disabled={toolBusy} onClick={runRegionCapture}>
-            区域截图
-          </button>
-          <button type="button" disabled={toolBusy} onClick={runClip}>
-            保存页面
-          </button>
-          <button type="button" disabled={toolBusy} onClick={runSaveSelection}>
-            保存选中
-          </button>
-        </div>
+            {items.length > 0 && visible.length === 0 && (
+              <FilterEmpty
+                onClear={() => {
+                  setFilter({ ...DEFAULT_FILTER, kind: filter.kind });
+                  setSort("default");
+                }}
+              />
+            )}
+
+            {visible.length > 0 && (
+              <ul className="grid">
+                {visible.map((item) => (
+                  <MediaCard
+                    key={item.url}
+                    item={item}
+                    selected={selected.has(item.url)}
+                    state={status[item.url] ?? IDLE}
+                    onToggle={toggleSelect}
+                    onIngest={ingestOne}
+                    measured={onMeasured}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        <footer className="foot">
+          <div className="foot-stats">
+            {sniffing
+              ? `共 ${items.length}${
+                  visible.length !== items.length
+                    ? ` · 显示 ${visible.length}`
+                    : ""
+                }${doneCount > 0 ? ` · 已入库 ${doneCount}` : ""}`
+              : `解析 ${probeCount}`}
+          </div>
+          <div className="foot-right">
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-expanded={toolsOpen}
+              onClick={() => setToolsOpen((v) => !v)}
+            >
+              工具 ▾
+            </button>
+            {toolsOpen && (
+              <div className="tools-menu" role="menu">
+                <button
+                  type="button"
+                  disabled={toolBusy}
+                  onClick={runPageCapture}
+                >
+                  整页截图
+                </button>
+                <button
+                  type="button"
+                  disabled={toolBusy}
+                  onClick={runRegionCapture}
+                >
+                  区域截图
+                </button>
+                <button type="button" disabled={toolBusy} onClick={runClip}>
+                  保存页面
+                </button>
+                <button
+                  type="button"
+                  disabled={toolBusy}
+                  onClick={runSaveSelection}
+                >
+                  保存选中
+                </button>
+              </div>
+            )}
+          </div>
+        </footer>
+
+        <div
+          className="resize-handle"
+          title="拖动调整大小"
+          onPointerDown={onResizePointerDown}
+          onPointerMove={onMovePointerMove}
+          onPointerUp={onMovePointerUp}
+          onPointerCancel={onMovePointerUp}
+        />
       </div>
 
       <button
         type="button"
         className={`fab${fabDragOver ? " drag-over" : ""}`}
         title="资源嗅探 / 拖入链接解析"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen((v) => !v);
+          setToolsOpen(false);
+        }}
         {...fabDrop}
       >
         <span>嗅</span>
@@ -507,226 +829,10 @@ export function App({ label }: AppProps) {
       ) : null}
 
       {toast ? (
-        <div className={`toast${toast.ok ? " ok" : " err"}`}>{toast.message}</div>
+        <div className={`toast${toast.ok ? " ok" : " err"}`}>
+          {toast.message}
+        </div>
       ) : null}
-    </>
-  );
-}
-
-function SniffList({
-  rows,
-  emptyAll,
-  status,
-  onIngest,
-}: {
-  rows: SniffedItem[];
-  emptyAll: boolean;
-  status: Record<string, IngestStatus>;
-  onIngest: (item: SniffedItem) => void;
-}) {
-  if (!rows.length) {
-    return (
-      <div className="empty">
-        {emptyAll ? (
-          <>
-            暂无嗅探到媒体资源，稍等或点刷新
-            <br />
-            也可切换到「解析」拖入链接
-          </>
-        ) : (
-          "当前筛选下没有项目"
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <>
-      {[...rows].reverse().map((item) => {
-        const st = status[item.url] ?? "idle";
-        const size = formatSize(item.size);
-        return (
-          <div key={item.url} className="item">
-            {item.kind === "img" ? (
-              <img
-                className="thumb"
-                src={item.url}
-                alt=""
-                loading="lazy"
-                referrerPolicy="no-referrer"
-              />
-            ) : (
-              <div className="thumb ph">{item.kind}</div>
-            )}
-            <div className="meta">
-              <div className="name" title={item.url}>
-                {item.name}
-              </div>
-              <div className="sub">
-                {item.kind}
-                {size ? ` · ${size}` : ""}
-              </div>
-            </div>
-            <div className="actions">
-              <button
-                type="button"
-                className={
-                  st === "done" ? "done" : st === "error" ? "err" : undefined
-                }
-                disabled={st === "running" || st === "done"}
-                onClick={() => onIngest(item)}
-              >
-                {st === "running"
-                  ? "…"
-                  : st === "done"
-                    ? "已入"
-                    : st === "error"
-                      ? "重试"
-                      : "入库"}
-              </button>
-            </div>
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
-function ProbeList({
-  probes,
-  status,
-  onSelector,
-  onIngest,
-  onRetry,
-}: {
-  probes: ProbeEntry[];
-  status: Record<string, IngestStatus>;
-  onSelector: (url: string, selector: string) => void;
-  onIngest: (entry: ProbeEntry, result: ProbeResultView) => void;
-  onRetry: (url: string) => void;
-}) {
-  if (!probes.length) {
-    return (
-      <div className="empty">
-        把链接拖到右下角按钮或本面板
-        <br />
-        也可点「从剪贴板解析」
-      </div>
-    );
-  }
-
-  return (
-    <>
-      {probes.map((entry) => {
-        const st = status[entry.url] ?? "idle";
-        const title =
-          entry.result?.title ||
-          (entry.state === "pending" ? "解析中…" : entry.url);
-        return (
-          <div key={entry.url} className="item probe">
-            {entry.result?.thumbnail_url ? (
-              <img
-                className="thumb"
-                src={entry.result.thumbnail_url}
-                alt=""
-                loading="lazy"
-                referrerPolicy="no-referrer"
-              />
-            ) : (
-              <div className="thumb ph">
-                {entry.state === "pending" ? "…" : entry.result?.kind || "link"}
-              </div>
-            )}
-            <div className="probe-body meta">
-              <div className="name" title={entry.url}>
-                {title}
-              </div>
-              <div className="sub">
-                {hostOf(entry.url)}
-                {entry.result?.duration_ms
-                  ? ` · ${formatDuration(entry.result.duration_ms)}`
-                  : ""}
-                {entry.result?.provider ? ` · ${entry.result.provider}` : ""}
-              </div>
-
-              {entry.state === "error" && entry.error ? (
-                <div className="err">{entry.error}</div>
-              ) : null}
-
-              {entry.state === "ok" && entry.result ? (
-                <>
-                  {(entry.result.formats?.length ?? 0) > 0 &&
-                    entry.result.route !== "import" && (
-                      <div className="format-list">
-                        {entry.result.formats.slice(0, 12).map((fmt) => (
-                          <label key={fmt.selector}>
-                            <input
-                              type="radio"
-                              name={`fmt-${hash(entry.url)}`}
-                              value={fmt.selector}
-                              checked={fmt.selector === entry.selector}
-                              onChange={() =>
-                                onSelector(entry.url, fmt.selector)
-                              }
-                            />
-                            {fmt.label || fmt.selector}
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  <div className="probe-actions">
-                    <button
-                      type="button"
-                      className={
-                        st === "done"
-                          ? "done"
-                          : st === "error"
-                            ? "err"
-                            : undefined
-                      }
-                      disabled={st === "running" || st === "done"}
-                      onClick={() => onIngest(entry, entry.result!)}
-                    >
-                      {st === "running"
-                        ? "处理中…"
-                        : st === "done"
-                          ? "已提交"
-                          : st === "error"
-                            ? "重试下载"
-                            : entry.result.route === "import"
-                              ? "入库图片"
-                              : "下载"}
-                    </button>
-                    <button
-                      type="button"
-                      style={{
-                        background: "transparent",
-                        border: "1px solid rgba(255,255,255,0.15)",
-                        color: "#9aa0a6",
-                      }}
-                      onClick={() => onRetry(entry.url)}
-                    >
-                      重新解析
-                    </button>
-                  </div>
-                </>
-              ) : null}
-
-              {entry.state === "error" ? (
-                <div className="probe-actions">
-                  <button
-                    type="button"
-                    className="err"
-                    onClick={() => onRetry(entry.url)}
-                  >
-                    重试
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        );
-      })}
     </>
   );
 }

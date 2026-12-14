@@ -21,6 +21,7 @@ import { TagPicker } from "@assets/_/tags/TagPicker";
 import { chunkIds } from "@/lib/batch";
 import { describeError } from "@/lib/errors";
 import { isDesktop, pickAssets } from "@/lib/desktop";
+import { useKeepAliveActive } from "@/router/keepAlive";
 
 interface SelectionBarProps {
   selectedIds: string[];
@@ -42,6 +43,8 @@ export function SelectionBar({
   onDone,
 }: SelectionBarProps) {
   const queryClient = useQueryClient();
+  // 被 keepAlive 藏到后台时不抢 Delete 键。
+  const keepAliveActive = useKeepAliveActive();
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -172,6 +175,7 @@ export function SelectionBar({
 
   // 选中状态下按 Delete 直接弹确认框；焦点在输入框里时不抢键。
   useEffect(() => {
+    if (!keepAliveActive) return;
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       const typing =
@@ -185,7 +189,7 @@ export function SelectionBar({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [keepAliveActive]);
 
   return (
     <footer className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-border bg-popover/95 px-3.5 py-2 text-xs shadow-float backdrop-blur-md">

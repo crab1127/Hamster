@@ -309,9 +309,15 @@ pub struct CreateDownloadRequest {
     /// gallery-dl 整集用 `__gallery__`；单图则是图片 URL。
     #[serde(default)]
     pub format_id: Option<String>,
-    /// `ytdlp`（默认）/ `aria2` / `gallerydl`。
+    /// `ytdlp` / `aria2` / `gallerydl` / `http` / `auto`（缺省或 auto 时服务端按体积分流）。
     #[serde(default)]
     pub engine: Option<String>,
+    /// 防盗链 Referer（页面 URL）；aria2 / http 直链会带上。
+    #[serde(default)]
+    pub referer: Option<String>,
+    /// 嗅探提示：`img` / `video` / `audio`，辅助分类。
+    #[serde(default)]
+    pub hint: Option<String>,
 }
 
 // ============ 链接解析（迭代 23 / D-079） ============

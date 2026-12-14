@@ -4,7 +4,9 @@
 //! 统一走 [`SseEvent::name`] 与 [`SseEvent::into_event`]，改一处即可。
 
 use axum::response::sse::Event;
-use hdm_api_contract::{ScanState, WatchChangeKind, WATCH_CHANGED_EVENT};
+use hdm_api_contract::{
+    NotificationDTO, ScanState, WatchChangeKind, WATCH_CHANGED_EVENT,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +55,12 @@ pub struct WatchChangedPayload {
     pub kind: WatchChangeKind,
 }
 
+/// 新通知写入：载荷直接是完整通知，前端可本地插入或 invalidate。
+#[derive(Debug, Clone, Serialize)]
+pub struct NotificationCreatedPayload {
+    pub notification: NotificationDTO,
+}
+
 #[derive(Debug, Clone)]
 pub enum SseEvent {
     ScanProgress(ScanProgressPayload),
@@ -60,6 +68,7 @@ pub enum SseEvent {
     AnalysisDone(AnalysisDonePayload),
     AnalysisFailed(AnalysisFailedPayload),
     WatchChanged(WatchChangedPayload),
+    NotificationCreated(NotificationCreatedPayload),
 }
 
 impl SseEvent {
@@ -70,6 +79,7 @@ impl SseEvent {
             Self::AnalysisDone(_) => "analysis://done",
             Self::AnalysisFailed(_) => "analysis://failed",
             Self::WatchChanged(_) => WATCH_CHANGED_EVENT,
+            Self::NotificationCreated(_) => "notification://created",
         }
     }
 
@@ -81,6 +91,7 @@ impl SseEvent {
             Self::AnalysisDone(payload) => serde_json::to_string(payload),
             Self::AnalysisFailed(payload) => serde_json::to_string(payload),
             Self::WatchChanged(payload) => serde_json::to_string(payload),
+            Self::NotificationCreated(payload) => serde_json::to_string(payload),
         };
         result.unwrap_or_else(|_| "{}".to_string())
     }
@@ -120,6 +131,21 @@ mod tests {
         });
         assert_eq!(event.name(), "analysis://failed");
         assert!(event.data_json().contains("\"job_type\":\"thumbnail\""));
+
+        let event = SseEvent::NotificationCreated(NotificationCreatedPayload {
+            notification: NotificationDTO {
+                id: "n1".into(),
+                kind: hdm_api_contract::NotificationKind::AnalysisFailed,
+                title: "缩略图失败".into(),
+                body: "boom".into(),
+                library_id: "lib1".into(),
+                asset_id: "a1".into(),
+                read: false,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            },
+        });
+        assert_eq!(event.name(), "notification://created");
+        assert!(event.data_json().contains("\"kind\":\"analysis_failed\""));
     }
 
     #[test]

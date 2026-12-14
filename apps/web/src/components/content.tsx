@@ -1,9 +1,24 @@
-import { cn } from "cn";
+import { cn } from "cn"
 
-export const Content = ({ children, className }: { children: React.ReactNode, className?: string }) => {
+export const Content = ({
+  children,
+  className,
+}: {
+  children: React.ReactNode
+  className?: string
+}) => {
   return (
-    <div className={cn("relative overflow-hidden bg-card rounded-tl-sm", className)} style={{boxShadow: '0 0 10px 0 var(--sidebar-border)'}}>
+    <div
+      className={cn(
+        "relative overflow-hidden rounded-tl-sm bg-card",
+        className
+      )}
+      style={{
+        boxShadow:
+          "0 0 10px 0 color-mix(in srgb, var(--sidebar-border) 20%, transparent)",
+      }}
+    >
       {children}
     </div>
-  );
-};
+  )
+}

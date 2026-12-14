@@ -41,6 +41,44 @@ export function readDroppedUrl(data: DataTransfer | { getData: (type: string) =>
   }
 }
 
+/** 拖放纯文本（非 URL）。 */
+export function readDroppedText(data: DataTransfer | { getData: (type: string) => string }): string | null {
+  const raw = (data.getData("text/plain") || "").trim();
+  if (!raw) return null;
+  if (readDroppedUrl({ getData: (t) => (t === "text/plain" ? raw : "") })) return null;
+  if (/^magnet:\?/i.test(raw)) return null;
+  return raw;
+}
+
+export type DropKind = "image" | "media" | "stream" | "page" | "magnet" | "torrent";
+
+const IMAGE_EXT =
+  /\.(jpe?g|png|gif|webp|bmp|avif|heic|heif|ico|svg|tga|qoi)(\?|$|@)/i;
+const MEDIA_EXT =
+  /\.(mp4|mkv|webm|mov|avi|m4v|flv|3gp|ogv|wmv|mpe?g|mp3|m4a|aac|flac|wav|opus|ogg|wma|weba|pdf|zip|rar|7z)(\?|$)/i;
+const STREAM_EXT = /\.(m3u8|mpd|m4s|ts)(\?|$)/i;
+
+/** 拖放分类：只认后缀 / scheme，不看域名。 */
+export function classifyDropUrl(url: string): DropKind {
+  if (/^magnet:\?/i.test(url)) return "magnet";
+  const path = url.split(/[?#]/)[0] || url;
+  if (/\.torrent$/i.test(path)) return "torrent";
+  if (STREAM_EXT.test(path)) return "stream";
+  if (IMAGE_EXT.test(path)) return "image";
+  if (MEDIA_EXT.test(path)) return "media";
+  return "page";
+}
+
+export function fileNameFromUrl(url: string): string {
+  try {
+    const path = new URL(url).pathname;
+    const seg = decodeURIComponent(path.split("/").pop() || "");
+    return seg || url.slice(0, 48);
+  } catch {
+    return url.slice(0, 48);
+  }
+}
+
 export function bestSelector(result: ProbeResultView): string {
   const formats = [...(result.formats || [])].sort((a, b) => {
     const ha = a.height ?? 0;

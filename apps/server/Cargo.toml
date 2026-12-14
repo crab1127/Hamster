@@ -18,6 +18,7 @@ axum = "0.8.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "time", "process"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 hdm-api-contract = { path = "../../crates/api-contract" }
+download = { path = "../../crates/download" }
 model-runtime = { path = "../../crates/model-runtime" }
 
 sqlx = { version = "0.8", default-features = false, features = [
@@ -44,6 +45,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # 文件夹监控。网络盘不在支持范围（D-036）。
 notify = "6"
 # 只开真正用到的解码器，避免把整个 formats 全家桶编进来。
+# AVIF / HEIC 解码走 ffmpeg 缩略图回落，不在这里拉 rav1e（编译重）。
 image = { version = "0.25", default-features = false, features = [
     "png",
     "jpeg",
@@ -51,6 +53,7 @@ image = { version = "0.25", default-features = false, features = [
     "gif",
     "bmp",
     "tiff",
+    "ico",
 ] }
 uuid = { version = "1", features = ["v7"] }
 time = { version = "0.3", features = ["formatting"] }

@@ -4,18 +4,13 @@ import type { TaskSource } from "@/api/types";
 
 export const TASKS_QUERY_KEY = ["tasks"] as const;
 
-/** 有任务在跑或排队时 1s 刷新；空闲时降频到 5s，绝不彻底停掉。 */
 const RUNNING_POLL_MS = 1000;
 const IDLE_POLL_MS = 5000;
 
 /**
- * 任务中心数据源（迭代 28 / D-084）。
+ * 任务中心数据源。
  *
- * 页面、侧栏角标共用同一个 query key，TanStack Query 只会发一次请求。
- *
- * 空闲也必须慢轮询：第一版「没有活跃任务就 return false」导致空闲时彻底停掉，
- * 之后无论是拖拽入库、watcher 触发的分析还是下载开始，角标都不会自己亮起来，
- * 用户必须手动刷新才能知道后台在干活。5s 一次本地聚合查询，代价可以忽略。
+ * 有活跃任务 1s 刷新；空闲 5s 慢轮询（角标唤醒）。
  */
 export function useTasks({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
@@ -29,13 +24,11 @@ export function useTasks({ enabled = true }: { enabled?: boolean } = {}) {
       }
       return data.running + data.waiting > 0 ? RUNNING_POLL_MS : IDLE_POLL_MS;
     },
-    // 窗口不在前台时不轮询，省电且不打扰。
     refetchIntervalInBackground: false,
     staleTime: 500,
   });
 }
 
-/** 侧栏角标：进行中 + 排队，以及失败数。任务在主库，始终可查。 */
 export function useTaskBadge(enabled = true) {
   const query = useTasks({ enabled });
   const data = query.data;
@@ -45,11 +38,11 @@ export function useTaskBadge(enabled = true) {
   };
 }
 
+export type TaskActionPayload = { source: TaskSource; id: string };
+
 /**
- * 取消 / 重试。
- *
- * 两个动作都只 invalidate 不本地改缓存：取消之后任务可能还在跑最后一帧，
- * 以服务端下一次返回为准，避免界面上「点了消失又冒出来」。
+ * 取消 / 重试 / 暂停 / 继续 / 删除。
+ * 一律 invalidate，以服务端下一帧为准。
  */
 export function useTaskActions() {
   const queryClient = useQueryClient();
@@ -58,16 +51,44 @@ export function useTaskActions() {
   };
 
   const cancel = useMutation({
-    mutationFn: (payload: { source: TaskSource; id: string }) =>
+    mutationFn: (payload: TaskActionPayload) =>
       tasksApi.cancel(payload.source, payload.id),
     onSettled: invalidate,
   });
 
   const retry = useMutation({
-    mutationFn: (payload: { source: TaskSource; id: string }) =>
+    mutationFn: (payload: TaskActionPayload) =>
       tasksApi.retry(payload.source, payload.id),
     onSettled: invalidate,
   });
 
-  return { cancel, retry };
+  const pause = useMutation({
+    mutationFn: (payload: TaskActionPayload) =>
+      tasksApi.pause(payload.source, payload.id),
+    onSettled: invalidate,
+  });
+
+  const resume = useMutation({
+    mutationFn: (payload: TaskActionPayload) =>
+      tasksApi.resume(payload.source, payload.id),
+    onSettled: invalidate,
+  });
+
+  const remove = useMutation({
+    mutationFn: (payload: TaskActionPayload) =>
+      tasksApi.remove(payload.source, payload.id),
+    onSettled: invalidate,
+  });
+
+  const busy =
+    cancel.isPending ||
+    retry.isPending ||
+    pause.isPending ||
+    resume.isPending ||
+    remove.isPending;
+
+  const error =
+    cancel.error ?? retry.error ?? pause.error ?? resume.error ?? remove.error;
+
+  return { cancel, retry, pause, resume, remove, busy, error };
 }

@@ -11,7 +11,6 @@ mod source;
 mod store;
 mod text;
 mod tool;
-mod ytdlp;
 
 pub use catalog::{builtin_catalog, find_in_catalog, ModelFileSpec, ModelRole, ModelSpec};
 pub use clip::{cosine_similarity, top_k, try_load, ClipEncoder};
@@ -24,7 +23,8 @@ pub use tool::{
     is_newer_version, normalize_version, probe_version, ToolId, ToolManager, ToolOrigin,
     ToolPreferences, ToolProgress, ToolRelease, ToolState, ToolStatusDto,
 };
-pub use ytdlp::{
+/// yt-dlp 参数与解析已迁至 `download` crate；此处 re-export 保持旧调用方兼容。
+pub use ::download::{
     clamp_limit, download_args, parse_done_line, parse_error_line, parse_probe_json,
     parse_progress_line, parse_search_json, probe_args, search_args, search_target,
     subtitle_fetch_args, validate_format_id, validate_url, ProbeFormat, ProbeInfo, ProgressLine,

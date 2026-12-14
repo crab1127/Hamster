@@ -28,6 +28,7 @@ async function ingest(req: SniffIngestRequest): Promise<{ ok: boolean; message: 
   const kind = (req.type || "").toLowerCase();
   const route = (req.probeRoute || "").toLowerCase();
   try {
+    // 图片 / probe 的 import 路由：同步 HTTP 入库
     if (kind === "img" || kind === "image" || route === "import") {
       const res = await importApi.fromUrl({
         url: req.url,
@@ -39,13 +40,23 @@ async function ingest(req: SniffIngestRequest): Promise<{ ok: boolean; message: 
         message: res.deduped ? "已在库中" : "已入库",
       };
     }
+
+    // 解析结果带 formatId → yt-dlp；嗅探音视频直链 → auto（HTTP/aria2）
+    const hasFormat = Boolean(req.formatId?.trim());
+    const engine = hasFormat ? "ytdlp" : "auto";
     await collectApi.create({
       url: req.url,
       title: req.name,
       thumbnail_url: req.thumbnailUrl,
       format_id: req.formatId,
+      engine,
+      referer: req.pageUrl,
+      hint: kind === "video" || kind === "audio" ? kind : undefined,
     });
-    return { ok: true, message: "已加入采集任务" };
+    return {
+      ok: true,
+      message: hasFormat ? "已加入 yt-dlp 下载" : "已加入下载队列",
+    };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { ok: false, message };

@@ -13,6 +13,7 @@ export const LIVE_EVENT_NAMES = [
   "analysis://done",
   "analysis://failed",
   "watch://changed",
+  "notification://created",
 ] as const;
 
 export type LiveEventName = (typeof LIVE_EVENT_NAMES)[number];

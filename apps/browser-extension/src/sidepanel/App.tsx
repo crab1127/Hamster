@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@hdm/ui/components/button";
-import { ImageOff, Library, Link2, RefreshCw, ScanSearch, TriangleAlert } from "lucide-react";
+import { Bell, ImageOff, Library, Link2, RefreshCw, ScanSearch, TriangleAlert } from "lucide-react";
 import {
   describeTriedPorts,
   requestHealth,
@@ -737,14 +737,28 @@ export default function App() {
           </p>
           {sniffing && sniffNotes && <p className="mt-0.5 text-[10px] leading-snug">{sniffNotes}</p>}
         </div>
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={() => void chrome.tabs.create({ url: WEB_BASE_URL })}
-        >
-          <Library />
-          素材库
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="xs"
+            title="通知"
+            aria-label="打开通知"
+            onClick={() =>
+              void chrome.tabs.create({ url: `${WEB_BASE_URL.replace(/\/$/, "")}/notifications` })
+            }
+          >
+            <Bell />
+            通知
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => void chrome.tabs.create({ url: WEB_BASE_URL })}
+          >
+            <Library />
+            素材库
+          </Button>
+        </div>
       </footer>
     </div>
   );

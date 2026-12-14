@@ -1,198 +1,160 @@
-//! 任务中心聚合（迭代 28 / D-084）。
+//! 任务中心聚合（迭代 28 / D-084，后收窄）。
 //!
-//! 五类后台任务的状态源彼此独立：
-//! - 视频下载 → `download_tasks`（`CollectService::list`）
-//! - 文件夹扫描 → 内存 `ScanRegistry`（`list_active`）
-//! - 素材分析 → `analysis_jobs`（`analysis::list_active_jobs`）
+//! 只聚合三类可操作长任务：
+//! - 视频下载 → `download_tasks`
 //! - 模型安装 → `ModelManager`
 //! - 工具安装 → `ToolManager`
 //!
-//! 这里只做「读出来 + 归一化 + 分组」，不持有任何状态：页面、侧栏角标、
-//! 标题栏指示器都打同一个 `GET /api/tasks`，各自按需轮询。
-//!
-//! **不返回已完成的任务**：历史留在采集页 / 设置页里看，否则任务页会退化成
-//! 日志查看器。`failed` 保留，因为它是「需要人处理」而不是「历史」。
+//! 扫描与素材分析静默跑，失败进通知页。下载另附最近完成若干条。
 
 use std::sync::Arc;
 
 use axum::{
     extract::{Path as AxumPath, State},
     http::StatusCode,
-    Json,
+    routing::{delete, get, post},
+    Json, Router,
 };
 use hdm_api_contract::{
-    DownloadStateDto, DownloadTaskDTO, ScanState, TaskGroupDTO, TaskItemDTO, TaskSource, TaskState,
-    TaskSummaryDTO,
+    DownloadStateDto, DownloadTaskDTO, TaskGroupDTO, TaskItemDTO, TaskSource, TaskState,
+    TaskSummaryDTO, TASKS_PATH, TASK_CANCEL_PATH, TASK_PAUSE_PATH, TASK_REMOVE_PATH,
+    TASK_RESUME_PATH, TASK_RETRY_PATH,
 };
 use model_runtime::{ModelState, ToolId, ToolState};
 
 use crate::{
-    assets::{
-        analysis::{self, ActiveJobRow},
-        embed::JOB_EMBED,
-        text_embed::JOB_EMBED_TEXT,
-    },
+    assets::analysis,
     error::ApiError,
     AppState,
 };
 
-/// 分析任务的明细上限。
-///
-/// `analysis_jobs` 里 pending 动辄上千条（一次扫描每个素材 3–5 个任务），
-/// 全量吐给前端既没必要也会让首屏卡住；计数走 `count_active_jobs` 拿真实值，
-/// 明细只给最近的一批，`truncated` 告诉前端「还有更多」。
-const ANALYSIS_ITEM_LIMIT: i64 = 200;
+/// 任务中心保留的「最近完成」下载条数上限。
+const RECENT_COMPLETED_LIMIT: usize = 20;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(TASKS_PATH, get(summary))
+        .route(TASK_CANCEL_PATH, post(cancel_task))
+        .route(TASK_RETRY_PATH, post(retry_task))
+        .route(TASK_PAUSE_PATH, post(pause_task))
+        .route(TASK_RESUME_PATH, post(resume_task))
+        .route(TASK_REMOVE_PATH, delete(remove_task))
+}
 
 // ============ 查询 ============
 
-/// `GET /api/tasks`：顶部汇总 + 非空分组。
+/// `GET /api/tasks`：顶部汇总 + 扁平明细。
 pub async fn summary(State(state): State<AppState>) -> Result<Json<TaskSummaryDTO>, ApiError> {
-    let mut groups = Vec::new();
+    let mut items = Vec::new();
 
     if let Some(group) = download_group(&state).await? {
-        groups.push(group);
-    }
-    if let Some(group) = scan_group(&state) {
-        groups.push(group);
-    }
-    if let Some(group) = analysis_group(&state).await? {
-        groups.push(group);
+        items.extend(group.items);
     }
     if let Some(group) = model_group(&state).await? {
-        groups.push(group);
+        items.extend(group.items);
     }
     if let Some(group) = tool_group(&state).await {
-        groups.push(group);
+        items.extend(group.items);
     }
 
-    let running = groups.iter().map(|group| group.running).sum();
-    let waiting = groups.iter().map(|group| group.waiting).sum();
-    let failed = groups.iter().map(|group| group.failed).sum();
+    let running = items
+        .iter()
+        .filter(|item| item.state == TaskState::Running)
+        .count() as u32;
+    let waiting = items
+        .iter()
+        .filter(|item| item.state == TaskState::Waiting)
+        .count() as u32;
+    let failed = items
+        .iter()
+        .filter(|item| item.state == TaskState::Failed)
+        .count() as u32;
+    let completed = items
+        .iter()
+        .filter(|item| item.state == TaskState::Completed)
+        .count() as u32;
+    let total_speed_bps = items
+        .iter()
+        .filter(|item| item.state == TaskState::Running)
+        .filter_map(|item| item.speed_bps)
+        .sum();
 
-    // 有失败的排最前（需要人处理），其次按运行中数量降序。
-    groups.sort_by(|a, b| {
-        (b.failed > 0)
-            .cmp(&(a.failed > 0))
-            .then(b.running.cmp(&a.running))
+    items.sort_by(|a, b| {
+        state_rank(a.state)
+            .cmp(&state_rank(b.state))
+            .then(source_rank(a.source).cmp(&source_rank(b.source)))
+            .then(a.title.cmp(&b.title))
     });
 
     Ok(Json(TaskSummaryDTO {
         running,
         waiting,
         failed,
-        groups,
+        completed,
+        total_speed_bps,
+        items,
     }))
+}
+
+fn state_rank(state: TaskState) -> u8 {
+    match state {
+        TaskState::Failed => 0,
+        TaskState::Running => 1,
+        TaskState::Waiting => 2,
+        TaskState::Completed => 3,
+    }
+}
+
+fn source_rank(source: TaskSource) -> u8 {
+    match source {
+        TaskSource::Download => 0,
+        TaskSource::Model => 1,
+        TaskSource::Tool => 2,
+        _ => 9,
+    }
 }
 
 // ============ 各来源 → 分组 ============
 
 async fn download_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError> {
     let tasks = state.collect.list().await?;
-    let items: Vec<TaskItemDTO> = tasks
-        .into_iter()
-        // completed / cancelled 不进任务页，历史在采集页看。
-        .filter(|task| {
-            !matches!(
-                task.state,
-                DownloadStateDto::Completed | DownloadStateDto::Cancelled
-            )
-        })
-        .map(download_item)
-        .collect();
 
-    let counts = count_items(&items);
+    let mut active = Vec::new();
+    let mut completed = Vec::new();
+
+    for task in tasks {
+        match task.state {
+            DownloadStateDto::Cancelled => {}
+            DownloadStateDto::Completed => completed.push(task),
+            _ => active.push(download_item(task)),
+        }
+    }
+
+    // 最近完成：按 finished_at / updated_at 倒序截断。
+    completed.sort_by(|a, b| {
+        b.finished_at
+            .as_deref()
+            .unwrap_or(b.updated_at.as_str())
+            .cmp(a.finished_at.as_deref().unwrap_or(a.updated_at.as_str()))
+    });
+    active.extend(
+        completed
+            .into_iter()
+            .take(RECENT_COMPLETED_LIMIT)
+            .map(download_item),
+    );
+
+    let counts = count_active(&active);
     Ok(build_group(
         TaskSource::Download,
         "视频下载",
-        items,
+        active,
         counts,
         false,
     ))
 }
 
-fn scan_group(state: &AppState) -> Option<TaskGroupDTO> {
-    let items: Vec<TaskItemDTO> = state
-        .scans
-        .list_active()
-        .into_iter()
-        .map(|snap| {
-            let task_state = match snap.state {
-                ScanState::Failed => TaskState::Failed,
-                _ => TaskState::Running,
-            };
-            let progress = if snap.total > 0 {
-                Some(snap.scanned as f32 / snap.total as f32)
-            } else {
-                None
-            };
-            let detail = if snap.total > 0 {
-                Some(format!(
-                    "{} / {} 个文件 · 已入库 {}",
-                    snap.scanned, snap.total, snap.inserted
-                ))
-            } else {
-                Some(format!("已入库 {} 个", snap.inserted))
-            };
-
-            TaskItemDTO {
-                id: snap.scan_id,
-                library_id: String::new(),
-                source: TaskSource::Scan,
-                state: task_state,
-                title: snap.label,
-                subtitle: Some("文件夹扫描".to_string()),
-                progress,
-                detail,
-                error: snap.error,
-                cancelable: task_state == TaskState::Running,
-                // 多路径在 label 里被折叠成「首个 等 N 个」，没法原样重放；
-                // 重试请回「添加文件夹」重新发起。
-                retryable: false,
-                started_at: Some(snap.started_at),
-            }
-        })
-        .collect();
-
-    let counts = count_items(&items);
-    build_group(TaskSource::Scan, "文件夹扫描", items, counts, false)
-}
-
-async fn analysis_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError> {
-    let rows = analysis::list_active_jobs(&state.global, ANALYSIS_ITEM_LIMIT)
-        .await
-        .map_err(ApiError::Internal)?;
-    let counts_by_state = analysis::count_active_jobs(&state.global)
-        .await
-        .map_err(ApiError::Internal)?;
-
-    // 计数必须来自 GROUP BY，不能拿被 LIMIT 截过的明细算。
-    let mut running = 0u32;
-    let mut waiting = 0u32;
-    let mut failed = 0u32;
-    for (_job_type, state_str, count) in counts_by_state {
-        let count = count.max(0) as u32;
-        match state_str.as_str() {
-            "running" => running += count,
-            "pending" => waiting += count,
-            "failed" => failed += count,
-            _ => {}
-        }
-    }
-
-    let truncated = (running + waiting + failed) as usize > rows.len();
-    let items: Vec<TaskItemDTO> = rows.into_iter().map(analysis_item).collect();
-
-    Ok(build_group(
-        TaskSource::Analysis,
-        "素材分析",
-        items,
-        (running, waiting, failed),
-        truncated,
-    ))
-}
-
 async fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError> {
-    // 模型列表会摸磁盘；别堵在 tokio worker 上（曾经每次扫几百 MB sha256）。
     let models = Arc::clone(&state.models);
     let models = tokio::task::spawn_blocking(move || models.list())
         .await
@@ -202,10 +164,10 @@ async fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError>
     let items: Vec<TaskItemDTO> = models
         .into_iter()
         .filter_map(|model| {
-            let task_state = match model.state {
-                ModelState::Downloading | ModelState::Verifying => TaskState::Running,
-                ModelState::Failed => TaskState::Failed,
-                // not_installed / ready / cancelled 不是「正在运行」。
+            let (task_state, phase) = match model.state {
+                ModelState::Downloading => (TaskState::Running, "downloading"),
+                ModelState::Verifying => (TaskState::Running, "verifying"),
+                ModelState::Failed => (TaskState::Failed, "failed"),
                 _ => return None,
             };
             Some(TaskItemDTO {
@@ -213,20 +175,34 @@ async fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError>
                 library_id: String::new(),
                 source: TaskSource::Model,
                 state: task_state,
+                phase: Some(phase.to_string()),
                 title: model.name,
                 subtitle: Some(model.role),
                 progress: Some(model.progress),
                 detail: Some(human_bytes(model.size_bytes)),
                 error: model.error,
                 cancelable: task_state == TaskState::Running,
-                // 重装要回设置页选下载源（官方 / 国内镜像），任务页不替用户决定。
                 retryable: false,
+                pausable: false,
+                removable: false,
                 started_at: None,
+                finished_at: None,
+                bytes_downloaded: None,
+                bytes_total: Some(model.size_bytes),
+                speed_bps: None,
+                eta_seconds: None,
+                thumbnail_url: None,
+                url: None,
+                asset_id: None,
+                file_path: None,
+                engine: None,
+                quality: None,
+                duration_ms: None,
             })
         })
         .collect();
 
-    let counts = count_items(&items);
+    let counts = count_active(&items);
     Ok(build_group(TaskSource::Model, "模型安装", items, counts, false))
 }
 
@@ -236,11 +212,11 @@ async fn tool_group(state: &AppState) -> Option<TaskGroupDTO> {
     let items: Vec<TaskItemDTO> = tools
         .into_iter()
         .filter_map(|tool| {
-            let task_state = match tool.state {
-                ToolState::Downloading | ToolState::Extracting | ToolState::Verifying => {
-                    TaskState::Running
-                }
-                ToolState::Failed => TaskState::Failed,
+            let (task_state, phase) = match tool.state {
+                ToolState::Downloading => (TaskState::Running, "downloading"),
+                ToolState::Extracting => (TaskState::Running, "extracting"),
+                ToolState::Verifying => (TaskState::Running, "verifying"),
+                ToolState::Failed => (TaskState::Failed, "failed"),
                 _ => return None,
             };
             let detail = if tool.bytes_total > 0 {
@@ -257,6 +233,7 @@ async fn tool_group(state: &AppState) -> Option<TaskGroupDTO> {
                 library_id: String::new(),
                 source: TaskSource::Tool,
                 state: task_state,
+                phase: Some(phase.to_string()),
                 title: tool.name,
                 subtitle: tool.installed_version,
                 progress: Some(tool.progress),
@@ -264,32 +241,62 @@ async fn tool_group(state: &AppState) -> Option<TaskGroupDTO> {
                 error: tool.error,
                 cancelable: task_state == TaskState::Running,
                 retryable: false,
+                pausable: false,
+                removable: false,
                 started_at: None,
+                finished_at: None,
+                bytes_downloaded: Some(tool.bytes_downloaded),
+                bytes_total: Some(tool.bytes_total),
+                speed_bps: None,
+                eta_seconds: None,
+                thumbnail_url: None,
+                url: None,
+                asset_id: None,
+                file_path: None,
+                engine: None,
+                quality: None,
+                duration_ms: None,
             })
         })
         .collect();
 
-    let counts = count_items(&items);
+    let counts = count_active(&items);
     build_group(TaskSource::Tool, "工具安装", items, counts, false)
 }
 
 // ============ 明细映射 ============
 
 fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
-    let task_state = match task.state {
-        DownloadStateDto::Queued | DownloadStateDto::Paused => TaskState::Waiting,
-        DownloadStateDto::Preparing | DownloadStateDto::Downloading => TaskState::Running,
-        // completed / cancelled 已在上面过滤，这里只会是 failed。
-        _ => TaskState::Failed,
+    let (task_state, phase) = match task.state {
+        DownloadStateDto::Queued => (TaskState::Waiting, "queued"),
+        DownloadStateDto::Paused => (TaskState::Waiting, "paused"),
+        DownloadStateDto::Preparing => (TaskState::Running, "preparing"),
+        DownloadStateDto::Downloading => (TaskState::Running, "downloading"),
+        DownloadStateDto::Failed => (TaskState::Failed, "failed"),
+        DownloadStateDto::Completed => (TaskState::Completed, "completed"),
+        DownloadStateDto::Cancelled => (TaskState::Failed, "cancelled"),
+    };
+
+    let engine_label = match task.engine.as_str() {
+        "aria2" => Some("直链"),
+        "http" => Some("HTTP"),
+        "gallerydl" => Some("图集"),
+        "ytdlp" | "" => Some("yt-dlp"),
+        other => Some(other),
     };
 
     let mut detail = Vec::new();
-    if task.engine == "aria2" {
-        detail.push("直链".to_string());
-    } else if task.engine == "gallerydl" {
-        detail.push("图集".to_string());
+    if let Some(label) = engine_label {
+        detail.push(label.to_string());
     }
-    if task.bytes_total > 0 {
+    if task.engine == "gallerydl" {
+        if task.bytes_total > 0 {
+            detail.push(format!(
+                "{}/{} 个",
+                task.bytes_downloaded, task.bytes_total
+            ));
+        }
+    } else if task.bytes_total > 0 {
         detail.push(format!(
             "{} / {}",
             human_bytes(task.bytes_downloaded),
@@ -297,17 +304,43 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
         ));
     }
     if let Some(speed) = task.speed_bps {
-        detail.push(format!("{}/s", human_bytes(speed)));
+        if task.state == DownloadStateDto::Downloading {
+            detail.push(format!("{}/s", human_bytes(speed)));
+        }
     }
+    if let Some(eta) = task.eta_seconds {
+        if task.state == DownloadStateDto::Downloading {
+            detail.push(format!("剩 {}", human_eta(eta)));
+        }
+    }
+
+    let pausable = matches!(
+        task.state,
+        DownloadStateDto::Preparing | DownloadStateDto::Downloading
+    );
+    let retryable = matches!(
+        task.state,
+        DownloadStateDto::Paused | DownloadStateDto::Failed
+    );
+    let cancelable = !matches!(
+        task.state,
+        DownloadStateDto::Completed | DownloadStateDto::Cancelled | DownloadStateDto::Failed
+    );
+    let removable = matches!(
+        task.state,
+        DownloadStateDto::Completed | DownloadStateDto::Failed | DownloadStateDto::Cancelled
+    );
 
     TaskItemDTO {
         id: task.id,
         library_id: task.library_id,
         source: TaskSource::Download,
         state: task_state,
+        phase: Some(phase.to_string()),
         title: task
             .title
-            .or(task.video_id)
+            .clone()
+            .or(task.video_id.clone())
             .unwrap_or_else(|| task.url.clone()),
         subtitle: task.uploader,
         progress: Some(task.progress),
@@ -317,56 +350,32 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
             Some(detail.join(" · "))
         },
         error: task.error,
-        // 已暂停的还能取消；排队中也能取消。
-        cancelable: !matches!(task_state, TaskState::Failed),
-        retryable: matches!(task_state, TaskState::Waiting | TaskState::Failed),
+        cancelable,
+        retryable,
+        pausable,
+        removable,
         started_at: None,
-    }
-}
-
-fn analysis_item(row: ActiveJobRow) -> TaskItemDTO {
-    let task_state = match row.state.as_str() {
-        "running" => TaskState::Running,
-        "failed" => TaskState::Failed,
-        _ => TaskState::Waiting,
-    };
-
-    TaskItemDTO {
-        title: row.file_name.unwrap_or_else(|| row.asset_id.clone()),
-        id: row.id,
-        library_id: row.library_id,
-        source: TaskSource::Analysis,
-        state: task_state,
-        subtitle: Some(job_type_label(&row.job_type).to_string()),
-        // 单个 job 是离散的，没有连续进度可言。
-        progress: None,
-        detail: Some(format!(
-            "第 {}/{} 次尝试",
-            row.attempts + 1,
-            row.max_attempts
-        )),
-        error: row.error_message,
-        cancelable: matches!(task_state, TaskState::Running | TaskState::Waiting),
-        retryable: task_state == TaskState::Failed,
-        started_at: row.started_at,
-    }
-}
-
-fn job_type_label(job_type: &str) -> &str {
-    match job_type {
-        analysis::JOB_THUMBNAIL => "缩略图",
-        analysis::JOB_COLOR => "主色提取",
-        analysis::JOB_HASH_FULL => "完整哈希",
-        JOB_EMBED => "图像向量",
-        JOB_EMBED_TEXT => "文本向量",
-        analysis::JOB_TRANSCRIBE => "语音转写",
-        other => other,
+        finished_at: task.finished_at,
+        bytes_downloaded: Some(task.bytes_downloaded),
+        bytes_total: Some(task.bytes_total),
+        speed_bps: task.speed_bps,
+        eta_seconds: task.eta_seconds,
+        thumbnail_url: task.thumbnail_url,
+        url: Some(task.url),
+        asset_id: task.asset_id,
+        file_path: task.file_path,
+        engine: engine_label.map(str::to_string),
+        quality: if task.quality.is_empty() {
+            None
+        } else {
+            Some(task.quality)
+        },
+        duration_ms: task.duration_ms,
     }
 }
 
 // ============ 操作 ============
 
-/// `POST /api/tasks/{source}/{id}/cancel`
 pub async fn cancel_task(
     State(state): State<AppState>,
     AxumPath((source, id)): AxumPath<(String, String)>,
@@ -405,10 +414,6 @@ pub async fn cancel_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /api/tasks/{source}/{id}/retry`
-///
-/// 只有下载与分析能在任务页直接重试：扫描失败要重新选路径，模型 / 工具重装
-/// 要在设置页选版本与下载源，这两类回对应页面处理，这里明确拒绝而不是假装成功。
 pub async fn retry_task(
     State(state): State<AppState>,
     AxumPath((source, id)): AxumPath<(String, String)>,
@@ -438,6 +443,57 @@ pub async fn retry_task(
     Ok(StatusCode::ACCEPTED)
 }
 
+/// `POST /api/tasks/{source}/{id}/pause` —— 目前仅下载支持。
+pub async fn pause_task(
+    State(state): State<AppState>,
+    AxumPath((source, id)): AxumPath<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let source = parse_source(&source)?;
+    match source {
+        TaskSource::Download => state.collect.pause(&id).await?,
+        _ => {
+            return Err(ApiError::InvalidRequest(
+                "只有下载任务支持暂停".to_string(),
+            ))
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/tasks/{source}/{id}/resume` —— 下载的暂停/失败继续。
+pub async fn resume_task(
+    State(state): State<AppState>,
+    AxumPath((source, id)): AxumPath<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let source = parse_source(&source)?;
+    match source {
+        TaskSource::Download => state.collect.resume(&id).await?,
+        _ => {
+            return Err(ApiError::InvalidRequest(
+                "只有下载任务支持继续".to_string(),
+            ))
+        }
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// `DELETE /api/tasks/{source}/{id}` —— 删除下载任务记录。
+pub async fn remove_task(
+    State(state): State<AppState>,
+    AxumPath((source, id)): AxumPath<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let source = parse_source(&source)?;
+    match source {
+        TaskSource::Download => state.collect.remove(&id).await?,
+        _ => {
+            return Err(ApiError::InvalidRequest(
+                "只有下载任务支持删除记录".to_string(),
+            ))
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn parse_source(raw: &str) -> Result<TaskSource, ApiError> {
     TaskSource::parse(raw)
         .ok_or_else(|| ApiError::InvalidRequest(format!("未知任务来源: {raw}")))
@@ -445,7 +501,7 @@ fn parse_source(raw: &str) -> Result<TaskSource, ApiError> {
 
 // ============ 工具函数 ============
 
-fn count_items(items: &[TaskItemDTO]) -> (u32, u32, u32) {
+fn count_active(items: &[TaskItemDTO]) -> (u32, u32, u32) {
     let mut running = 0;
     let mut waiting = 0;
     let mut failed = 0;
@@ -454,6 +510,7 @@ fn count_items(items: &[TaskItemDTO]) -> (u32, u32, u32) {
             TaskState::Running => running += 1,
             TaskState::Waiting => waiting += 1,
             TaskState::Failed => failed += 1,
+            TaskState::Completed => {}
         }
     }
     (running, waiting, failed)
@@ -466,10 +523,10 @@ fn build_group(
     counts: (u32, u32, u32),
     truncated: bool,
 ) -> Option<TaskGroupDTO> {
-    let (running, waiting, failed) = counts;
-    if running == 0 && waiting == 0 && failed == 0 {
+    if items.is_empty() {
         return None;
     }
+    let (running, waiting, failed) = counts;
 
     let mut parts = Vec::new();
     if running > 0 {
@@ -494,7 +551,6 @@ fn build_group(
     })
 }
 
-/// 服务端侧的字节格式化：任务页只展示，不需要前端的完整实现。
 fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut value = bytes as f64;
@@ -507,5 +563,19 @@ fn human_bytes(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn human_eta(seconds: u64) -> String {
+    if seconds >= 3600 {
+        format!(
+            "{} 时 {} 分",
+            seconds / 3600,
+            (seconds % 3600) / 60
+        )
+    } else if seconds >= 60 {
+        format!("{} 分 {} 秒", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds} 秒")
     }
 }

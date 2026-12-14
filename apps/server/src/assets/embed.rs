@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 
 use crate::{db::Db, utils::now_rfc3339};
 
-use super::{color, thumbnail};
+use super::thumbnail;
 
 pub const JOB_EMBED: &str = "embed";
 /// 低于缩略图 / 哈希，高于颜色回填。
@@ -184,10 +184,8 @@ pub fn is_embeddable_extension(extension: Option<&str>) -> bool {
 
 pub fn embed_extension_sql_list() -> String {
     // 图片 + 常见视频，与 thumbnail::media_kind 对齐。
-    let mut exts: Vec<&str> = color::SUPPORTED_EXTENSIONS.to_vec();
-    exts.extend([
-        "mp4", "m4v", "mov", "mkv", "avi", "webm", "flv", "ts", "wmv", "mpg", "mpeg",
-    ]);
+    let mut exts: Vec<&str> = thumbnail::IMAGE_EXTENSIONS.to_vec();
+    exts.extend(thumbnail::VIDEO_EXTENSIONS.iter().copied());
     exts.into_iter()
         .map(|e| format!("'{e}'"))
         .collect::<Vec<_>>()

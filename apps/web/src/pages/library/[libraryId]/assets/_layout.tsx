@@ -1,5 +1,4 @@
 import { useEffect } from "react"
-import { Outlet } from "react-router-dom"
 import { PanelRightClose, PanelRightOpen } from "lucide-react"
 import { Button } from "@hdm/ui/components/button"
 import { Progress } from "@hdm/ui/components/progress"
@@ -12,6 +11,7 @@ import {
 import { ModuleHeader } from "@/components/ModuleHeader"
 import { Content } from "@/components/content"
 import { useLiveEvents } from "@/live/useLiveEvents"
+import { KeepAliveOutlet } from "@/router/keepAlive"
 import type { PageMeta } from "@/router/pageRoute"
 import type { ScanStatusResponse } from "@/api/types"
 import { FileDropLayer } from "./_/FileDropLayer"
@@ -26,6 +26,17 @@ import { AssetsModuleSearch } from "./_/search/AssetsModuleSearch"
 export const meta: PageMeta = {
   keepAlive: true,
 }
+
+/**
+ * 进保留名单的叶子页：只认四个一级菜单。
+ *
+ * 文件夹下钻与画布是不同数据集、各有独立选中态，缓存它们只会白占内存，
+ * 切回去还得重新对齐滚动位置，不如照常卸载。
+ */
+const KEEP_MENU = /^\/library\/[^/]+\/assets(\/(tags|trash|unclassified))?$/
+
+/** 叶子层保留数：四个一级菜单 + 一个余量。 */
+const KEEP_MENU_MAX = 5
 
 /**
  * 扫描结束的结论文案。
@@ -223,7 +234,7 @@ export default function AssetsLayout() {
           <ResizableHandle withHandle />
           <ResizablePanel id="assets-main" minSize={320} className="min-h-0">
             <div className="relative flex h-full min-h-0 min-w-0 flex-col">
-              <Outlet />
+              <KeepAliveOutlet max={KEEP_MENU_MAX} match={(key) => KEEP_MENU.test(key)} />
               <ScanToast />
               <LiveHint />
             </div>

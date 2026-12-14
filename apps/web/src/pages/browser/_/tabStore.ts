@@ -22,6 +22,9 @@ interface BrowserTabStore {
   openHomeTab: () => string;
   openWebviewTab: (url: string, title?: string) => string;
   closeTab: (id: string) => void;
+  closeOtherTabs: (id: string) => void;
+  closeTabsToTheRight: (id: string) => void;
+  duplicateTab: (id: string) => string | undefined;
   setActive: (id: string) => void;
   updateUrl: (id: string, url: string) => void;
   updateTitle: (id: string, title: string) => void;
@@ -143,6 +146,50 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
           nextActive = fallback.id;
         }
         set({ tabs: nextTabs, activeTabId: nextActive });
+      },
+
+      closeOtherTabs: (id) => {
+        const { tabs, activeTabId } = get();
+        if (!tabs.some((t) => t.id === id)) return;
+        const nextTabs = tabs.filter((t) => t.id === id || !t.closable);
+        if (nextTabs.length === tabs.length) return;
+        const nextActive = nextTabs.some((t) => t.id === activeTabId)
+          ? activeTabId
+          : id;
+        set({ tabs: nextTabs, activeTabId: nextActive });
+      },
+
+      closeTabsToTheRight: (id) => {
+        const { tabs, activeTabId } = get();
+        const idx = tabs.findIndex((t) => t.id === id);
+        if (idx < 0) return;
+        const nextTabs = tabs.filter((t, i) => i <= idx || !t.closable);
+        if (nextTabs.length === tabs.length) return;
+        const nextActive = nextTabs.some((t) => t.id === activeTabId)
+          ? activeTabId
+          : id;
+        set({ tabs: nextTabs, activeTabId: nextActive });
+      },
+
+      duplicateTab: (id) => {
+        const tab = get().tabs.find((t) => t.id === id);
+        if (!tab) return undefined;
+        if (tab.kind === "home") return get().openHomeTab();
+        if (!tab.url) return undefined;
+        // 故意再开一页，不走 openWebviewTab 短时去重
+        const next: BrowserTab = {
+          id: newId("browser"),
+          kind: "webview",
+          title: tab.title,
+          closable: true,
+          url: tab.url,
+          faviconUrl: tab.faviconUrl ?? faviconForUrl(tab.url),
+        };
+        set((s) => ({
+          tabs: [...s.tabs, next],
+          activeTabId: next.id,
+        }));
+        return next.id;
       },
 
       setActive: (id) => {

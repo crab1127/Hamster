@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { systemApi } from "@/api/assets";
 import { getApiBaseUrl } from "@/api/client";
 import { useLibraryStore } from "@/store/libraryStore";
+import { NOTIFICATIONS_QUERY_KEY } from "@/pages/notifications/_/useNotifications";
 import {
   subscribeLiveEvents,
   type LiveEventPayload,
@@ -15,10 +16,10 @@ export type { LiveStatus } from "./session";
 const FLUSH_MS = 500;
 
 /**
- * 订阅素材相关的 SSE：分析完成（缩略图/颜色就绪）与监控目录变更。
+ * 订阅素材相关的 SSE：分析完成、监控变更、新通知。
  *
  * 连接由 {@link subscribeLiveEvents} 进程内单例托管——keepAlive 多开布局也不会
- * 再复制 EventSource。扫描进度不走这里（1s 轮询）。
+ * 再复制 EventSource。扫描进度不走这里（本地轮询）。
  */
 export function useLiveEvents(): LiveStatus {
   const queryClient = useQueryClient();
@@ -61,6 +62,11 @@ export function useLiveEvents(): LiveStatus {
     };
 
     const onEvent = (payload: LiveEventPayload) => {
+      if (payload.name === "notification://created") {
+        void queryClient.invalidateQueries({ queryKey: NOTIFICATIONS_QUERY_KEY });
+        return;
+      }
+
       // 全局通道会收到所有库的分析事件；只刷新当前库，避免串库刷列表。
       if (payload.name === "analysis://done" || payload.name === "analysis://failed") {
         if (libraryId && payload.data) {

@@ -5,8 +5,9 @@ import { systemApi } from "@/api/assets";
 import { useLibraries, useResolvedLibraryId } from "@/api/useCurrentLibrary";
 import { ThemeToggle } from "@/theme/ThemeProvider";
 import { KeepAliveOutlet } from "@/router/keepAlive";
-import { WindowControls } from "@/components";
+import { NotificationBell, WindowControls } from "@/components";
 import { libraryIdFromPath } from "@/store/libraryStore";
+import { useLiveEvents } from "@/live/useLiveEvents";
 import { useTaskBadge } from "./tasks/_/useTasks";
 
 function pathMatches(pathname: string, base: string) {
@@ -229,12 +230,17 @@ function RailLink({
 export default function RootLayout() {
   const { pathname } = useLocation();
   const libraryId = libraryIdFromPath(pathname);
+  // 根布局挂一次：分析完成刷列表 + 新通知刷角标。
+  useLiveEvents();
 
   return (
     <div className="flex h-full overflow-hidden bg-background text-foreground">
       <ModuleRail />
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <WindowControls className="absolute right-0 top-0" />
+        <div className="absolute right-0 top-0 z-20 flex items-center">
+          <NotificationBell />
+          <WindowControls />
+        </div>
         <KeepAliveOutlet key={libraryId ?? "root"} />
       </div>
     </div>

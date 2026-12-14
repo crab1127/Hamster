@@ -16,6 +16,7 @@ pub mod export;
 pub mod hash;
 pub mod import;
 pub mod models;
+pub mod notifications;
 pub mod probe;
 pub mod routes;
 pub mod scan_filter;

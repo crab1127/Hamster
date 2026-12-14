@@ -65,7 +65,7 @@ export function ScanFilterSettings() {
     onSuccess: () => {
       toast.add({
         title: "已开始重新扫描",
-        description: "进度可在任务中心查看；已入库的素材不会因规则变化被删除",
+        description: "扫描在后台进行；已入库的素材不会因规则变化被删除",
         type: "success",
       });
     },

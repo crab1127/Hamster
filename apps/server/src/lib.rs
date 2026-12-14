@@ -38,6 +38,7 @@ use assets::{
     collect::CollectService,
     embed::ClipService,
     events::SseEvent,
+    notifications::NotificationHub,
     scan_filter::ScanFilter,
     scanner::ScanRegistry,
     text_embed::TextEmbedService,
@@ -75,6 +76,8 @@ pub struct AppState {
     pub tools: Arc<model_runtime::ToolManager>,
     /// 采集下载：任务在全局库，按 library_id 解析目标库目录。
     pub collect: Arc<CollectService>,
+    /// 扫描 / 分析失败等应用内通知。
+    pub notifications: Arc<NotificationHub>,
 }
 
 impl AppState {
@@ -90,6 +93,7 @@ impl AppState {
         let clip = Arc::new(ClipService::new(Arc::clone(&models)));
         let text = Arc::new(TextEmbedService::new(Arc::clone(&models)));
         let collect = CollectService::new(global.clone(), Arc::clone(&tools), Arc::clone(&registry));
+        let notifications = Arc::new(NotificationHub::new(events.clone()));
         Self {
             global,
             config: Arc::new(config),
@@ -101,6 +105,7 @@ impl AppState {
             text,
             tools,
             collect,
+            notifications,
         }
     }
 }
@@ -123,6 +128,7 @@ pub struct LibState {
     pub clip: Arc<ClipService>,
     pub text: Arc<TextEmbedService>,
     pub tools: Arc<model_runtime::ToolManager>,
+    pub notifications: Arc<NotificationHub>,
 }
 
 impl FromRequestParts<AppState> for LibState {
@@ -148,6 +154,7 @@ impl FromRequestParts<AppState> for LibState {
             scan_filter: Arc::clone(&ctx.filter),
             watch: Arc::clone(&ctx.watch),
             models: Arc::clone(&state.models),
+            notifications: Arc::clone(&state.notifications),
             clip: Arc::clone(&state.clip),
             text: Arc::clone(&state.text),
             tools: Arc::clone(&state.tools),
@@ -380,6 +387,7 @@ pub async fn start(
         Arc::clone(&state.registry),
         Arc::clone(&state.tools),
         state.events.clone(),
+        Arc::clone(&state.notifications),
         Arc::clone(&state.clip),
         Arc::clone(&state.text),
         Arc::new(WorkerLimits::default()),

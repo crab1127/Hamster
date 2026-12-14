@@ -36,7 +36,7 @@ pub enum ApiError {
     /// 远程导入的 URL 非法（非 http(s)、解析失败、指向私网/回环）。
     #[error("invalid url: {0}")]
     InvalidUrl(String),
-    /// 远程资源不是受支持的图片格式（魔数不是 jpg/png/webp/gif/bmp/tiff）。
+    /// 远程资源不是图片（魔数 / SVG 头都认不出；HTML 错误页等）。
     #[error("unsupported media type")]
     UnsupportedType,
     /// 下载远程资源失败：上游非 2xx、超时、连接中断。
@@ -76,6 +76,8 @@ pub enum ApiError {
     /// 素材没有该语言的字幕。
     #[error("subtitle not found")]
     SubtitleNotFound,
+    #[error("notification not found")]
+    NotificationNotFound,
     /// 素材没有 `source_url`，无法回原站补拉字幕。
     #[error("asset has no source url")]
     NoSourceUrl,
@@ -111,6 +113,7 @@ impl ApiError {
             | Self::BoardNodeNotFound
             | Self::DownloadTaskNotFound
             | Self::SubtitleNotFound
+            | Self::NotificationNotFound
             | Self::ThumbnailNotReady => StatusCode::NOT_FOUND,
             Self::DuplicateTag
             | Self::DuplicateWatchRoot
@@ -162,6 +165,7 @@ impl ApiError {
             Self::DownloadTaskState(_) => "DOWNLOAD_TASK_STATE",
             Self::RangeNotSatisfiable => "RANGE_NOT_SATISFIABLE",
             Self::SubtitleNotFound => "SUBTITLE_NOT_FOUND",
+            Self::NotificationNotFound => "NOTIFICATION_NOT_FOUND",
             Self::NoSourceUrl => "NO_SOURCE_URL",
             Self::SubtitleFetchFailed(_) => "SUBTITLE_FETCH_FAILED",
             Self::NotImplemented => "NOT_IMPLEMENTED",

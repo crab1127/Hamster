@@ -80,7 +80,7 @@ export function useFileDrop(): UseFileDropResult {
       if (scanningRef.current) {
         toast.add({
           title: "已有扫描在进行中",
-          description: "等当前扫描结束后再拖入，进度可在任务中心查看",
+          description: "等当前扫描结束后再拖入",
           type: "error",
         });
         return;

@@ -52,7 +52,6 @@ use hdm_api_contract::{
     SCAN_PATH, SCAN_STATUS_PATH, SCAN_FILTER_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
     SUBTITLES_SEARCH_PATH, TAGS_MERGE_PATH, TAGS_PATH,
     TAG_ASSOCIATIONS_PATH, TAG_BY_ID_PATH,
-    TASK_CANCEL_PATH, TASK_RETRY_PATH, TASKS_PATH,
     TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_PATH,
     VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH, VIRTUAL_FOLDER_MEMBERS_PATH,
     VIRTUAL_FOLDER_MOVE_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH, WATCH_ROOT_SUBFOLDERS_PATH,
@@ -85,10 +84,7 @@ fn invalid_json(rejection: JsonRejection) -> ApiError {
 
 /// 任务中心：跨库聚合，挂在全局路由上。
 pub fn tasks_router() -> Router<AppState> {
-    Router::new()
-        .route(TASKS_PATH, get(tasks::summary))
-        .route(TASK_CANCEL_PATH, post(tasks::cancel_task))
-        .route(TASK_RETRY_PATH, post(tasks::retry_task))
+    tasks::router()
 }
 
 pub fn router() -> Router<AppState> {
@@ -214,6 +210,7 @@ async fn start_scan(
         state.library.id.clone(),
         Arc::clone(&state.config),
         state.events.clone(),
+        Arc::clone(&state.notifications),
         Arc::clone(&state.scan_filter),
         &request,
     )?;

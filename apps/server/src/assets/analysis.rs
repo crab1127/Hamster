@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use hdm_api_contract::NotificationKind;
 use tokio::sync::{broadcast, Semaphore};
 
 use crate::{db::Db, utils::now_rfc3339};
@@ -26,6 +27,7 @@ use super::{
     events::{AnalysisDonePayload, AnalysisFailedPayload, SseEvent},
     hash,
     models::JobRow,
+    notifications::NotificationHub,
     probe,
     subtitle,
     text_embed::{reenqueue_if_described, TextEmbedService, JOB_EMBED_TEXT, STALE_DESCRIPTION},
@@ -37,6 +39,19 @@ pub use super::asr::JOB_TRANSCRIBE;
 pub const JOB_THUMBNAIL: &str = "thumbnail";
 pub const JOB_HASH_FULL: &str = "hash_full";
 pub const JOB_COLOR: &str = "color";
+
+/// 任务 / 通知展示用的中文名。
+pub fn job_type_label(job_type: &str) -> &str {
+    match job_type {
+        JOB_THUMBNAIL => "缩略图",
+        JOB_COLOR => "主色提取",
+        JOB_HASH_FULL => "完整哈希",
+        JOB_EMBED => "图像向量",
+        JOB_EMBED_TEXT => "文本向量",
+        JOB_TRANSCRIBE => "语音转写",
+        other => other,
+    }
+}
 
 /// 入队到全局库。依赖 `idx_jobs_active_unique`（同库同素材同类型只允许一个活跃任务）。
 pub async fn enqueue_job(
@@ -460,6 +475,7 @@ pub struct AnalysisWorker {
     /// ffmpeg 在每次任务执行时解析（D-060）：设置页装完立刻生效，不用重启。
     tools: Arc<model_runtime::ToolManager>,
     events: broadcast::Sender<SseEvent>,
+    notifications: Arc<NotificationHub>,
     clip: Arc<ClipService>,
     text: Arc<TextEmbedService>,
     sem_total: Arc<Semaphore>,
@@ -481,6 +497,7 @@ impl AnalysisWorker {
         registry: Arc<crate::LibraryRegistry>,
         tools: Arc<model_runtime::ToolManager>,
         events: broadcast::Sender<SseEvent>,
+        notifications: Arc<NotificationHub>,
         clip: Arc<ClipService>,
         text: Arc<TextEmbedService>,
         limits: Arc<WorkerLimits>,
@@ -490,6 +507,7 @@ impl AnalysisWorker {
             registry,
             tools,
             events,
+            notifications,
             clip,
             text,
             sem_total: Arc::clone(&limits.total),
@@ -1302,8 +1320,20 @@ impl AnalysisWorker {
                 library_id: job.library_id.clone(),
                 asset_id: job.asset_id.clone(),
                 job_type: job.job_type.clone(),
-                error: message,
+                error: message.clone(),
             }));
+
+        // 只有最终失败才进通知：中途重试对用户没意义。
+        if final_failure {
+            let label = job_type_label(&job.job_type);
+            self.notifications.push(
+                NotificationKind::AnalysisFailed,
+                format!("{label}失败"),
+                message,
+                job.library_id.clone(),
+                job.asset_id.clone(),
+            );
+        }
     }
 }
 
@@ -1412,11 +1442,13 @@ mod tests {
             model_runtime::ToolManager::new(dir.path().join("tools"), None)
                 .with_system_lookup(false),
         );
+        let notifications = Arc::new(crate::assets::notifications::NotificationHub::new(events.clone()));
         let worker = AnalysisWorker::new(
             global.clone(),
             registry,
             tools,
             events,
+            notifications,
             clip,
             text,
             Arc::new(WorkerLimits::default()),

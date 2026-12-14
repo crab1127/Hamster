@@ -2,7 +2,11 @@
 //!
 //! 迭代 30：`engine=aria2` 的任务交给 `aria2_runner`，本文件只跑 yt-dlp。
 
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
 
 use model_runtime::{parse_done_line, parse_progress_line, ToolId};
 use tokio::{
@@ -16,6 +20,10 @@ use super::{aria2_runner, gallery, task, CollectService};
 pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSemaphorePermit) {
     if row.engine == task::ENGINE_ARIA2 {
         aria2_runner::run(svc, row, permit).await;
+        return;
+    }
+    if row.engine == task::ENGINE_HTTP {
+        super::http_runner::run(svc, row, permit).await;
         return;
     }
     if row.engine == task::ENGINE_GALLERYDL {
@@ -149,10 +157,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
 
     let status = child.wait().await;
     control.clear_pid();
-    let (parsed_error, stderr_tail) = stderr_handle
-        .await
-        .ok()
-        .unwrap_or((None, None));
+    let (parsed_error, stderr_tail) = stderr_handle.await.ok().unwrap_or((None, None));
     let stderr_message = parsed_error.or(stderr_tail);
 
     // 控制位优先于进程退出码：暂停/取消本来就会让退出码非 0
@@ -170,19 +175,25 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     }
 
     match status {
-        Ok(status) if status.success() => match final_path {
-            Some(path) => {
-                svc.flush().await;
-                svc.ingest(row_id(row), &path).await;
+        Ok(status) if status.success() => {
+            let path = match final_path {
+                Some(path) => Some(path),
+                None => find_output_fallback(&download_dir, row).await,
+            };
+            match path {
+                Some(path) => {
+                    svc.flush().await;
+                    svc.ingest(row_id(row), &path).await;
+                }
+                None => {
+                    svc.fail(row_id(row), "下载进程正常结束，但没有拿到最终文件路径")
+                        .await
+                }
             }
-            None => {
-                svc.fail(row_id(row), "下载进程正常结束，但没有拿到最终文件路径")
-                    .await
-            }
-        },
+        }
         Ok(status) => {
-            let message = stderr_message
-                .unwrap_or_else(|| format!("yt-dlp 退出码 {:?}", status.code()));
+            let message =
+                stderr_message.unwrap_or_else(|| format!("yt-dlp 退出码 {:?}", status.code()));
             svc.fail(row_id(row), &message).await;
         }
         Err(error) => {
@@ -194,4 +205,90 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
 
 fn row_id(row: &task::TaskRow) -> &str {
     &row.id
+}
+
+/// 从 URL / video_id 抽出可在文件名里匹配的片段（B 站 BV、YouTube id）。
+fn media_id_hint(row: &task::TaskRow) -> Option<String> {
+    if let Some(id) = row
+        .video_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        return Some(id.to_string());
+    }
+    let url = row.url.as_str();
+    if let Some(start) = url.find("BV") {
+        let id: String = url[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if id.len() >= 10 {
+            return Some(id);
+        }
+    }
+    if let Some(idx) = url.find("watch?v=") {
+        let rest = &url[idx + "watch?v=".len()..];
+        let id: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn is_media_output(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".part") || lower.ends_with(".ytdl") {
+        return false;
+    }
+    [
+        ".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".mov", ".avi",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+/// `after_move` / `after_video` 都没打出路径时：按 id 扫下载目录，取最大的成品文件。
+async fn find_output_fallback(dir: &Path, row: &task::TaskRow) -> Option<String> {
+    let hint = media_id_hint(row)?;
+    let mut entries = tokio::fs::read_dir(dir).await.ok()?;
+    let mut best: Option<(u64, SystemTime, PathBuf)> = None;
+
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.contains(&hint) || !is_media_output(&name) {
+            continue;
+        }
+        let meta = entry.metadata().await.ok()?;
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        if len < 1024 {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let path = entry.path();
+        let replace = match &best {
+            None => true,
+            Some((best_len, best_mod, _)) => {
+                len > *best_len || (len == *best_len && modified > *best_mod)
+            }
+        };
+        if replace {
+            best = Some((len, modified, path));
+        }
+    }
+
+    let (_, _, path) = best?;
+    tracing::info!(
+        task_id = %row.id,
+        path = %path.display(),
+        "yt-dlp 未打印完成路径，已用目录扫描回落"
+    );
+    Some(path.to_string_lossy().into_owned())
 }

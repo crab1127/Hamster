@@ -831,8 +831,12 @@ export interface CreateDownloadRequest {
   quality?: string;
   /** probe 返回的格式选择器（如 `137+ba`）；图集整集用 `count:N` */
   format_id?: string;
-  /** ytdlp / aria2 / gallerydl */
+  /** ytdlp / aria2 / gallerydl / http / auto */
   engine?: string;
+  /** 防盗链 Referer（页面 URL） */
+  referer?: string;
+  /** 嗅探提示：img / video / audio */
+  hint?: string;
 }
 
 export interface ResolveDownloadRequest {
@@ -1048,47 +1052,69 @@ export interface ScreenshotCreateResponse {
   deduped: boolean;
 }
 
-// ============ 任务中心（迭代 28 / D-084） ============
-// 服务端把五类后台任务归一化后聚合，只返回「进行中」与「失败待处理」。
+// ============ 任务中心（迭代 28 / D-084，收窄为下载/模型/工具） ============
 
 export type TaskSource = "download" | "scan" | "analysis" | "model" | "tool";
 
-/** 五套原始状态机压成三态；`waiting` 同时覆盖排队与已暂停。 */
-export type TaskState = "waiting" | "running" | "failed";
+/** 归一化状态；`waiting` 覆盖排队与已暂停，细看用 `phase`。 */
+export type TaskState = "waiting" | "running" | "failed" | "completed";
 
 export interface TaskItemDTO {
-  /** 各自域里的主键：download 是 task id、scan 是 scan_id、analysis 是 job id。 */
   id: string;
-  /** 所属资源库；扫描/模型/工具等非库任务为空串。 */
   library_id?: string;
   source: TaskSource;
   state: TaskState;
+  /** queued / preparing / downloading / paused / failed / completed / … */
+  phase?: string | null;
   title: string;
   subtitle?: string | null;
-  /** 0..1；分析任务是离散 job，没有连续进度，为 null。 */
   progress?: number | null;
   detail?: string | null;
   error?: string | null;
   cancelable: boolean;
   retryable: boolean;
+  pausable?: boolean;
+  removable?: boolean;
   started_at?: string | null;
-}
-
-export interface TaskGroupDTO {
-  source: TaskSource;
-  title: string;
-  summary: string;
-  running: number;
-  waiting: number;
-  failed: number;
-  items: TaskItemDTO[];
-  /** `items` 被服务端截断（分析任务可能上千条）。 */
-  truncated: boolean;
+  finished_at?: string | null;
+  bytes_downloaded?: number | null;
+  bytes_total?: number | null;
+  speed_bps?: number | null;
+  eta_seconds?: number | null;
+  thumbnail_url?: string | null;
+  url?: string | null;
+  asset_id?: string | null;
+  file_path?: string | null;
+  engine?: string | null;
+  quality?: string | null;
+  duration_ms?: number | null;
 }
 
 export interface TaskSummaryDTO {
   running: number;
   waiting: number;
   failed: number;
-  groups: TaskGroupDTO[];
+  completed?: number;
+  total_speed_bps?: number;
+  items: TaskItemDTO[];
+}
+
+// ============ 通知 ============
+
+export type NotificationKind = "scan_failed" | "scan_warning" | "analysis_failed";
+
+export interface NotificationDTO {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  library_id?: string;
+  asset_id?: string;
+  read: boolean;
+  created_at: string;
+}
+
+export interface NotificationListDTO {
+  unread: number;
+  items: NotificationDTO[];
 }

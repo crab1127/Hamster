@@ -91,6 +91,7 @@ import type {
   ScreenshotQuery,
   TaskSource,
   TaskSummaryDTO,
+  NotificationListDTO,
 } from "./types";
 
 const PREFIX = "/api";
@@ -98,12 +99,23 @@ const PREFIX = "/api";
 const PATHS = {
   health: `${PREFIX}/health`,
   events: `${PREFIX}/events`,
-  // 任务中心（迭代 28）：五类后台任务聚合视图。
+  // 任务中心：下载 / 模型 / 工具。
   tasks: `${PREFIX}/tasks`,
   taskCancel: (source: string, id: string) =>
     `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/cancel`,
   taskRetry: (source: string, id: string) =>
     `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/retry`,
+  taskPause: (source: string, id: string) =>
+    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/pause`,
+  taskResume: (source: string, id: string) =>
+    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/resume`,
+  taskRemove: (source: string, id: string) =>
+    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}`,
+  notifications: `${PREFIX}/notifications`,
+  notificationsReadAll: `${PREFIX}/notifications/read-all`,
+  notificationRead: (id: string) =>
+    `${PREFIX}/notifications/${encodeURIComponent(id)}/read`,
+  notification: (id: string) => `${PREFIX}/notifications/${encodeURIComponent(id)}`,
   assets: `${PREFIX}/assets`,
   batch: `${PREFIX}/assets/batch`,
   exportAssets: `${PREFIX}/assets/export`,
@@ -618,10 +630,9 @@ export const librariesApi = {
 };
 
 /**
- * 任务中心（迭代 28 / D-084）。
+ * 任务中心（迭代 28 / D-084，收窄）。
  *
- * 只返回「进行中」与「失败待处理」：已完成的历史留在采集页 / 设置页里看。
- * 取消与重试按来源分发，服务端决定哪些来源真的支持重试。
+ * 下载 / 模型 / 工具；下载另含最近完成。
  */
 export const tasksApi = {
   summary: () => apiFetch<TaskSummaryDTO>(PATHS.tasks),
@@ -631,4 +642,27 @@ export const tasksApi = {
 
   retry: (source: TaskSource, id: string) =>
     apiFetch<void>(PATHS.taskRetry(source, id), { method: "POST" }),
+
+  pause: (source: TaskSource, id: string) =>
+    apiFetch<void>(PATHS.taskPause(source, id), { method: "POST" }),
+
+  resume: (source: TaskSource, id: string) =>
+    apiFetch<void>(PATHS.taskResume(source, id), { method: "POST" }),
+
+  remove: (source: TaskSource, id: string) =>
+    apiFetch<void>(PATHS.taskRemove(source, id), { method: "DELETE" }),
+};
+
+/** 扫描 / 分析失败等应用内通知。 */
+export const notificationsApi = {
+  list: () => apiFetch<NotificationListDTO>(PATHS.notifications),
+
+  markRead: (id: string) =>
+    apiFetch<void>(PATHS.notificationRead(id), { method: "POST" }),
+
+  markAllRead: () =>
+    apiFetch<void>(PATHS.notificationsReadAll, { method: "POST" }),
+
+  remove: (id: string) =>
+    apiFetch<void>(PATHS.notification(id), { method: "DELETE" }),
 };

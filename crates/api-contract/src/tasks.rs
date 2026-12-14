@@ -1,24 +1,21 @@
-//! 任务中心：把散落在五个来源的后台任务聚合成一份统一视图（迭代 28 / D-084）。
+//! 任务中心：下载 / 模型安装 / 工具安装的统一进度视图（迭代 28 / D-084，后收窄）。
 //!
-//! 为什么必须由服务端聚合：下载在 `download_tasks`、分析在 `analysis_jobs`、扫描在
-//! 内存 `ScanRegistry`、模型与工具安装各自在 `model-runtime` 里，状态机、可枚举性、
-//! 可取消性全都不一样。前端并发发五路请求既浪费又会各自轮询，所以合成一份
-//! `TaskSummaryDTO`，任务页、侧栏角标、标题栏指示器共用同一个数据源。
+//! 扫描与素材分析改为静默后台任务，失败进通知页，不占用任务中心。
+//! 服务端仍聚合多源状态机，前端只消费扁平 `items`。
 //!
-//! **只暴露「还在进行中」与「失败待处理」的任务**：已完成的留在各自业务页面
-//! （采集页、设置页）里看，不往这里堆，否则任务页会退化成日志查看器。
+//! 进行中 / 排队 / 失败为主；下载另带最近完成若干条，便于「打开素材 / 清除」。
 
 use serde::{Deserialize, Serialize};
 
-/// 任务来源。前端按它分组、选图标，也用它拼取消/重试的 URL。
+/// 任务来源。前端按它选图标，也用它拼取消/重试的 URL。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskSource {
     /// yt-dlp 视频下载（`download_tasks`）
     Download,
-    /// 文件夹扫描（内存 `ScanRegistry`）
+    /// 文件夹扫描（内存 `ScanRegistry`）——任务中心不再展示，枚举保留兼容。
     Scan,
-    /// 素材分析：缩略图 / 主色 / 完整哈希 / 向量 / 转写（`analysis_jobs`）
+    /// 素材分析——任务中心不再展示，枚举保留兼容。
     Analysis,
     /// 本地模型安装（`ModelManager`）
     Model,
@@ -58,18 +55,16 @@ impl TaskSource {
     }
 }
 
-/// 归一化状态。
-///
-/// 五套原始状态机（`queued/preparing/downloading/paused`、`pending/running`、
-/// `downloading/extracting/verifying`）压成三态，页面只认这三个；以后新增任务类型
-/// 只需在聚合层加一段映射，前端不用改。
+/// 归一化状态（筛选 / 角标用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
-    /// 排队 / 已暂停（`queued`、`pending`、`paused`）
+    /// 排队 / 已暂停
     Waiting,
     Running,
     Failed,
+    /// 最近完成（下载短暂保留）。
+    Completed,
 }
 
 impl TaskState {
@@ -79,61 +74,88 @@ impl TaskState {
     }
 }
 
-/// 单条任务明细（分组展开后看到的一行）。
+/// 单条任务明细。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskItemDTO {
-    /// 在各自域里的主键：download 是 task id、scan 是 scan_id、analysis 是 job id、
-    /// model / tool 是模型或工具 id。
     pub id: String,
-    /// 所属库；扫描 / 模型 / 工具等非库任务为空串。
     #[serde(default)]
     pub library_id: String,
     pub source: TaskSource,
     pub state: TaskState,
-    /// 主标题：文件名 / 目录 / 素材名 / 模型名。
+    /// 细粒度阶段：`queued` / `preparing` / `downloading` / `paused` /
+    /// `failed` / `completed` / `verifying` / `extracting` 等。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
     pub title: String,
-    /// 副标题：UP 主、任务类型中文名、版本号等。
     pub subtitle: Option<String>,
-    /// 0.0..=1.0。分析任务是离散 job，没有连续进度，给 `None`。
     pub progress: Option<f32>,
-    /// 服务端拼好的细节文案：「12.3 MB / 45.6 MB · 2.1 MB/s」「128 / 300 个文件」。
+    /// 服务端拼好的细节文案（兼容旧前端）。
     pub detail: Option<String>,
     pub error: Option<String>,
     pub cancelable: bool,
     pub retryable: bool,
-    /// RFC3339，只对 `Running` 有意义。
+    #[serde(default)]
+    pub pausable: bool,
+    /// 可删除任务记录（完成 / 失败 / 已取消）。
+    #[serde(default)]
+    pub removable: bool,
     pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_downloaded: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_bps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
 }
 
-/// 一组同类任务。页面按组折叠，默认只展开有任务在跑的那几组。
+/// 一组同类任务（服务端内部聚合用；对外响应已改为扁平 `items`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskGroupDTO {
     pub source: TaskSource,
-    /// 组标题：「视频下载」「文件夹扫描」「素材分析」「模型安装」「工具安装」
     pub title: String,
-    /// 一句话现状：「3 个下载中 · 2 个排队」
     pub summary: String,
     pub running: u32,
     pub waiting: u32,
     pub failed: u32,
-    /// 逐条明细。分析任务可能上千条，会被服务端 `limit` 截断。
     pub items: Vec<TaskItemDTO>,
-    /// `items` 是否被截断（截断时前端要提示「仅显示前 N 条」）。
     pub truncated: bool,
 }
 
 impl TaskGroupDTO {
     pub fn is_empty(&self) -> bool {
-        self.running == 0 && self.waiting == 0 && self.failed == 0
+        self.running == 0 && self.waiting == 0 && self.failed == 0 && self.items.is_empty()
     }
 }
 
-/// `GET /api/tasks` 的响应：顶部汇总 + 分组明细。
+/// `GET /api/tasks` 的响应。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskSummaryDTO {
     pub running: u32,
     pub waiting: u32,
     pub failed: u32,
-    /// 只含非空分组；有失败的组排前面，其次按运行中数量降序。
-    pub groups: Vec<TaskGroupDTO>,
+    /// 列表里「最近完成」条数（不含进行中）。
+    #[serde(default)]
+    pub completed: u32,
+    /// 所有 downloading 任务的瞬时速度之和（字节/秒）。
+    #[serde(default)]
+    pub total_speed_bps: u64,
+    pub items: Vec<TaskItemDTO>,
 }

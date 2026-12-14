@@ -320,7 +320,9 @@ async fn fetch(
             .header(header::USER_AGENT, ua_value.clone())
             .header(
                 header::ACCEPT,
-                HeaderValue::from_static("image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5"),
+                HeaderValue::from_static(
+                    "image/avif,image/webp,image/heic,image/heif,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5",
+                ),
             );
         if same_host {
             if let Some(referer) = referer {
@@ -418,19 +420,98 @@ async fn fetch(
     )))
 }
 
-/// 只认魔数。`content-type` 与 URL 后缀都是服务器想怎么说就怎么说，
-/// 唯独文件头骗不了——这也顺手挡掉了「HTML 错误页存成 .jpg」。
+/// 用内容认格式：先自定义魔数（含 AVIF/HEIC/SVG），再交给 `image::guess_format`。
+/// `content-type` 与 URL 后缀都不可信；HTML 错误页会被挡掉。
 fn detect_image(bytes: &[u8]) -> Result<&'static str, ApiError> {
-    let format = image::guess_format(bytes).map_err(|_| ApiError::UnsupportedType)?;
+    if let Some(ext) = sniff_svg(bytes) {
+        return Ok(ext);
+    }
+    if let Some(ext) = sniff_iso_bmff_image(bytes) {
+        return Ok(ext);
+    }
+    if let Some(ext) = sniff_ico(bytes) {
+        return Ok(ext);
+    }
+    match image::guess_format(bytes) {
+        Ok(format) => ext_for_image_format(format),
+        Err(_) => Err(ApiError::UnsupportedType),
+    }
+}
+
+fn ext_for_image_format(format: image::ImageFormat) -> Result<&'static str, ApiError> {
+    use image::ImageFormat::*;
     match format {
-        image::ImageFormat::Jpeg => Ok("jpg"),
-        image::ImageFormat::Png => Ok("png"),
-        image::ImageFormat::WebP => Ok("webp"),
-        image::ImageFormat::Gif => Ok("gif"),
-        image::ImageFormat::Bmp => Ok("bmp"),
-        image::ImageFormat::Tiff => Ok("tiff"),
-        // avif / svg / ico 之类没有解码器或不适合入库，统一按不支持处理。
+        Jpeg => Ok("jpg"),
+        Png => Ok("png"),
+        WebP => Ok("webp"),
+        Gif => Ok("gif"),
+        Bmp => Ok("bmp"),
+        Tiff => Ok("tiff"),
+        Ico => Ok("ico"),
+        Avif => Ok("avif"),
+        Tga => Ok("tga"),
+        Dds => Ok("dds"),
+        Hdr => Ok("hdr"),
+        OpenExr => Ok("exr"),
+        Farbfeld => Ok("ff"),
+        Pnm => Ok("pnm"),
+        Qoi => Ok("qoi"),
+        // 其余少见容器：能认出就先收下，扩展名用 crate 的 debug 名不合适，统一拒掉以免乱后缀。
         _ => Err(ApiError::UnsupportedType),
+    }
+}
+
+/// ISO BMFF：`....ftypXXXX` —— AVIF / HEIC / HEIF 共用这套盒子。
+fn sniff_iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let window = &bytes[..bytes.len().min(64)];
+    let has = |brand: &[u8; 4]| window.windows(4).any(|w| w == brand);
+    if has(b"avif") || has(b"avis") || has(b"avio") {
+        return Some("avif");
+    }
+    if has(b"heic") || has(b"heix") || has(b"hevc") || has(b"hevx") {
+        return Some("heic");
+    }
+    if has(b"heif") || has(b"mif1") || has(b"msf1") || has(b"heim") || has(b"heis") {
+        return Some("heif");
+    }
+    None
+}
+
+/// ICO / CUR：`00 00 01 00` / `00 00 02 00`。
+fn sniff_ico(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 6 {
+        return None;
+    }
+    if bytes[0] == 0 && bytes[1] == 0 && bytes[3] == 0 && (bytes[2] == 1 || bytes[2] == 2) {
+        Some("ico")
+    } else {
+        None
+    }
+}
+
+/// SVG：可选 BOM / 空白 / XML 声明后出现 `<svg`。
+fn sniff_svg(bytes: &[u8]) -> Option<&'static str> {
+    let mut i = 0;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        i = 3;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let tail = bytes.get(i..)?;
+    let head_len = tail.len().min(1024);
+    let head = std::str::from_utf8(&tail[..head_len]).ok()?.to_ascii_lowercase();
+    // 普通 HTML 错误页不当 SVG。
+    if (head.contains("<!doctype html") || head.contains("<html")) && !head.contains("<svg") {
+        return None;
+    }
+    if head.contains("<svg") {
+        Some("svg")
+    } else {
+        None
     }
 }
 
@@ -888,6 +969,34 @@ mod tests {
             detect_image(b"<!DOCTYPE html><html><body>404</body></html>"),
             Err(ApiError::UnsupportedType)
         ));
+    }
+
+    #[test]
+    fn detects_avif_heic_ico_svg_by_header() {
+        let mut avif = vec![0u8; 12];
+        avif[4..8].copy_from_slice(b"ftyp");
+        avif[8..12].copy_from_slice(b"avif");
+        assert_eq!(detect_image(&avif).unwrap(), "avif");
+
+        let mut heic = vec![0u8; 12];
+        heic[4..8].copy_from_slice(b"ftyp");
+        heic[8..12].copy_from_slice(b"heic");
+        assert_eq!(detect_image(&heic).unwrap(), "heic");
+
+        let mut heif = vec![0u8; 24];
+        heif[4..8].copy_from_slice(b"ftyp");
+        heif[8..12].copy_from_slice(b"mif1");
+        heif[16..20].copy_from_slice(b"heif");
+        assert_eq!(detect_image(&heif).unwrap(), "heif");
+
+        let ico = [0u8, 0, 1, 0, 1, 0];
+        assert_eq!(detect_image(&ico).unwrap(), "ico");
+
+        assert_eq!(
+            detect_image(b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
+                .unwrap(),
+            "svg"
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ const HUMAN: Record<string, string> = {
   BAD_RESPONSE: "服务端返回的不是 JSON",
   // 服务端 import（D-065）
   INVALID_URL: "地址不合法：只允许公网 http(s)，内网 / 回环地址会被拒绝",
-  UNSUPPORTED_TYPE: "不是受支持的图片格式（服务端按文件魔数判定）",
+  UNSUPPORTED_TYPE: "不是图片内容（服务端按文件头判定，HTML 错误页等会被拒绝）",
   FILE_TOO_LARGE: "文件超过 100MB 上限",
   FETCH_FAILED: "下载失败：防盗链、超时或上游返回错误",
   // 服务端 collect（D-061）

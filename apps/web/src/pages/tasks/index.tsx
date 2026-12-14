@@ -1,14 +1,13 @@
-import { ModuleHeader } from "@/components";
-import type { PageMeta } from "@/router/pageRoute";
-import { TaskCenterView } from "./_/TaskCenterView";
-import { Content } from "@/components/content";
-
+import { ModuleHeader } from "@/components"
+import type { PageMeta } from "@/router/pageRoute"
+import { TaskCenterView } from "./_/TaskCenterView"
+import { Content } from "@/components/content"
 export const meta: PageMeta = {
   title: "任务中心",
   keepAlive: true,
-};
+}
 
-/** `/tasks` —— 全局任务中心（主库聚合各资源库的下载/分析等）。 */
+/** `/tasks` —— 全局任务中心（下载 / 模型 / 工具）。 */
 export default function TaskPage() {
   return (
     <>
@@ -17,5 +16,5 @@ export default function TaskPage() {
         <TaskCenterView />
       </Content>
     </>
-  );
+  )
 }
