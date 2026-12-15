@@ -35,6 +35,7 @@ import {
 } from "./filterChips";
 import { FilterEditorPanel } from "./FilterEditors";
 import { FilterRow, FlatFilterRow, FlatPill } from "./FlatFilters";
+import { cn } from "cn";
 
 const FLAT_GROUP_SET = new Set<string>(FLAT_FILTER_GROUPS);
 
@@ -201,7 +202,7 @@ export function SearchBox({
       <div
         key={chip.key}
         className={
-          "flex h-8 items-center gap-1 rounded-lg pl-2.5 pr-1 text-xs transition-colors " +
+          "flex h-7 items-center gap-1 rounded-lg pl-2.5 pr-1 text-xs transition-colors " +
           (chip.excluded
             ? "bg-destructive/10 text-destructive ring-1 ring-destructive/30"
             : isOpen
@@ -287,7 +288,9 @@ export function SearchBox({
           inputRef.current?.focus();
           setOpen(true);
         }}
-        className="flex h-8 w-full items-center gap-1 rounded-full border border-border/80 bg-input/30 pl-2.5 pr-1 transition-[border-color,background-color,box-shadow] focus-within:border-ring focus-within:bg-input/50 focus-within:ring-2 focus-within:ring-ring/20 hover:bg-input/50"
+        className={cn("flex h-7 w-full items-center gap-1 rounded-full" , 
+          "bg-input/60 pl-2.5 pr-1 ",
+          "focus-within:bg-card/90 hover:bg-card/90")}
       >
         <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
 

@@ -23,7 +23,7 @@ export function ModuleHeader({
       )}
     >
       {title && (
-        <span className="flex min-w-0 shrink-0 items-center gap-1.5 truncate text-[12px] font-semibold tracking-tight">
+        <span className="flex min-w-0 pl-4 shrink-0 items-center gap-1.5 truncate text-[12px] font-semibold tracking-tight">
           {title}
         </span>
       )}

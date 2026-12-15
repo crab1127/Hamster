@@ -15,7 +15,7 @@ export const Content = ({
       )}
       style={{
         boxShadow:
-          "0 0 10px 0 color-mix(in srgb, var(--sidebar-border) 20%, transparent)",
+          "0 0 10px 0 color-mix(in srgb, var(--sidebar-border) 100%, transparent)",
       }}
     >
       {children}

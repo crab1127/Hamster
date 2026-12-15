@@ -152,6 +152,7 @@ function ModuleRail() {
           icon={Settings}
           active={pathMatches(location.pathname, "/settings")}
         />
+        <NotificationBell />
         <ThemeToggle compact />
         <div
           className="flex size-10 items-center justify-center"
@@ -260,7 +261,6 @@ export default function RootLayout() {
       <ModuleRail />
       <div className="relative flex min-w-0 flex-1 flex-col">
         <div className="absolute top-0 right-0 z-20 flex items-center">
-          <NotificationBell />
           <WindowControls />
         </div>
         <KeepAliveOutlet key={libraryId ?? "root"} />

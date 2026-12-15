@@ -166,29 +166,6 @@ function LiveHint() {
   )
 }
 
-/** 顶栏右侧的 Inspector 开关：常驻，任何视图都能收起/展开右栏。 */
-function InspectorToggle() {
-  const inspectorOpen = useAssetsUiStore((state) => state.inspectorOpen)
-  const toggleInspector = useAssetsUiStore((state) => state.toggleInspector)
-  return (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      className="ml-auto"
-      aria-label={inspectorOpen ? "收起信息面板" : "展开信息面板"}
-      aria-pressed={inspectorOpen}
-      title={inspectorOpen ? "收起信息面板" : "展开信息面板"}
-      onClick={toggleInspector}
-    >
-      {inspectorOpen ? (
-        <PanelRightClose className="size-4" aria-hidden />
-      ) : (
-        <PanelRightOpen className="size-4" aria-hidden />
-      )}
-    </Button>
-  )
-}
-
 /**
  * 素材模块布局：顶栏 + 可拖拽三栏壳（库侧栏 | 内容 Outlet | 信息面板 Inspector）+ 扫描/拖放。
  *
@@ -207,11 +184,10 @@ export default function AssetsLayout() {
 
   return (
     <ScanProvider>
-      <ModuleHeader title={<LibrarySwitcher />} className="gap-2 pl-3">
-        <div className="relative z-30 flex min-h-0 min-w-0 flex-1 items-center justify-center px-2">
+      <ModuleHeader title={<LibrarySwitcher />}>
+        <div className="relative z-30 flex min-h-0 min-w-0 flex-1 items-center justify-center">
           <AssetsModuleSearch />
         </div>
-        <InspectorToggle />
       </ModuleHeader>
       <Content className="relative flex min-h-0 flex-1">
         {/* 不能给 Group 加随 panelIds 变化的 key：那样每次收/展 Inspector 都会整组卸载重建，
