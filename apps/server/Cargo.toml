@@ -18,8 +18,12 @@ axum = "0.8.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "time", "process"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 hdm-api-contract = { path = "../../crates/api-contract" }
+hdm-mcp-core = { path = "../../crates/mcp-core" }
 download = { path = "../../crates/download" }
 model-runtime = { path = "../../crates/model-runtime" }
+async-trait = "0.1"
+bytes = "1"
+url = "2"
 
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
@@ -55,8 +59,8 @@ image = { version = "0.25", default-features = false, features = [
     "tiff",
     "ico",
 ] }
-uuid = { version = "1", features = ["v7"] }
-time = { version = "0.3", features = ["formatting"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

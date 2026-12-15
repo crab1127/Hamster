@@ -8,8 +8,8 @@ import {
   type ReactNode,
 } from "react"
 import { useLocation, useNavigate, useParams } from "react-router-dom"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Columns3, Folder, LayoutGrid, List, Rows3 } from "lucide-react"
+import { useQueryClient } from "@tanstack/react-query"
+import { Folder } from "lucide-react"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,20 +20,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@hdm/ui/components/alert-dialog"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@hdm/ui/components/dialog"
 import { Button } from "@hdm/ui/components/button"
 import { PreviewHost } from "@hdm/preview"
-import { assetsApi, searchApi, virtualFoldersApi } from "@/api/assets"
+import { assetsApi, virtualFoldersApi } from "@/api/assets"
 import { ApiError } from "@/api/client"
 import { useApiBaseUrl } from "@/api/useApiBaseUrl"
-import type { AssetDTO, SearchRequest } from "@/api/types"
+import type { AssetDTO, SortField, SortOrder } from "@/api/types"
 import { SubtitleHits } from "@assets/_/SubtitleHits"
 import { toPreviewAsset } from "@assets/_/previewAsset"
 import { openPath, revealPath } from "@/lib/desktop"
@@ -43,6 +35,7 @@ import { AssetGrid } from "@assets/_/AssetGrid"
 import { AssetFluidGrid } from "@assets/_/AssetFluidGrid"
 import { AssetList } from "@assets/_/AssetList"
 import { SelectionBar } from "@assets/_/SelectionBar"
+import { LibraryToolbar } from "@assets/_/LibraryToolbar"
 import {
   AssetContextMenu,
   type AssetMenuAction,
@@ -59,16 +52,13 @@ import {
 import { joinFolderPrefix } from "@assets/_/folderPath"
 import { folderDisplayName, useAssetsPaths } from "@assets/_paths"
 import { virtualFolderBreadcrumb } from "@assets/_/virtualFolderTree"
-import { FilterChips } from "@assets/_/search/FilterChips"
 import { useAssetsSearchStore } from "@assets/_/search/assetsSearchStore"
 import {
   defaultUrlState,
-  SORT_OPTIONS,
   buildSearchRequest,
   isFilterEmpty,
   readUrlState,
   urlStateToParams,
-  type LibraryFilter,
 } from "@assets/_/search/filters"
 import { describeError } from "@/lib/errors"
 import { useKeepAliveActive } from "@/router/keepAlive"
@@ -119,7 +109,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const sort = useAssetsSearchStore((state) => state.sort)
   const order = useAssetsSearchStore((state) => state.order)
   const view = useAssetsSearchStore((state) => state.view)
-  const storeUpdateFilter = useAssetsSearchStore((state) => state.updateFilter)
   const storeResetFilter = useAssetsSearchStore((state) => state.resetFilter)
   const storeSetSort = useAssetsSearchStore((state) => state.setSort)
   const storeSetView = useAssetsSearchStore((state) => state.setView)
@@ -350,6 +339,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const setSeek = useAssetsUiStore((state) => state.setSeek)
   const target = useAssetsUiStore((state) => state.target)
   const setInspectorOpen = useAssetsUiStore((state) => state.setInspectorOpen)
+  const inspectorOpen = useAssetsUiStore((state) => state.inspectorOpen)
+  const toggleInspector = useAssetsUiStore((state) => state.toggleInspector)
 
   /** 统一选中态：ids=批量选中集合，primary=详情聚焦项。两者都从 store 派生，切视图不丢。 */
   const selectedIds = useMemo<ReadonlySet<string>>(
@@ -357,7 +348,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
     [target]
   )
   const detailId = target.kind === "assets" ? target.primary : null
-  const [selectAllOpen, setSelectAllOpen] = useState(false)
   /**
    * 双击打开的主区预览。刻意放**局部**而不是统一 store：
    * 预览是「当前页面的临时模式」，切到标签/回收站时随 LibraryView 一起卸载才对。
@@ -510,64 +500,16 @@ export function LibraryView({ scope }: LibraryViewProps) {
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [clearSelection, keepAliveActive, previewId, selectAllLoaded])
 
-  const updateFilter = useCallback(
-    (patch: Partial<LibraryFilter>) => {
-      anchorRef.current = null
-      setTarget({ kind: "none" })
-      storeUpdateFilter(patch)
-    },
-    [setTarget, storeUpdateFilter]
-  )
-
   const resetFilter = useCallback(() => {
     storeResetFilter()
   }, [storeResetFilter])
 
   const changeSort = useCallback(
-    (value: string) => {
-      const option = SORT_OPTIONS.find((item) => item.value === value)
-      if (!option) {
-        return
-      }
-      storeSetSort(option.sort, option.order)
+    (nextSort: SortField, nextOrder: SortOrder) => {
+      storeSetSort(nextSort, nextOrder)
     },
     [storeSetSort]
   )
-
-  /** 全选当前筛选结果：取 id 后交给 SelectionBar 分批批量；选择由 500 分批逻辑兜底。 */
-  const selectAllResults = useMutation({
-    mutationFn: () => {
-      const request: SearchRequest =
-        source.kind === "search" ? { ...source.request } : {}
-      if (forcedUnclassified) {
-        request.unclassified = true
-      }
-      // 排序/分页对“选哪些”无影响，去掉以免和 ids 接口的稳定顺序混淆。
-      delete request.sort
-      delete request.order
-      delete request.page
-      delete request.page_size
-      return searchApi.ids(request)
-    },
-    onSuccess: (response) => {
-      anchorRef.current = null
-      commitSelection(response.ids, null)
-      setSelectAllOpen(false)
-      toast.add({
-        title: "已选择全部结果",
-        description: `已选中 ${response.total} 项，批量操作会按 500 条分批执行`,
-        type: "success",
-      })
-    },
-    onError: (cause) => {
-      setSelectAllOpen(false)
-      toast.add({
-        title: "全选失败",
-        description: describeError(cause),
-        type: "error",
-      })
-    },
-  })
 
   /** 右键菜单动作：即时动作直接做，批量动作按 500 分批，成功后统一失效列表。 */
   const executeMenuAction = useCallback(
@@ -822,14 +764,9 @@ export function LibraryView({ scope }: LibraryViewProps) {
           : "全部素材"
   /** 空态是否走「筛选无结果」：只看真实筛选条件，不含文件夹范围本身。 */
   const filteredEmpty = !isFilterEmpty(filter)
-  /** 语义检索固定按相似度排序，服务端不看 sort/order，所以不给可切换的排序下拉。 */
+  /** 服务端只在语义分支给素材贴 score；有分数说明本次是语义结果，固定按相似度排序。 */
   const semanticRanked =
-    source.kind === "search" && Boolean(source.request.semantic_query)
-  const sortValue = `${sort}:${order}`
-  const knownSort = SORT_OPTIONS.some((option) => option.value === sortValue)
-  const allLoadedSelected =
-    assets.length > 0 && selectedIds.size === assets.length
-  const hasResults = total > 0 || assets.length > 0
+    source.kind === "search" && assets.some((asset) => asset.score != null)
   /** 文件夹页只有子文件夹、没有直接素材时，别提示"去添加监控文件夹"。 */
   const emptyAction =
     childFolders.length > 0 ? (
@@ -842,19 +779,15 @@ export function LibraryView({ scope }: LibraryViewProps) {
       </p>
     )
 
-  const semantic = filter.semantic
-  const engine = filter.engine
-  /** 引擎选中的模型没就绪时服务端返 503 MODEL_NOT_READY，要直接说清该装哪个 / 怎么绕。 */
+  /** 字幕 RAG 依赖文本模型；未就绪时服务端返 503 MODEL_NOT_READY，要直接说清该装哪个。 */
   const modelNotReady =
-    semantic &&
+    filter.searchMode === "subtitle" &&
     query.error instanceof ApiError &&
     query.error.code === "MODEL_NOT_READY"
   const queryError = query.error ? describeError(query.error) : null
   const errorText =
     queryError && modelNotReady
-      ? engine === "text"
-        ? `${queryError}。到「设置 → 模型」安装并启用 bge-small-zh-v1.5，或切到「视觉」引擎。`
-        : `${queryError}。到「设置 → 模型」安装并启用 Chinese-CLIP，或切到「描述」引擎。`
+      ? `${queryError}。到「设置 → 模型」安装并启用 bge-small-zh-v1.5。`
       : queryError
 
   const headerStatus =
@@ -925,115 +858,16 @@ export function LibraryView({ scope }: LibraryViewProps) {
               </p>
             ) : null}
           </div>
-          <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
-            <div
-              className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5"
-              role="group"
-              aria-label="视图模式"
-            >
-              <button
-                type="button"
-                aria-label="网格视图"
-                aria-pressed={view === "grid"}
-                title="网格视图"
-                onClick={() => storeSetView("grid")}
-                className={`flex size-7 items-center justify-center rounded-md transition-colors ${
-                  view === "grid"
-                    ? "bg-card text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <LayoutGrid className="size-3.5" aria-hidden />
-              </button>
-              <button
-                type="button"
-                aria-label="列表视图"
-                aria-pressed={view === "list"}
-                title="列表视图"
-                onClick={() => storeSetView("list")}
-                className={`flex size-7 items-center justify-center rounded-md transition-colors ${
-                  view === "list"
-                    ? "bg-card text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <List className="size-3.5" aria-hidden />
-              </button>
-              <button
-                type="button"
-                aria-label="自适应视图"
-                aria-pressed={view === "justified"}
-                title="自适应视图（行高固定，宽度按原图比例）"
-                onClick={() => storeSetView("justified")}
-                className={`flex size-7 items-center justify-center rounded-md transition-colors ${
-                  view === "justified"
-                    ? "bg-card text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Rows3 className="size-3.5" aria-hidden />
-              </button>
-              <button
-                type="button"
-                aria-label="瀑布流视图"
-                aria-pressed={view === "masonry"}
-                title="瀑布流视图"
-                onClick={() => storeSetView("masonry")}
-                className={`flex size-7 items-center justify-center rounded-md transition-colors ${
-                  view === "masonry"
-                    ? "bg-card text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Columns3 className="size-3.5" aria-hidden />
-              </button>
-            </div>
-            {hasResults && (
-              <>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={assets.length === 0}
-                  onClick={allLoadedSelected ? clearSelection : selectAllLoaded}
-                >
-                  {allLoadedSelected ? "取消全选" : "全选已加载"}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={total === 0 || selectAllResults.isPending}
-                  onClick={() => setSelectAllOpen(true)}
-                  title="选中当前筛选条件下的全部结果（跨页）"
-                >
-                  {selectAllResults.isPending
-                    ? "选择中…"
-                    : `选择全部结果（${total}）`}
-                </Button>
-              </>
-            )}
-            {semanticRanked ? (
-              <span
-                title="语义检索按相似度排序，排序方式对结果无效"
-                className="flex h-8 shrink-0 items-center rounded-lg border border-border/70 bg-muted/60 px-2.5 text-xs text-muted-foreground"
-              >
-                按相似度
-              </span>
-            ) : (
-              <select
-                value={sortValue}
-                aria-label="排序方式"
-                onChange={(event) => changeSort(event.target.value)}
-                className="h-8 shrink-0 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm transition-colors outline-none hover:border-muted-foreground/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
-              >
-                {!knownSort && <option value={sortValue}>自定义排序</option>}
-                {SORT_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+          <LibraryToolbar
+            view={view}
+            sort={sort}
+            order={order}
+            onViewChange={storeSetView}
+            onSortChange={changeSort}
+            semanticRanked={semanticRanked}
+            inspectorOpen={inspectorOpen}
+            onToggleInspector={toggleInspector}
+          />
         </div>
       </header>
 
@@ -1063,16 +897,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
           commitSelection([assetId], assetId)
           setSeek({ assetId, ms: startMs, token: Date.now() })
           setInspectorOpen(true)
-        }}
-      />
-
-      <FilterChips
-        filter={filter}
-        onChange={updateFilter}
-        onClearAll={() => {
-          anchorRef.current = null
-          setTarget({ kind: "none" })
-          resetFilter()
         }}
       />
 
@@ -1186,34 +1010,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
           onDone={clearSelection}
         />
       )}
-
-      <Dialog open={selectAllOpen} onOpenChange={setSelectAllOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>选择全部结果？</DialogTitle>
-            <DialogDescription>
-              将选择当前条件下的 {total} 项（跨页）；批量操作会按 500
-              条分批执行。
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setSelectAllOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              size="sm"
-              disabled={selectAllResults.isPending}
-              onClick={() => selectAllResults.mutate()}
-            >
-              选择全部
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <AlertDialog
         open={menuConfirm !== null}

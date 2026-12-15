@@ -15,10 +15,11 @@ MediaForge 是本机运行的素材库：
 
 ```
 apps/
-  desktop/             Tauri 2 壳：内嵌 server、托盘、对话框、内嵌浏览器 WebView、截图
+  desktop/             Tauri 2 壳：内嵌 server、托盘、单实例、开机自启、按需主窗、内嵌浏览器
   server/              Axum HTTP API + SQLite（library + binary）
   web/                 React 19 + Vite；页面文件即路由；只发 HTTP
   browser-extension/   Chromium MV3：侧栏嗅探与入库
+  mcp/                 stdio MCP（hdm-mcp）→ 本机 HTTP；可拉起桌面宿主
 packages/
   ui/                  @hdm/ui（shadcn 基础件）
   shared/              @hdm/shared（无业务语义的 hooks / utils）
@@ -46,20 +47,25 @@ crates/
 ```
 ┌──────────────────────────── Tauri 进程 ────────────────────────────┐
 │  apps/desktop                                                      │
-│    · 启动内嵌 server（端口 18321–18331）                            │
-│    · 托盘 / 选文件 / 打开路径 / 通知                               │
+│    · 启动内嵌 server（端口 18321–18331）；可无主窗常驻              │
+│    · 托盘 / 单实例 / 开机自启（--background）                      │
+│    · 按需建主 WebView；关窗 destroy，服务继续                      │
 │    · 内嵌 WebView（浏览器模块）+ 截图                               │
 │         │                                                          │
 │         ▼ HTTP                                                     │
 │  apps/server (axum)  ◄──── apps/web（HashRouter）                  │
 └────────────────────────────────────────────────────────────────────┘
-         ▲
-         │ HTTP（探测同一端口区间）
-apps/browser-extension
+         ▲                              ▲
+         │ HTTP（探测 / server_url）    │ stdio MCP → 本机 HTTP
+apps/browser-extension              apps/mcp (hdm-mcp)
 ```
 
-- **内嵌模式**：桌面启动时 `ServerConfig::embedded_library(app_dir)`，在 `18321–18331` 找空闲口；扩展用同一区间发现服务。
+- **内嵌模式**：桌面启动时 `ServerConfig::embedded_library(app_dir)`，在 `18321–18331` 找空闲口；扩展与 MCP 用同一区间（并可读 `{app_dir}/server_url`）。
 - **独立模式**：`ServerConfig::from_env`，默认 `127.0.0.1:18321`，只试一个端口。
+- **无窗常驻**：`app.windows` 为空；交互启动默认出窗，`--background` / 开机自启不起窗；关窗不退出进程。
+- **MCP（两路）**：
+  - 本机：`apps/mcp` stdio `hdm-mcp` → 本机 HTTP；可 `HDM_API_BASE_URL`。
+  - 独立部署：`POST /mcp` Streamable HTTP（`crates/mcp-core` + `apps/server/src/mcp`）。
 - 默认应用目录（Windows）：`%APPDATA%\mediaforge`。
 
 ## 5. 多库模型
@@ -114,7 +120,11 @@ HTTP 路由约定（见 `router.rs` 的 `rewire_library`）：
 | WebView CRUD / eval / mute | 内嵌浏览器模块 |
 | `capture_webview_png` | 网页截图后交给 server |
 
-托盘：显示窗口、添加素材（emit → 前端选路径扫描）、退出。
+托盘：显示/创建主窗口、添加素材（emit → 前端选路径扫描）、退出（`app.exit(0)`）。
+关主窗：`destroy` 释放 WebView；`ExitRequested` 在无显式退出码时 `prevent_exit`，服务常驻。
+MCP stdio：`pnpm prepare:bundle` / `pnpm pack` 经 `externalBin` 打进安装目录；设置页给出绝对路径。
+MCP HTTP：独立 `server` 提供 `POST /mcp`；远程 Agent 配 `url`。
+浏览器扩展：同流程打进 `$RESOURCE/browser-extension`；设置页可打开目录供「加载已解压扩展」。
 
 ## 8. 外部工具与模型
 

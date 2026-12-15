@@ -4,8 +4,9 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
   defaultUrlState,
-  DEFAULT_SEMANTIC_ENGINE,
   EMPTY_FILTER,
+  isFilterEmpty,
+  normalizeStoredFilter,
   type LibraryFilter,
 } from "./filters";
 import type { SortField, SortOrder } from "@/api/types";
@@ -50,7 +51,7 @@ function normalizePreset(raw: Partial<SearchPreset> | null | undefined): SearchP
   return {
     id: raw.id,
     name: raw.name.trim() || "未命名预设",
-    filter: { ...EMPTY_FILTER, ...(raw.filter ?? {}) },
+    filter: normalizeStoredFilter(raw.filter),
     sort: raw.sort ?? defaultUrlState().sort,
     order: raw.order === "asc" ? "asc" : "desc",
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
@@ -58,22 +59,7 @@ function normalizePreset(raw: Partial<SearchPreset> | null | undefined): SearchP
 }
 
 export function isPresetWorthy(filter: LibraryFilter): boolean {
-  return (
-    filter.query.trim() !== "" ||
-    filter.semantic ||
-    filter.similarTo.trim() !== "" ||
-    filter.kinds.length > 0 ||
-    filter.minWidth.trim() !== "" ||
-    filter.maxWidth.trim() !== "" ||
-    filter.minDuration.trim() !== "" ||
-    filter.maxDuration.trim() !== "" ||
-    filter.minSize.trim() !== "" ||
-    filter.maxSize.trim() !== "" ||
-    filter.usageStatus !== "" ||
-    filter.platformSource.trim() !== "" ||
-    filter.tags.length > 0 ||
-    filter.color !== ""
-  );
+  return !isFilterEmpty(filter);
 }
 
 export const useSearchPresetStore = create<SearchPresetStore>()(
@@ -96,7 +82,6 @@ export const useSearchPresetStore = create<SearchPresetStore>()(
           filter: {
             ...EMPTY_FILTER,
             ...input.filter,
-            engine: input.filter.engine || DEFAULT_SEMANTIC_ENGINE,
           },
           sort: input.sort,
           order: input.order,

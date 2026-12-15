@@ -114,6 +114,8 @@ struct FileFacts {
     file_size: i64,
     fast_hash: String,
     now: String,
+    /// 文件系统 mtime（UTC RFC3339）；拿不到时为 `None`，查询端回落 created_at。
+    file_modified_at: Option<String>,
     /// `reference`（原地索引）或 `managed`（库内托管）。
     storage_mode: &'static str,
     /// 托管素材相对库根的路径；reference 传 `None`。
@@ -1113,6 +1115,7 @@ async fn process_file_inner(
     }
 
     let file_path = path_utils::normalize_for_db(path);
+    let file_modified_at = file_modified_rfc3339(&metadata);
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -1124,17 +1127,30 @@ async fn process_file_inner(
         .map(ToString::to_string);
 
     // 1. 路径优先：先看这条路径有没有入库。
-    let existing: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT id, fast_hash FROM assets WHERE file_path = ? AND deleted_at IS NULL",
+    let existing: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, fast_hash, file_modified_at FROM assets WHERE file_path = ? AND deleted_at IS NULL",
     )
     .bind(&file_path)
     .fetch_optional(db.pool())
     .await?;
 
-    if let Some((asset_id, previous_hash)) = existing {
+    if let Some((asset_id, previous_hash, previous_modified_at)) = existing {
         let fast_hash = compute_fast_hash(path).await?;
 
         if previous_hash.as_deref() == Some(fast_hash.as_str()) {
+            // 内容没变但文件被 touch（或旧数据回填过默认值）：只刷新 mtime，不重跑分析。
+            if let Some(current) = file_modified_at.as_deref() {
+                if previous_modified_at.as_deref() != Some(current) {
+                    sqlx::query(
+                        "UPDATE assets SET file_modified_at = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(current)
+                    .bind(utils::now_rfc3339())
+                    .bind(&asset_id)
+                    .execute(db.pool())
+                    .await?;
+                }
+            }
             return Ok(ProcessOutcome::Unchanged);
         }
 
@@ -1151,6 +1167,7 @@ async fn process_file_inner(
                 file_size: metadata.len() as i64,
                 fast_hash,
                 now: utils::now_rfc3339(),
+                file_modified_at: file_modified_at.clone(),
                 storage_mode: storage.mode,
                 rel_path: storage.rel_path.clone(),
                 source_path: storage.source_path.clone(),
@@ -1186,6 +1203,7 @@ async fn process_file_inner(
                 file_size: metadata.len() as i64,
                 fast_hash,
                 now: utils::now_rfc3339(),
+                file_modified_at: file_modified_at.clone(),
                 storage_mode: storage.mode,
                 rel_path: storage.rel_path.clone(),
                 source_path: storage.source_path.clone(),
@@ -1210,6 +1228,7 @@ async fn process_file_inner(
             file_size: metadata.len() as i64,
             fast_hash,
             now: utils::now_rfc3339(),
+            file_modified_at: file_modified_at.clone(),
             storage_mode: storage.mode,
             rel_path: storage.rel_path.clone(),
             source_path: storage.source_path.clone(),
@@ -1223,6 +1242,15 @@ async fn compute_fast_hash(path: &Path) -> anyhow::Result<String> {
     tokio::task::spawn_blocking(move || hash::fast_hash(&owned))
         .await
         .map_err(|error| anyhow::anyhow!("哈希任务 panic: {error}"))?
+}
+
+/// 文件系统修改时间 → UTC RFC3339（与 created_at 同格式）；极端时间或平台不支持时返回 None。
+fn file_modified_rfc3339(metadata: &std::fs::Metadata) -> Option<String> {
+    let modified = metadata.modified().ok()?;
+    let datetime: time::OffsetDateTime = modified.into();
+    datetime
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
 }
 
 /// 同路径内容变化：更新元数据、清空 full_hash、删旧缩略图、重新入队。
@@ -1243,7 +1271,7 @@ async fn replace_content(
             let update = sqlx::query(
                 "UPDATE assets
                  SET file_name = ?, extension = ?, mime_type = ?, file_size = ?,
-                     fast_hash = ?, full_hash = NULL,
+                     fast_hash = ?, full_hash = NULL, file_modified_at = ?,
                      color_dominant = NULL, color_palette = NULL, updated_at = ?
                  WHERE id = ?",
             )
@@ -1252,6 +1280,7 @@ async fn replace_content(
             .bind(&facts.mime_type)
             .bind(facts.file_size)
             .bind(&facts.fast_hash)
+            .bind(&facts.file_modified_at)
             .bind(&facts.now)
             .bind(&asset_id)
             .execute(&pool)
@@ -1299,7 +1328,7 @@ async fn move_file(db: &Db, asset_id: &str, facts: FileFacts) -> anyhow::Result<
         sqlx::query(
             "UPDATE assets
              SET file_path = ?, file_name = ?, extension = ?, mime_type = ?, file_size = ?,
-                 updated_at = ?
+                 file_modified_at = ?, updated_at = ?
              WHERE id = ?",
         )
         .bind(&facts.file_path)
@@ -1307,6 +1336,7 @@ async fn move_file(db: &Db, asset_id: &str, facts: FileFacts) -> anyhow::Result<
         .bind(&facts.extension)
         .bind(&facts.mime_type)
         .bind(facts.file_size)
+        .bind(&facts.file_modified_at)
         .bind(&facts.now)
         .bind(&asset_id)
         .execute(&pool)
@@ -1327,8 +1357,9 @@ async fn insert_new(db: &Db, global: &Db, library_id: &str, forced_id: Option<St
         let result = sqlx::query(
             "INSERT INTO assets
                  (id, file_path, file_name, extension, mime_type, file_size, fast_hash,
-                  storage_mode, rel_path, source_path, usage_status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                  file_modified_at, storage_mode, rel_path, source_path, usage_status,
+                  created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
              ON CONFLICT DO NOTHING",
         )
         .bind(&id)
@@ -1338,6 +1369,7 @@ async fn insert_new(db: &Db, global: &Db, library_id: &str, forced_id: Option<St
         .bind(&facts.mime_type)
         .bind(facts.file_size)
         .bind(&facts.fast_hash)
+        .bind(&facts.file_modified_at)
         .bind(facts.storage_mode)
         .bind(&facts.rel_path)
         .bind(&facts.source_path)

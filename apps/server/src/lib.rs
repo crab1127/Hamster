@@ -11,6 +11,7 @@ pub mod library_ctx;
 pub mod library_export;
 pub mod local_models;
 pub mod local_tools;
+pub mod mcp;
 pub mod router;
 pub mod settings_api;
 pub mod utils;

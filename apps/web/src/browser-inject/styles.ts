@@ -82,6 +82,8 @@ export const OVERLAY_CSS = `
 }
 .head:active { cursor: grabbing; }
 .head-main { min-width: 0; flex: 1; pointer-events: none; }
+.head-title { display: flex; align-items: center; gap: 6px; }
+.logo-mark { width: 16px; height: 16px; flex-shrink: 0; display: block; }
 .head h1 {
   margin: 0;
   font-size: 13px;

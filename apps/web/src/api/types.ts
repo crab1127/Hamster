@@ -389,13 +389,28 @@ export interface FilterCondition {
   extensions?: string[];
   min_width?: number;
   max_width?: number;
+  min_height?: number;
+  max_height?: number;
+  /** 长边（max(width, height)）下/上界（像素）。 */
+  min_long_edge?: number;
+  max_long_edge?: number;
+  /** 精确星级多选：1–5 星；0 代表未评分。 */
+  ratings?: number[];
+  /** 形状多选：横图 / 竖图 / 方图。 */
+  orientations?: Array<"landscape" | "portrait" | "square">;
   min_duration_ms?: number;
   max_duration_ms?: number;
   min_file_size?: number;
   max_file_size?: number;
+  /** 修改时间下界（含，RFC3339）；无文件系统 mtime 的素材回落 created_at。 */
+  modified_after?: string;
+  /** 修改时间上界（含，RFC3339）。 */
+  modified_before?: string;
   usage_status?: number;
   platform_source?: string;
   color_dominant?: string;
+  /** 需要取反的筛选字段名列表（extensions / tags / ratings 等）。 */
+  exclude?: string[];
   /** 绝对路径前缀（与 watch root / 入库 normalize 一致）。 */
   path_prefix?: string;
   /** 缺省 true；false 时只含该目录下直接文件。 */
@@ -406,6 +421,8 @@ export interface FilterCondition {
   unclassified?: boolean;
   /** 自然语言语义检索；与 query 同时存在时服务端优先语义。 */
   semantic_query?: string;
+  /** 文件名优先、语义兜底：与 query / semantic_query 同时传时先跑 FTS，零命中再走语义。 */
+  semantic_fallback?: boolean;
   /** 以库内素材找相似。 */
   similar_to_asset_id?: string;
 }

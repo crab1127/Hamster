@@ -4,12 +4,13 @@
 //! “添加素材”等价于把选择动作交给前端，前端再走 HTTP 扫描。
 
 use tauri::{
-    App, AppHandle, Emitter, Manager,
+    App, AppHandle, Emitter,
     menu::MenuBuilder,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
 use crate::commands::TRAY_ADD_ASSETS_EVENT;
+use crate::window;
 
 const MENU_SHOW: &str = "tray.show";
 const MENU_ADD_ASSETS: &str = "tray.add-assets";
@@ -29,9 +30,9 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         // 左键单击用来唤起窗口，右键才弹菜单。
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_SHOW => focus_main(app),
+            MENU_SHOW => show_or_log(app),
             MENU_ADD_ASSETS => {
-                focus_main(app);
+                show_or_log(app);
                 // 事件交给前端处理：先选路径，再调 /api/assets/scan。
                 let _ = app.emit(TRAY_ADD_ASSETS_EVENT, ());
             }
@@ -45,7 +46,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                focus_main(tray.app_handle());
+                show_or_log(tray.app_handle());
             }
         });
 
@@ -57,10 +58,8 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn focus_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+fn show_or_log(app: &AppHandle) {
+    if let Err(error) = window::show_main_window(app) {
+        eprintln!("failed to show main window: {error}");
     }
 }

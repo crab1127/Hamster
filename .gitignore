@@ -46,3 +46,4 @@ apps/server/data
 /.data/
 *.db-wal
 *.db-shm
+apps/web/dist-verify

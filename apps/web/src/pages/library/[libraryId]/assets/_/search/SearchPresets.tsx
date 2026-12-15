@@ -76,7 +76,7 @@ export function SearchPresets({
     const hint =
       filter.query.trim() ||
       (filter.tags.length > 0 ? filter.tags.join(" · ") : "") ||
-      (filter.semantic ? "语义搜索" : "组合搜索");
+      (filter.searchMode === "subtitle" ? "字幕搜索" : "组合搜索");
     setDraftName(hint.slice(0, 32));
     setNaming(true);
     setManaging(false);

@@ -60,6 +60,8 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
     let app = Router::new()
         .route("/", get(root))
         .route(HEALTH_PATH, get(health))
+        // MCP Streamable HTTP：独立部署给远程 Agent（不走库前缀）。
+        .merge(crate::mcp::router())
         // 全局路由（库注册表 / 模型 / 工具 / 采集 / 任务中心）：不属于任何库。
         .merge(crate::library_api::router())
         .merge(crate::local_models::router())

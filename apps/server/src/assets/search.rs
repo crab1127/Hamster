@@ -19,6 +19,7 @@ use hdm_api_contract::{
     SortOrder,
 };
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
 use crate::{
     db::Db,
@@ -41,6 +42,9 @@ pub struct SearchFilter {
     pub fts: Option<String>,
     /// 自然语言语义检索；与 FTS 互斥，优先语义。
     pub semantic_query: Option<String>,
+    /// 文件名优先、语义兜底：为真时 `fts` 与 `semantic_query` 同时保留，
+    /// 执行层先跑 FTS，零命中再走语义。
+    pub semantic_fallback: bool,
     /// 以素材 embedding 找相似。
     pub similar_to_asset_id: Option<String>,
     /// 语义向量空间（D-059）：`clip` 看图，`text` 看描述。
@@ -50,14 +54,27 @@ pub struct SearchFilter {
     pub extensions: Vec<String>,
     pub min_width: Option<i32>,
     pub max_width: Option<i32>,
+    pub min_height: Option<i32>,
+    pub max_height: Option<i32>,
+    pub min_long_edge: Option<i32>,
+    pub max_long_edge: Option<i32>,
+    /// 星级多选（1–5，0=未评分）。
+    pub ratings: Vec<i32>,
+    /// 形状多选：`landscape` / `portrait` / `square`。
+    pub orientations: Vec<String>,
     pub min_duration_ms: Option<i64>,
     pub max_duration_ms: Option<i64>,
     pub min_file_size: Option<i64>,
     pub max_file_size: Option<i64>,
+    /// 归一化后的 UTC `YYYY-MM-DDTHH:MM:SS`；与 SQL 里 substr(...,1,19) 同形，可直接比较。
+    pub modified_after: Option<String>,
+    pub modified_before: Option<String>,
     pub usage_status: Option<i32>,
     pub platform_source: Option<String>,
     /// 归一化的小写 `#rrggbb` 前缀。
     pub color_prefix: Option<String>,
+    /// 需要取反的字段名集合（见 `EXCLUDABLE_FIELDS`）。
+    pub exclude: HashSet<String>,
     /// 已带尾部分隔符、可供 LIKE 的路径前缀；`None` 表示不限路径。
     pub path_prefix: Option<String>,
     /// 为 false 时只匹配前缀下的直接文件（不含子目录）。
@@ -90,12 +107,28 @@ impl SearchFilter {
         }
 
         check_range("width", request.min_width, request.max_width)?;
+        check_range("height", request.min_height, request.max_height)?;
+        check_range("long_edge", request.min_long_edge, request.max_long_edge)?;
         check_range(
             "duration_ms",
             request.min_duration_ms,
             request.max_duration_ms,
         )?;
         check_range("file_size", request.min_file_size, request.max_file_size)?;
+
+        let ratings = normalize_ratings(request.ratings)?;
+        let orientations = normalize_orientations(request.orientations);
+        let exclude = normalize_exclude(request.exclude);
+
+        let modified_after = normalize_rfc3339("modified_after", request.modified_after)?;
+        let modified_before = normalize_rfc3339("modified_before", request.modified_before)?;
+        // 格式归一后同为 UTC RFC3339，字符串顺序即时间顺序。
+        if let (Some(after), Some(before)) = (&modified_after, &modified_before) {
+            if after > before {
+                tracing::warn!(after, before, "modified_after 晚于 modified_before");
+                return Err(ApiError::InvalidFilter);
+            }
+        }
 
         if let Some(status) = request.usage_status {
             if !(0..=2).contains(&status) {
@@ -124,8 +157,11 @@ impl SearchFilter {
             request.semantic_engine.unwrap_or_default()
         };
 
-        // 语义优先：有 semantic / similar 时不再走 FTS。
-        let fts = if semantic_query.is_some() || similar_to_asset_id.is_some() {
+        // 语义优先：有 semantic / similar 时不再走 FTS；但「文件名优先、语义兜底」
+        // 需要两条都保留，由执行层先跑 FTS、零命中再兜底语义。
+        let semantic_fallback_requested = request.semantic_fallback.unwrap_or(false);
+        let semantic_present = semantic_query.is_some() || similar_to_asset_id.is_some();
+        let fts = if semantic_present && !semantic_fallback_requested {
             None
         } else {
             request
@@ -140,20 +176,31 @@ impl SearchFilter {
                     None => sanitized,
                 })
         };
+        // 兜底只在「FTS 与语义都在」时成立，其余组合按普通语义 / 普通 FTS 处理。
+        let semantic_fallback = semantic_fallback_requested && fts.is_some() && semantic_query.is_some();
 
         Ok(Self {
             fts,
             semantic_query,
+            semantic_fallback,
             similar_to_asset_id,
             engine,
             tags: normalize_strings(request.tags, false),
             extensions: normalize_strings(request.extensions, true),
             min_width: request.min_width,
             max_width: request.max_width,
+            min_height: request.min_height,
+            max_height: request.max_height,
+            min_long_edge: request.min_long_edge,
+            max_long_edge: request.max_long_edge,
+            ratings,
+            orientations,
             min_duration_ms: request.min_duration_ms,
             max_duration_ms: request.max_duration_ms,
             min_file_size: request.min_file_size,
             max_file_size: request.max_file_size,
+            modified_after,
+            modified_before,
             usage_status: request.usage_status,
             platform_source: request
                 .platform_source
@@ -163,6 +210,7 @@ impl SearchFilter {
                 Some(raw) => Some(normalize_hex_prefix(raw)?),
                 None => None,
             },
+            exclude,
             path_prefix: match request.path_prefix.as_deref() {
                 Some(raw) => prepare_path_prefix(raw)?,
                 None => None,
@@ -184,6 +232,11 @@ impl SearchFilter {
 
     pub fn is_semantic(&self) -> bool {
         self.semantic_query.is_some() || self.similar_to_asset_id.is_some()
+    }
+
+    /// 是否走「文件名优先、语义兜底」：先在执行层跑 FTS，零命中才调语义。
+    pub fn prefers_fts_fallback(&self) -> bool {
+        self.semantic_fallback && self.fts.is_some() && self.semantic_query.is_some()
     }
 
     fn offset(&self) -> i64 {
@@ -242,6 +295,25 @@ fn check_range<T: PartialOrd>(name: &str, min: Option<T>, max: Option<T>) -> Res
     Ok(())
 }
 
+/// RFC3339 时间戳 → UTC `YYYY-MM-DDTHH:MM:SS`（19 位定长秒精度）。
+/// 与 `substr(created_at, 1, 19)` 同形，可安全按字符串比较；非法格式直接 400。
+fn normalize_rfc3339(name: &str, raw: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let parsed = OffsetDateTime::parse(trimmed, &Rfc3339).map_err(|_| {
+        tracing::warn!(name, raw = trimmed, "修改时间必须是 RFC3339");
+        ApiError::InvalidFilter
+    })?;
+    let utc = parsed.to_offset(UtcOffset::UTC);
+    let formatted = utc.format(&Rfc3339).map_err(|_| ApiError::InvalidFilter)?;
+    Ok(Some(formatted.chars().take(19).collect()))
+}
+
 /// 去空白、去空串、去重；`lowercase` 只对扩展名开启（标签是用户原文，不动大小写）。
 fn normalize_strings(values: Option<Vec<String>>, lowercase: bool) -> Vec<String> {
     let Some(values) = values else {
@@ -277,6 +349,106 @@ fn normalize_hex_prefix(raw: &str) -> Result<String, ApiError> {
     Ok(format!("#{digits}"))
 }
 
+/// 星级只允许 0（未评分）或 1–5；非法值直接 400，去重保序。
+fn normalize_ratings(values: Option<Vec<i32>>) -> Result<Vec<i32>, ApiError> {
+    let Some(values) = values else {
+        return Ok(Vec::new());
+    };
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for value in values {
+        if !(0..=5).contains(&value) {
+            tracing::warn!(rating = value, "ratings 只允许 0–5");
+            return Err(ApiError::InvalidFilter);
+        }
+        if seen.insert(value) {
+            result.push(value);
+        }
+    }
+    Ok(result)
+}
+
+/// 形状只认 `landscape` / `portrait` / `square`；非法值静默忽略（与字段限定一致）。
+fn normalize_orientations(values: Option<Vec<String>>) -> Vec<String> {
+    let Some(values) = values else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for value in values {
+        let normalized = value.trim().to_ascii_lowercase();
+        if matches!(normalized.as_str(), "landscape" | "portrait" | "square")
+            && seen.insert(normalized.clone())
+        {
+            result.push(normalized);
+        }
+    }
+    result
+}
+
+/// 可被「排除」开关取反的筛选字段；未知字段名忽略。
+const EXCLUDABLE_FIELDS: &[&str] = &[
+    "extensions",
+    "tags",
+    "ratings",
+    "orientations",
+    "width",
+    "height",
+    "long_edge",
+    "duration",
+    "size",
+    "modified",
+    "status",
+    "source",
+    "color",
+];
+
+fn normalize_exclude(values: Option<Vec<String>>) -> HashSet<String> {
+    values
+        .unwrap_or_default()
+        .into_iter()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| EXCLUDABLE_FIELDS.contains(&value.as_str()))
+        .collect()
+}
+
+/// 把一段条件包进括号；`negate` 为真时整体取反（`AND NOT (...)`）。
+/// 只用于可排除字段：闭包里写的是不带前导 `AND` 的 SQL 片段。
+fn push_clause(
+    query: &mut QueryBuilder<'_, Sqlite>,
+    negate: bool,
+    build: impl FnOnce(&mut QueryBuilder<'_, Sqlite>),
+) {
+    query.push(if negate { " AND NOT (" } else { " AND (" });
+    build(query);
+    query.push(")");
+}
+
+/// 给区间条件加正/反括号：`min` / `max` 都为空时不输出任何条件。
+macro_rules! push_range {
+    ($query:expr, $negate:expr, $column:expr, $min:expr, $max:expr) => {{
+        let min = $min;
+        let max = $max;
+        if min.is_some() || max.is_some() {
+            push_clause($query, $negate, |q| {
+                let mut first = true;
+                if let Some(value) = min {
+                    q.push(concat!($column, " >= "));
+                    q.push_bind(value);
+                    first = false;
+                }
+                if let Some(value) = max {
+                    if !first {
+                        q.push(" AND ");
+                    }
+                    q.push(concat!($column, " <= "));
+                    q.push_bind(value);
+                }
+            });
+        }
+    }};
+}
+
 /// 把筛选条件写进 `WHERE`。`items` 与 `COUNT(*)` 都调用它，保证两边的条件永远一致。
 fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
     // 与列表共用一个可见性口径：剪藏正文里的内联附件不出现在搜索结果里（迭代 26）。
@@ -290,13 +462,23 @@ fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
     }
 
     // 标签是 AND 语义：每个标签一段子查询，不能合并成 IN (?, ?)。
-    for tag in &filter.tags {
-        query.push(
-            " AND a.id IN (SELECT at.asset_id FROM asset_tags at \
-             JOIN tags t ON t.id = at.tag_id WHERE t.name = ",
-        );
-        query.push_bind(tag.clone());
-        query.push(")");
+    // 排除时每个标签单独 NOT IN：排除含任一选中标签的素材。
+    if !filter.tags.is_empty() {
+        let membership = if filter.exclude.contains("tags") {
+            " NOT IN "
+        } else {
+            " IN "
+        };
+        for tag in &filter.tags {
+            query.push(" AND a.id");
+            query.push(membership);
+            query.push(
+                "(SELECT at.asset_id FROM asset_tags at \
+                 JOIN tags t ON t.id = at.tag_id WHERE t.name = ",
+            );
+            query.push_bind(tag.clone());
+            query.push(")");
+        }
     }
 
     // 未分类 = 无标签 + 无虚拟文件夹 + 不在任何真实文件夹（watch_roots）下。
@@ -315,50 +497,113 @@ fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
     }
 
     if !filter.extensions.is_empty() {
-        query.push(" AND a.extension IN (");
-        let mut separated = query.separated(", ");
-        for extension in &filter.extensions {
-            separated.push_bind(extension.clone());
-        }
-        separated.push_unseparated(")");
+        let negate = filter.exclude.contains("extensions");
+        push_clause(query, negate, |q| {
+            // COALESCE 让无扩展名的素材参与取反：排除 png 时不会被 NULL 吞掉。
+            q.push("COALESCE(a.extension, '') IN (");
+            let mut separated = q.separated(", ");
+            for extension in &filter.extensions {
+                separated.push_bind(extension.clone());
+            }
+            separated.push_unseparated(")");
+        });
     }
 
-    if let Some(value) = filter.min_width {
-        query.push(" AND a.width >= ");
-        query.push_bind(value);
+    if !filter.ratings.is_empty() {
+        let negate = filter.exclude.contains("ratings");
+        push_clause(query, negate, |q| {
+            // 0 统一代表未评分（rating IS NULL）。
+            q.push("COALESCE(a.rating, 0) IN (");
+            let mut separated = q.separated(", ");
+            for rating in &filter.ratings {
+                separated.push_bind(*rating);
+            }
+            separated.push_unseparated(")");
+        });
     }
-    if let Some(value) = filter.max_width {
-        query.push(" AND a.width <= ");
-        query.push_bind(value);
+
+    if !filter.orientations.is_empty() {
+        let negate = filter.exclude.contains("orientations");
+        push_clause(query, negate, |q| {
+            let mut first = true;
+            for orientation in &filter.orientations {
+                let condition = match orientation.as_str() {
+                    "landscape" => "a.width > a.height",
+                    "portrait" => "a.height > a.width",
+                    "square" => "a.width = a.height",
+                    _ => continue,
+                };
+                if !first {
+                    q.push(" OR ");
+                }
+                first = false;
+                q.push(condition);
+            }
+        });
     }
-    if let Some(value) = filter.min_duration_ms {
-        query.push(" AND a.duration_ms >= ");
-        query.push_bind(value);
-    }
-    if let Some(value) = filter.max_duration_ms {
-        query.push(" AND a.duration_ms <= ");
-        query.push_bind(value);
-    }
-    if let Some(value) = filter.min_file_size {
-        query.push(" AND a.file_size >= ");
-        query.push_bind(value);
-    }
-    if let Some(value) = filter.max_file_size {
-        query.push(" AND a.file_size <= ");
-        query.push_bind(value);
-    }
+
+    push_range!(
+        query,
+        filter.exclude.contains("width"),
+        "a.width",
+        filter.min_width,
+        filter.max_width
+    );
+    push_range!(
+        query,
+        filter.exclude.contains("height"),
+        "a.height",
+        filter.min_height,
+        filter.max_height
+    );
+    push_range!(
+        query,
+        filter.exclude.contains("long_edge"),
+        "MAX(a.width, a.height)",
+        filter.min_long_edge,
+        filter.max_long_edge
+    );
+    push_range!(
+        query,
+        filter.exclude.contains("duration"),
+        "a.duration_ms",
+        filter.min_duration_ms,
+        filter.max_duration_ms
+    );
+    push_range!(
+        query,
+        filter.exclude.contains("size"),
+        "a.file_size",
+        filter.min_file_size,
+        filter.max_file_size
+    );
+    // 老素材 / 链接 / 摘录没有文件系统 mtime，回落 created_at，保证筛选仍有意义。
+    // 统一截到秒精度再比：两条时间写库时可能带不同位数的小数秒，直接字符串比较会错位。
+    push_range!(
+        query,
+        filter.exclude.contains("modified"),
+        "substr(COALESCE(a.file_modified_at, a.created_at), 1, 19)",
+        filter.modified_after.clone(),
+        filter.modified_before.clone()
+    );
     if let Some(value) = filter.usage_status {
-        query.push(" AND a.usage_status = ");
-        query.push_bind(value);
+        push_clause(query, filter.exclude.contains("status"), |q| {
+            q.push("a.usage_status = ");
+            q.push_bind(value);
+        });
     }
     if let Some(value) = &filter.platform_source {
-        query.push(" AND a.platform_source = ");
-        query.push_bind(value.clone());
+        push_clause(query, filter.exclude.contains("source"), |q| {
+            q.push("COALESCE(a.platform_source, '') = ");
+            q.push_bind(value.clone());
+        });
     }
     if let Some(value) = &filter.color_prefix {
         // 存的是 `#rrggbb`，前缀匹配即可；LIKE 的通配符在 normalize 阶段已被拒绝。
-        query.push(" AND a.color_dominant LIKE ");
-        query.push_bind(format!("{value}%"));
+        push_clause(query, filter.exclude.contains("color"), |q| {
+            q.push("COALESCE(a.color_dominant, '') LIKE ");
+            q.push_bind(format!("{value}%"));
+        });
     }
 
     if let Some(prefix) = &filter.path_prefix {
@@ -465,6 +710,30 @@ pub async fn execute_search_with_engines(
 ) -> Result<AssetListResponse, ApiError> {
     let filter = prepare_filter(db, request).await?;
     if filter.is_semantic() {
+        if filter.prefers_fts_fallback() {
+            // 文件名优先：FTS 有命中就直接返回，不调语义模型。
+            let (rows, total) = run_search(db, &filter).await?;
+            if total > 0 {
+                let items = super::dto::load_asset_dtos(db, &rows).await?;
+                return Ok(AssetListResponse {
+                    items,
+                    total,
+                    page: filter.page,
+                    page_size: filter.page_size,
+                });
+            }
+            // 零命中才兜底语义；模型没就绪时保持空结果，而不是整页报错。
+            return match execute_semantic_search(db, &filter, clip, text).await {
+                Ok(response) => Ok(response),
+                Err(ApiError::ModelNotReady) => Ok(AssetListResponse {
+                    items: Vec::new(),
+                    total: 0,
+                    page: filter.page,
+                    page_size: filter.page_size,
+                }),
+                Err(error) => Err(error),
+            };
+        }
         return execute_semantic_search(db, &filter, clip, text).await;
     }
 
@@ -735,6 +1004,26 @@ pub async fn execute_search_ids_with_engines(
 ) -> Result<SearchIdsResponse, ApiError> {
     let filter = prepare_filter(db, request).await?;
     if filter.is_semantic() {
+        if filter.prefers_fts_fallback() {
+            // 与 `/api/search` 同序同集：文件名命中优先，零命中才兜底语义。
+            let response = run_search_ids(db, &filter).await?;
+            if response.total > 0 {
+                return Ok(response);
+            }
+            let ranked = match semantic_rank(db, &filter, clip, text).await {
+                Ok(ranked) => ranked,
+                Err(ApiError::ModelNotReady) => {
+                    return Ok(SearchIdsResponse {
+                        ids: Vec::new(),
+                        total: 0,
+                    })
+                }
+                Err(error) => return Err(error),
+            };
+            let ids: Vec<String> = ranked.into_iter().map(|(id, _)| id).collect();
+            let total = ids.len() as i64;
+            return Ok(SearchIdsResponse { ids, total });
+        }
         let ranked = semantic_rank(db, &filter, clip, text).await?;
         let ids: Vec<String> = ranked.into_iter().map(|(id, _)| id).collect();
         let total = ids.len() as i64;
@@ -987,6 +1276,184 @@ mod tests {
         assert_eq!(response.total, 2);
         assert_eq!(response.page, 1);
         assert_eq!(response.page_size, DEFAULT_PAGE_SIZE);
+    }
+
+    #[tokio::test]
+    async fn modified_date_filter_uses_mtime_with_created_at_fallback() {
+        let fx = fixture().await;
+        let old = insert_asset(&fx.db, "old.png", "png", 100, 10, None).await;
+        let recent = insert_asset(&fx.db, "recent.png", "png", 100, 10, None).await;
+        // fallback 不写 file_modified_at：查询端应回落 created_at（fixture 里是当前时间）。
+        insert_asset(&fx.db, "fallback.png", "png", 100, 10, None).await;
+
+        for (id, mtime, created) in [
+            (&old, "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z"),
+            (&recent, "2025-06-01T00:00:00.500Z", "2024-01-01T00:00:00Z"),
+        ] {
+            sqlx::query(
+                "UPDATE assets SET file_modified_at = ?, created_at = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(mtime)
+            .bind(created)
+            .bind(created)
+            .bind(id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        }
+
+        let after = search(
+            &fx.db,
+            r#"{"modified_after":"2025-01-01T00:00:00Z","sort":"file_name","order":"asc"}"#,
+        )
+        .await;
+        assert_eq!(names(&after), vec!["fallback.png", "recent.png"]);
+
+        // 同一秒内带小数秒的 mtime 不能被边界截断漏掉；fallback 的 created_at 是当前时间也在范围内。
+        let same_second = search(
+            &fx.db,
+            r#"{"modified_after":"2025-06-01T00:00:00Z","sort":"file_name","order":"asc"}"#,
+        )
+        .await;
+        assert_eq!(names(&same_second), vec!["fallback.png", "recent.png"]);
+
+        let before = search(
+            &fx.db,
+            r#"{"modified_before":"2025-05-31T23:59:59Z"}"#,
+        )
+        .await;
+        assert_eq!(names(&before), vec!["old.png"]);
+
+        let bad: SearchRequest =
+            serde_json::from_str(r#"{"modified_after":"not-a-date"}"#).unwrap();
+        assert!(matches!(
+            execute_search(&fx.db, bad).await,
+            Err(ApiError::InvalidFilter)
+        ));
+
+        let inverted: SearchRequest = serde_json::from_str(
+            r#"{"modified_after":"2025-02-01T00:00:00Z","modified_before":"2025-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            execute_search(&fx.db, inverted).await,
+            Err(ApiError::InvalidFilter)
+        ));
+    }
+
+    /// 丰富筛选：评分（含未评分）、形状、高度、长边，以及各字段的「排除」语义。
+    #[tokio::test]
+    async fn advanced_filters_cover_rating_shape_size_and_exclude() {
+        let fx = fixture().await;
+        let wide = insert_asset(&fx.db, "wide.png", "png", 1000, 10, None).await;
+        let tall = insert_asset(&fx.db, "tall.png", "png", 500, 10, None).await;
+        let square = insert_asset(&fx.db, "square.jpg", "jpg", 500, 10, None).await;
+        for (id, height, rating) in [(&wide, 500, Some(3)), (&tall, 1000, Some(5))] {
+            sqlx::query("UPDATE assets SET height = ?, rating = ? WHERE id = ?")
+                .bind(height)
+                .bind(rating)
+                .bind(id)
+                .execute(fx.db.pool())
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE assets SET height = 500, rating = NULL WHERE id = ?")
+            .bind(&square)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+
+        // 评分：精确多选 + 未评分（0）。
+        assert_eq!(
+            names(&search(&fx.db, r#"{"ratings":[3]}"#).await),
+            vec!["wide.png"]
+        );
+        assert_eq!(
+            names(&search(&fx.db, r#"{"ratings":[0]}"#).await),
+            vec!["square.jpg"]
+        );
+        assert_eq!(
+            names(
+                &search(
+                    &fx.db,
+                    r#"{"ratings":[3,5],"sort":"file_name","order":"asc"}"#
+                )
+                .await
+            ),
+            vec!["tall.png", "wide.png"]
+        );
+
+        // 排除评分 3：未评分的方图保留（COALESCE 0 不在排除集合里）。
+        let excluded_rating = search(
+            &fx.db,
+            r#"{"ratings":[3],"exclude":["ratings"],"sort":"file_name","order":"asc"}"#,
+        )
+        .await;
+        assert_eq!(names(&excluded_rating), vec!["square.jpg", "tall.png"]);
+
+        // 形状：横 / 竖 / 方。
+        assert_eq!(
+            names(&search(&fx.db, r#"{"orientations":["landscape"]}"#).await),
+            vec!["wide.png"]
+        );
+        assert_eq!(
+            names(&search(&fx.db, r#"{"orientations":["portrait"]}"#).await),
+            vec!["tall.png"]
+        );
+        assert_eq!(
+            names(&search(&fx.db, r#"{"orientations":["square"]}"#).await),
+            vec!["square.jpg"]
+        );
+
+        // 高度区间。
+        assert_eq!(
+            names(&search(&fx.db, r#"{"min_height":800}"#).await),
+            vec!["tall.png"]
+        );
+
+        // 长边：wide/tall 都是 1000，square 是 500。
+        assert_eq!(
+            names(
+                &search(
+                    &fx.db,
+                    r#"{"min_long_edge":800,"sort":"file_name","order":"asc"}"#
+                )
+                .await
+            ),
+            vec!["tall.png", "wide.png"]
+        );
+        assert_eq!(
+            names(&search(&fx.db, r#"{"max_long_edge":600}"#).await),
+            vec!["square.jpg"]
+        );
+
+        // 排除扩展名 png：只剩 jpg。
+        assert_eq!(
+            names(
+                &search(
+                    &fx.db,
+                    r#"{"extensions":["png"],"exclude":["extensions"]}"#
+                )
+                .await
+            ),
+            vec!["square.jpg"]
+        );
+
+        // 标签排除：排除含选中标签的素材。
+        let tag = insert_tag(&fx.db, "精选").await;
+        attach(&fx.db, &wide, &tag).await;
+        attach(&fx.db, &square, &tag).await;
+        assert_eq!(
+            names(&search(&fx.db, r#"{"tags":["精选"],"exclude":["tags"]}"#).await),
+            vec!["tall.png"]
+        );
+
+        // 非法评分直接 400。
+        let bad: SearchRequest = serde_json::from_str(r#"{"ratings":[9]}"#).unwrap();
+        assert!(matches!(
+            execute_search(&fx.db, bad).await,
+            Err(ApiError::InvalidFilter)
+        ));
     }
 
     #[tokio::test]
@@ -1571,5 +2038,76 @@ mod tests {
             order_clause(filter.sort, filter.order),
             "a.duration_ms ASC, a.id ASC"
         );
+    }
+
+    /// 智能搜索：文件名 FTS 优先，零命中才走语义兜底；模型未就绪时兜底保持空结果。
+    #[tokio::test]
+    async fn semantic_fallback_prefers_filename_then_falls_back() {
+        let fx = fixture().await;
+        insert_asset(&fx.db, "sunset.png", "png", 100, 10, None).await;
+        insert_asset(&fx.db, "city.png", "png", 100, 10, None).await;
+
+        // 文件名命中：直接返回 FTS 结果，不需要语义模型。
+        let hit = execute_search_with_engines(
+            &fx.db,
+            serde_json::from_str(
+                r#"{"query":"sunset","search_field":"name","semantic_query":"sunset","semantic_fallback":true,"semantic_engine":"clip"}"#,
+            )
+            .unwrap(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(names(&hit), vec!["sunset.png"]);
+
+        // 文件名零命中 + 模型未就绪：返回空结果而不是整页报错。
+        let miss = execute_search_with_engines(
+            &fx.db,
+            serde_json::from_str(
+                r#"{"query":"nothing","search_field":"name","semantic_query":"nothing","semantic_fallback":true,"semantic_engine":"clip"}"#,
+            )
+            .unwrap(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(miss.items.is_empty());
+        assert_eq!(miss.total, 0);
+
+        // /api/search/ids 与 /api/search 同集。
+        let ids = execute_search_ids_with_engines(
+            &fx.db,
+            serde_json::from_str(
+                r#"{"query":"sunset","search_field":"name","semantic_query":"sunset","semantic_fallback":true}"#,
+            )
+            .unwrap(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids.total, 1);
+        let ids_miss = execute_search_ids_with_engines(
+            &fx.db,
+            serde_json::from_str(
+                r#"{"query":"nothing","search_field":"name","semantic_query":"nothing","semantic_fallback":true}"#,
+            )
+            .unwrap(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids_miss.total, 0);
+
+        // 不开兜底时语义优先的行为不变：没有模型仍报 MODEL_NOT_READY。
+        let pure_semantic: SearchRequest =
+            serde_json::from_str(r#"{"query":"sunset","semantic_query":"sunset"}"#).unwrap();
+        assert!(matches!(
+            execute_search_with_engines(&fx.db, pure_semantic, None, None).await,
+            Err(ApiError::ModelNotReady)
+        ));
     }
 }

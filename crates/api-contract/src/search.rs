@@ -43,6 +43,10 @@ pub enum SearchField {
 pub struct FilterCondition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// 文件名优先、语义兜底：与 `query` / `semantic_query` 同时传时，先跑 FTS，
+    /// 零命中才走语义检索；FTS 有结果时不调模型。缺省 false（旧语义优先行为）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic_fallback: Option<bool>,
     /// 关键词搜索限定字段（`all` / `name` / `description` / `tags`）；缺省 `all`。
     /// 只作用于 `query` 的 FTS 分支，语义检索忽略。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,13 +61,36 @@ pub struct FilterCondition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_width: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<i32>,
+    /// 长边（`max(width, height)`）下界（像素，含）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_long_edge: Option<i32>,
+    /// 长边（`max(width, height)`）上界（像素，含）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_long_edge: Option<i32>,
+    /// 精确星级多选：1–5 星；0 代表未评分。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratings: Option<Vec<i32>>,
+    /// 形状多选：`landscape`（横图）/ `portrait`（竖图）/ `square`（方图）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientations: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_duration_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_duration_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_file_size: Option<i64>,
+    /// 文件大小上界（字节）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_file_size: Option<i64>,
+    /// 修改时间下界（含，RFC3339）。按文件系统 mtime 比较；无 mtime 的行回落 created_at。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_after: Option<String>,
+    /// 修改时间上界（含，RFC3339）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_before: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_status: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,6 +98,11 @@ pub struct FilterCondition {
     /// HEX 前缀匹配，如 `#ff`。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_dominant: Option<String>,
+    /// 需要取反的筛选字段名列表（`extensions` / `tags` / `ratings` / `orientations` /
+    /// `width` / `height` / `long_edge` / `duration` / `size` / `modified` / `status` /
+    /// `source` / `color`）。未知名字忽略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
     /// 绝对路径前缀（与入库 `normalize_for_db` 一致）。用于文件夹浏览。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_prefix: Option<String>,
@@ -105,6 +137,9 @@ pub enum SemanticEngine {
 #[serde(default)]
 pub struct SearchRequest {
     pub query: Option<String>,
+    /// 文件名优先、语义兜底：与 `query` / `semantic_query` 同时传时，先跑 FTS，
+    /// 零命中才走语义检索。缺省 false（旧语义优先行为）。
+    pub semantic_fallback: Option<bool>,
     /// 关键词搜索限定字段（`all` / `name` / `description` / `tags`）；缺省 `all`，
     /// 非法值回落 `all`。只作用于 `query` 的 FTS 分支。
     #[serde(default, deserialize_with = "lenient_search_field")]
@@ -113,13 +148,27 @@ pub struct SearchRequest {
     pub extensions: Option<Vec<String>>,
     pub min_width: Option<i32>,
     pub max_width: Option<i32>,
+    pub min_height: Option<i32>,
+    pub max_height: Option<i32>,
+    pub min_long_edge: Option<i32>,
+    pub max_long_edge: Option<i32>,
+    /// 精确星级多选：1–5 星；0 代表未评分。
+    pub ratings: Option<Vec<i32>>,
+    /// 形状多选：`landscape` / `portrait` / `square`。
+    pub orientations: Option<Vec<String>>,
     pub min_duration_ms: Option<i64>,
     pub max_duration_ms: Option<i64>,
     pub min_file_size: Option<i64>,
     pub max_file_size: Option<i64>,
+    /// 修改时间下界（含，RFC3339）；缺省不限制。
+    pub modified_after: Option<String>,
+    /// 修改时间上界（含，RFC3339）；缺省不限制。
+    pub modified_before: Option<String>,
     pub usage_status: Option<i32>,
     pub platform_source: Option<String>,
     pub color_dominant: Option<String>,
+    /// 需要取反的筛选字段名列表；见 [`FilterCondition::exclude`]。
+    pub exclude: Option<Vec<String>>,
     pub path_prefix: Option<String>,
     pub include_subfolders: Option<bool>,
     pub virtual_folder_id: Option<String>,
@@ -214,18 +263,28 @@ impl From<FilterCondition> for SearchRequest {
     fn from(filter: FilterCondition) -> Self {
         Self {
             query: filter.query,
+            semantic_fallback: filter.semantic_fallback,
             search_field: filter.search_field,
             tags: filter.tags,
             extensions: filter.extensions,
             min_width: filter.min_width,
             max_width: filter.max_width,
+            min_height: filter.min_height,
+            max_height: filter.max_height,
+            min_long_edge: filter.min_long_edge,
+            max_long_edge: filter.max_long_edge,
+            ratings: filter.ratings,
+            orientations: filter.orientations,
             min_duration_ms: filter.min_duration_ms,
             max_duration_ms: filter.max_duration_ms,
             min_file_size: filter.min_file_size,
             max_file_size: filter.max_file_size,
+            modified_after: filter.modified_after,
+            modified_before: filter.modified_before,
             usage_status: filter.usage_status,
             platform_source: filter.platform_source,
             color_dominant: filter.color_dominant,
+            exclude: filter.exclude,
             path_prefix: filter.path_prefix,
             include_subfolders: filter.include_subfolders,
             virtual_folder_id: filter.virtual_folder_id,

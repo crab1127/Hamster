@@ -3,14 +3,8 @@ import { useLocation, useNavigate } from "react-router-dom"
 import { useTags } from "@assets/_/hooks"
 import { useAssetsUiStore } from "@assets/_/selectionStore"
 import { useAssetsPaths, useRouteLibraryId } from "@assets/_paths"
-import {
-  SearchBar,
-  filterPatchForMode,
-  modeFromFilter,
-  type SearchMode,
-} from "./SearchBar"
+import { SearchBox } from "./SearchBox"
 import { SearchPresets } from "./SearchPresets"
-import { FilterPanel } from "./FilterPanel"
 import { useAssetsSearchStore } from "./assetsSearchStore"
 import { isFilterEmpty, urlStateToParams, type LibraryFilter } from "./filters"
 
@@ -35,7 +29,6 @@ export function AssetsModuleSearch() {
   const sort = useAssetsSearchStore((state) => state.sort)
   const order = useAssetsSearchStore((state) => state.order)
   const updateFilter = useAssetsSearchStore((state) => state.updateFilter)
-  const resetFilter = useAssetsSearchStore((state) => state.resetFilter)
   const applyPreset = useAssetsSearchStore((state) => state.applyPreset)
   const toUrlState = useAssetsSearchStore((state) => state.toUrlState)
 
@@ -64,48 +57,25 @@ export function AssetsModuleSearch() {
     [clearTarget, leaveTagsIfSearching, updateFilter]
   )
 
-  const handleModeChange = useCallback(
-    (mode: SearchMode) => {
-      clearTarget()
-      // 关键词字段随 filterPatchForMode 一起写进 filter，不再单独存。
-      updateFilter(filterPatchForMode(mode))
-      leaveTagsIfSearching(useAssetsSearchStore.getState().filter)
-    },
-    [clearTarget, leaveTagsIfSearching, updateFilter]
-  )
-
   return (
-    <SearchBar
-      value={filter.query}
-      onChange={(value) => patchFilter({ query: value, similarTo: "" })}
-      mode={modeFromFilter(filter)}
-      onModeChange={handleModeChange}
-      className="w-full max-w-md"
+    <SearchBox
+      filter={filter}
+      onChange={patchFilter}
+      tags={tags}
+      tagsLoading={tagsQuery.isLoading}
+      className="max-w-xl"
       trailing={
-        <>
-          <SearchPresets
-            libraryId={libraryId}
-            filter={filter}
-            sort={sort}
-            order={order}
-            onApply={(preset) => {
-              clearTarget()
-              applyPreset(preset)
-              leaveTagsIfSearching(useAssetsSearchStore.getState().filter)
-            }}
-          />
-          <FilterPanel
-            filter={filter}
-            onChange={patchFilter}
-            onReset={() => {
-              clearTarget()
-              resetFilter()
-            }}
-            tags={tags}
-            tagsLoading={tagsQuery.isLoading}
-            trigger="icon"
-          />
-        </>
+        <SearchPresets
+          libraryId={libraryId}
+          filter={filter}
+          sort={sort}
+          order={order}
+          onApply={(preset) => {
+            clearTarget()
+            applyPreset(preset)
+            leaveTagsIfSearching(useAssetsSearchStore.getState().filter)
+          }}
+        />
       }
     />
   )

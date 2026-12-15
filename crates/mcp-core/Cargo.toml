@@ -1,0 +1,12 @@
+[package]
+name = "hdm-mcp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Shared MCP JSON-RPC protocol and tool dispatch for stdio and Streamable HTTP"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"

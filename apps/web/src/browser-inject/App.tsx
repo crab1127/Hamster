@@ -608,7 +608,10 @@ export function App({ label }: AppProps) {
           onPointerCancel={onMovePointerUp}
         >
           <div className="head-main">
-            <h1>MediaForge</h1>
+            <div className="head-title">
+              <LogoMark />
+              <h1>MediaForge</h1>
+            </div>
             <p className="page" title={pageUrl}>
               {pageTitle || pageUrl || "当前页"}
             </p>
@@ -834,5 +837,40 @@ export function App({ label }: AppProps) {
         </div>
       ) : null}
     </>
+  );
+}
+
+/**
+ * 软件标识（内联 SVG）。
+ *
+ * 浮层注入到任意站点页面，不能用 `/logo.svg` 这种同源路径，所以直接内联；
+ * 黑色星标放在白色圆角底板上，深色面板里才看得清。
+ */
+function LogoMark() {
+  return (
+    <svg className="logo-mark" viewBox="0 0 400 400" aria-hidden="true">
+      <rect
+        x="2"
+        y="2"
+        width="396"
+        height="396"
+        rx="88"
+        fill="#FFFFFF"
+        stroke="#121212"
+        strokeOpacity="0.06"
+        strokeWidth="4"
+      />
+      <g transform="translate(200,200) scale(0.9)">
+        <path
+          d="M 0 -230 L 46 -46 L 230 0 L 46 46 L 0 230 L -46 46 L -230 0 L -46 -46 Z"
+          fill="#121212"
+          stroke="#121212"
+          strokeWidth="9"
+          strokeLinejoin="round"
+          transform="rotate(45)"
+        />
+        <circle cx="0" cy="0" r="54" fill="#FF521F" />
+      </g>
+    </svg>
   );
 }

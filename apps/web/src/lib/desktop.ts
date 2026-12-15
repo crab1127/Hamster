@@ -81,3 +81,103 @@ export async function onTrayAddAssets(handler: () => void): Promise<UnlistenFn> 
   }
   return listen(TRAY_ADD_ASSETS_EVENT, () => handler());
 }
+
+/** 开机自启是否已注册；非桌面恒为 `false`。 */
+export async function isAutostartEnabled(): Promise<boolean> {
+  if (!isDesktop()) {
+    return false;
+  }
+  try {
+    const { isEnabled } = await import("@tauri-apps/plugin-autostart");
+    return await isEnabled();
+  } catch (error) {
+    console.warn("读取开机自启状态失败", error);
+    return false;
+  }
+}
+
+/** 打开或关闭开机自启（后台 `--background`，不起主窗）。 */
+export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
+  if (!isDesktop()) {
+    return false;
+  }
+  try {
+    const { enable, disable } = await import("@tauri-apps/plugin-autostart");
+    if (enabled) {
+      await enable();
+    } else {
+      await disable();
+    }
+    return true;
+  } catch (error) {
+    console.warn("设置开机自启失败", error);
+    return false;
+  }
+}
+
+export type McpCommandInfo = {
+  /** Agent `command` 用的绝对路径。 */
+  path: string;
+  exists: boolean;
+};
+
+/** 解析本机 `hdm-mcp` 绝对路径；浏览器模式返回 `null`。 */
+export async function resolveMcpCommand(): Promise<McpCommandInfo | null> {
+  if (!isDesktop()) {
+    return null;
+  }
+  try {
+    return await invoke<McpCommandInfo>("resolve_mcp_command");
+  } catch (error) {
+    console.warn("解析 hdm-mcp 路径失败", error);
+    return null;
+  }
+}
+
+/** 生成可粘贴的 MCP JSON；优先填绝对路径。 */
+export function formatMcpConfigSnippet(command: string): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        "hdm-assets": {
+          command,
+          args: [] as string[],
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export type ExtensionDirInfo = {
+  path: string;
+  exists: boolean;
+};
+
+/** 安装包内浏览器扩展目录；浏览器模式返回 `null`。 */
+export async function resolveExtensionDir(): Promise<ExtensionDirInfo | null> {
+  if (!isDesktop()) {
+    return null;
+  }
+  try {
+    return await invoke<ExtensionDirInfo>("resolve_extension_dir");
+  } catch (error) {
+    console.warn("解析扩展目录失败", error);
+    return null;
+  }
+}
+
+/** 在资源管理器中打开扩展目录。 */
+export async function revealExtensionDir(): Promise<boolean> {
+  if (!isDesktop()) {
+    return false;
+  }
+  try {
+    await invoke("reveal_extension_dir");
+    return true;
+  } catch (error) {
+    console.warn("打开扩展目录失败", error);
+    return false;
+  }
+}

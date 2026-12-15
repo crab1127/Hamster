@@ -6,6 +6,8 @@
 pub const API_PREFIX: &str = "/api";
 pub const HEALTH_PATH: &str = "/api/health";
 pub const EVENTS_PATH: &str = "/api/events";
+/// MCP Streamable HTTP 端点（独立部署给远程 Agent；不走库前缀）。
+pub const MCP_PATH: &str = "/mcp";
 
 // ============ 物理多库 ============
 /// 全局注册表里的全部库（含 `current_id` = 默认采集/落点库）。

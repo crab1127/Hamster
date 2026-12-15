@@ -8,6 +8,7 @@ pub mod webview_cmd;
 
 use std::path::PathBuf;
 
+use serde::Serialize;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
@@ -119,6 +120,124 @@ pub async fn notify(app: AppHandle, title: String, body: String) -> Result<(), S
         .body(body)
         .show()
         .map_err(|error| format!("发送通知失败：{error}"))
+}
+
+/// 给设置页「复制 MCP 配置」用的路径信息。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCommandInfo {
+    /// Agent `command` 应填的绝对路径（即使文件尚未构建也会给出预期位置）。
+    pub path: String,
+    pub exists: bool,
+}
+
+/// 解析与桌面宿主同目录的 `hdm-mcp` 绝对路径。
+///
+/// Cursor / Claude 的 MCP 配置不能只写 `hdm-mcp`（除非已进 PATH），必须用完整路径。
+/// 安装包经 `externalBin` 打入后，磁盘上可能是 `hdm-mcp.exe` 或带 target triple 的 sidecar 名。
+#[tauri::command]
+pub fn resolve_mcp_command() -> Result<McpCommandInfo, String> {
+    let self_exe = std::env::current_exe().map_err(|e| format!("无法定位当前进程：{e}"))?;
+    let dir = self_exe
+        .parent()
+        .ok_or_else(|| "无法解析安装目录".to_string())?;
+
+    if let Some(found) = find_mcp_binary(dir) {
+        return Ok(McpCommandInfo {
+            path: found.to_string_lossy().into_owned(),
+            exists: true,
+        });
+    }
+
+    #[cfg(windows)]
+    let preferred = dir.join("hdm-mcp.exe");
+    #[cfg(not(windows))]
+    let preferred = dir.join("hdm-mcp");
+
+    Ok(McpCommandInfo {
+        path: preferred.to_string_lossy().into_owned(),
+        exists: false,
+    })
+}
+
+fn is_nonempty_file(path: &std::path::Path) -> bool {
+    path.is_file() && path.metadata().map(|m| m.len() > 0).unwrap_or(false)
+}
+
+fn find_mcp_binary(dir: &std::path::Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    const PLAIN: &[&str] = &["hdm-mcp.exe", "hdm-mcp"];
+    #[cfg(not(windows))]
+    const PLAIN: &[&str] = &["hdm-mcp"];
+
+    for name in PLAIN {
+        let candidate = dir.join(name);
+        // 忽略 build.rs 写下的空占位文件
+        if is_nonempty_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    // Tauri externalBin：安装目录里常见 `hdm-mcp-<triple>[.exe]`
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut matches: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_nonempty_file(&path) {
+            continue;
+        }
+        let name = path.file_name()?.to_string_lossy();
+        #[cfg(windows)]
+        let ok = name.starts_with("hdm-mcp-") && name.ends_with(".exe");
+        #[cfg(not(windows))]
+        let ok = name.starts_with("hdm-mcp-") && !name.contains('.');
+        if ok {
+            matches.push(path);
+        }
+    }
+    matches.sort();
+    matches.into_iter().next()
+}
+
+/// 安装包内浏览器扩展目录（`$RESOURCE/browser-extension`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionDirInfo {
+    pub path: String,
+    pub exists: bool,
+}
+
+/// 解析打包进安装包的扩展目录；开发未 prepare 时 `exists=false`。
+#[tauri::command]
+pub fn resolve_extension_dir(app: AppHandle) -> Result<ExtensionDirInfo, String> {
+    use tauri::path::BaseDirectory;
+    use tauri::Manager;
+
+    let path = app
+        .path()
+        .resolve("browser-extension", BaseDirectory::Resource)
+        .map_err(|e| format!("无法解析扩展资源目录：{e}"))?;
+
+    // 仅有 .gitkeep 的占位目录不算可用
+    let exists = path.is_dir() && path.join("manifest.json").is_file();
+
+    Ok(ExtensionDirInfo {
+        exists,
+        path: path.to_string_lossy().into_owned(),
+    })
+}
+
+/// 在文件管理器中打开扩展目录，方便「加载已解压的扩展程序」。
+#[tauri::command]
+pub async fn reveal_extension_dir(app: AppHandle) -> Result<(), String> {
+    let info = resolve_extension_dir(app.clone())?;
+    if !info.exists {
+        return Err(format!(
+            "扩展目录不存在：{}。请先执行 pnpm prepare:bundle 或安装正式包。",
+            info.path
+        ));
+    }
+    reveal_path(app, info.path).await
 }
 
 #[cfg(test)]

@@ -161,8 +161,8 @@ export function SearchSettings() {
         <div>
           <p className="text-xs font-medium text-foreground">语义检索默认引擎</p>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            素材页打开「语义」开关时使用的引擎。三路向量空间不可比，只能选一路；
-            手动切换过引擎的链接仍按链接里的值走。
+            素材页「智能搜索」在文件名没有命中时，会用这里的引擎做语义兜底。三路向量空间不可比，
+            只能选一路；字幕搜索已独立为「字幕 RAG」档。
           </p>
         </div>
         <div className="grid grid-cols-1 gap-2 xl:grid-cols-3">

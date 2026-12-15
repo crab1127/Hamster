@@ -208,14 +208,16 @@ export default function AssetsLayout() {
   return (
     <ScanProvider>
       <ModuleHeader title={<LibrarySwitcher />} className="gap-2 pl-3">
-        <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center px-2">
+        <div className="relative z-30 flex min-h-0 min-w-0 flex-1 items-center justify-center px-2">
           <AssetsModuleSearch />
         </div>
         <InspectorToggle />
       </ModuleHeader>
       <Content className="relative flex min-h-0 flex-1">
+        {/* 不能给 Group 加随 panelIds 变化的 key：那样每次收/展 Inspector 都会整组卸载重建，
+            侧栏、列表滚动、KeepAlive 页面全部重置。库本身支持条件渲染 Panel（面板注册/注销时
+            重新挂载轴并保留内存布局），多套布局由 useDefaultLayout 的 panelIds 区分。 */}
         <ResizablePanelGroup
-          key={panelIds.join(":")}
           orientation="horizontal"
           className="h-full min-h-0 w-full"
           defaultLayout={defaultLayout}

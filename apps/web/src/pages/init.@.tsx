@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
 import { LibrarySplash } from "@/components/LibrarySplash";
-import { WindowControls } from "@/components";
+import { BrandLogo, WindowControls } from "@/components";
 import { useLibraries } from "@/api/useCurrentLibrary";
 import { isDesktop } from "@/lib/desktop";
 import { describeError } from "@/lib/errors";
@@ -188,7 +188,7 @@ function Shell({ children }: { children: ReactNode }) {
         data-tauri-drag-region="deep"
         className="absolute inset-x-0 top-0 flex h-11 items-center gap-2 px-4 text-[11px] font-medium text-muted-foreground"
       >
-        <Database className="size-3.5" aria-hidden />
+        <BrandLogo className="size-[18px]" />
         <span>HDM Assets</span>
       </div>
       <WindowControls className="absolute right-0 top-0 z-10" />

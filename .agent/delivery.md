@@ -5,13 +5,19 @@
 ## 桌面打包
 
 ```bash
-pnpm pack        # 当前平台全部格式
-pnpm pack:win    # NSIS
-pnpm pack:msi    # MSI
-pnpm pack:debug  # debug 包
+pnpm prepare:bundle   # 编 hdm-mcp + 浏览器扩展 → apps/desktop/binaries & resources
+pnpm pack             # 先 prepare:bundle，再 tauri build（当前平台全部格式）
+pnpm pack:win         # NSIS
+pnpm pack:msi         # MSI
+pnpm pack:debug       # debug 包
 ```
 
-产物在 `target/release/bundle/` 下。
+`prepare:bundle` 会：
+
+1. `cargo build -p hdm-mcp --release`，拷到 `apps/desktop/binaries/hdm-mcp-$TRIPLE[.exe]`（`bundle.externalBin`）
+2. `pnpm --filter browser-extension build`，拷到 `apps/desktop/resources/browser-extension/`（`$RESOURCE/browser-extension`）
+
+产物在 `target/release/bundle/` 下。安装后：设置 → 关于可复制 MCP 绝对路径、打开扩展目录。
 
 ## 服务端独立部署
 
@@ -28,6 +34,25 @@ Windows 下二进制是 `target/release/server.exe`。
 - 生产环境把 `HDM_SERVER_CORS_ORIGIN` 收紧到具体域名，不要留 `*`。
 - 多个来源用逗号分隔。
 - 服务端不服务前端静态文件；前端由 Nginx / CDN / Tauri 自己托管。
+
+### 远程 MCP（Streamable HTTP）
+
+独立部署后 Agent 不要用桌面 `hdm-mcp` 的本机探活，应配：
+
+```json
+{
+  "mcpServers": {
+    "hdm-assets": {
+      "url": "http://127.0.0.1:8080/mcp"
+    }
+  }
+}
+```
+
+- 端点：`POST /mcp`（`MCP_PATH`），JSON-RPC；`initialize` 响应带 `Mcp-Session-Id`。
+- 无 Origin 的客户端（多数 Agent）直接放行；带 Origin 时须为本机或 CORS 白名单。
+- 工具与 stdio 版相同（`crates/mcp-core`）：`health` / `list_libraries` / `search_assets` / `get_asset`。
+- 本机仍可用 stdio：`HDM_API_BASE_URL=http://host:port HDM_MCP_NO_AUTOSTART=1 hdm-mcp`。
 
 ## 前端浏览器部署
 

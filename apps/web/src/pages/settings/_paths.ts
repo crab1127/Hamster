@@ -75,7 +75,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   {
     slug: SETTINGS_ABOUT_SLUG,
     label: "关于",
-    description: "服务端版本、连接状态与运行模式。",
+    description: "服务端版本、开机自启、Agent MCP 与浏览器扩展安装指引。",
   },
   {
     slug: SETTINGS_GENERAL_SLUG,

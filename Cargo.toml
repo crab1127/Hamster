@@ -3,9 +3,11 @@ resolver = "2"
 members = [
     "apps/desktop",
     "apps/server",
+    "apps/mcp",
     "crates/api-contract",
     "crates/download",
     "crates/model-runtime",
+    "crates/mcp-core",
 ]
 
 [workspace.package]
