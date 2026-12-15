@@ -228,3 +228,5 @@ export function ScanSettings() {
     </div>
   );
 }
+
+export default ScanSettings;

@@ -153,3 +153,5 @@ export function NotificationsSettings() {
     </div>
   );
 }
+
+export default NotificationsSettings;

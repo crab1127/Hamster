@@ -1,7 +1,7 @@
 /**
  * 需要"同步可读"的设置镜像。
  *
- * 设置本身以服务端 `app_settings` 为准（见 `pages/settings/_/defaults.ts`），
+ * 设置本身以服务端 `app_settings` 为准（见 `pages/settings/defaults.ts`），
  * 但素材页的 URL 解析是纯函数：深链 / 前进后退时必须在同一帧拿到默认视图、排序与
  * 语义引擎，不能等 React Query 异步取回。所以这几个 key 保存时额外写一份到 localStorage。
  *

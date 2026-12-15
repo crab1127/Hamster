@@ -252,3 +252,5 @@ export function WatchRootsSettings() {
     </div>
   );
 }
+
+export default WatchRootsSettings;

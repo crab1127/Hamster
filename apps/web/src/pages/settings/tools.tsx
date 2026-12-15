@@ -330,3 +330,5 @@ export function ToolsSettings() {
     </div>
   );
 }
+
+export default ToolsSettings;

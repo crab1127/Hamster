@@ -91,3 +91,5 @@ export function AboutSettings() {
     </div>
   );
 }
+
+export default AboutSettings;

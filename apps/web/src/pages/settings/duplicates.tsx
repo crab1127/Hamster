@@ -261,3 +261,8 @@ function DuplicateRow({
     </li>
   );
 }
+
+/** `/settings/duplicates` 路由页：设置页内嵌模式。 */
+export default function DuplicatesPage() {
+  return <DuplicatesView embedded />;
+}

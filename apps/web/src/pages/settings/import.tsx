@@ -203,3 +203,5 @@ export function ScanFilterSettings() {
     </div>
   );
 }
+
+export default ScanFilterSettings;

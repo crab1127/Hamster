@@ -192,3 +192,5 @@ export function AppearanceSettings() {
     </div>
   );
 }
+
+export default AppearanceSettings;

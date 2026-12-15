@@ -490,3 +490,5 @@ export function LibrariesSettings() {
     </div>
   );
 }
+
+export default LibrariesSettings;

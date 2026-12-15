@@ -311,3 +311,5 @@ export function SearchSettings() {
     </div>
   );
 }
+
+export default SearchSettings;

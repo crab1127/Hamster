@@ -23,8 +23,8 @@ import type {
 import { describeError } from "@/lib/errors";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { Content } from "@/components/content";
-import { settingValue } from "@/pages/settings/_/defaults";
-import { useSettings } from "@/pages/settings/_/useSettings";
+import { settingValue } from "@/pages/settings/defaults";
+import { useSettings } from "@/pages/settings/useSettings";
 
 type CollectTab = "download" | "novel" | "comic" | "music" | "video";
 

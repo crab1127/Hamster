@@ -269,3 +269,5 @@ export function ModelsSettings() {
     </div>
   );
 }
+
+export default ModelsSettings;

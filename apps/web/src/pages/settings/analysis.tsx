@@ -358,3 +358,5 @@ export function AnalysisSettings() {
     </div>
   );
 }
+
+export default AnalysisSettings;

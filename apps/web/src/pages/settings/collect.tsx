@@ -169,3 +169,5 @@ export function CollectSettings() {
     </div>
   );
 }
+
+export default CollectSettings;
