@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 新标签页「快速访问」快捷站点。 */
 
 import { create } from "zustand";
@@ -25,14 +26,14 @@ const STORAGE_KEY = "hdm-assets:browser-shortcuts";
 const DEFAULTS: SiteShortcut[] = [
   {
     id: "sc-huaban",
-    title: "花瓣网",
+    title: translate("花瓣网"),
     url: "https://huaban.com/",
     faviconUrl: "https://www.google.com/s2/favicons?domain=huaban.com&sz=64",
     order: 0,
   },
   {
     id: "sc-zcool",
-    title: "站酷 ZCOOL",
+    title: translate("站酷 ZCOOL"),
     url: "https://www.zcool.com.cn/",
     faviconUrl: "https://www.google.com/s2/favicons?domain=zcool.com.cn&sz=64",
     order: 1,

@@ -15,6 +15,7 @@
  */
 
 import { MESSAGE } from "@/shared/messages";
+import { t } from "@/i18n/core";
 import type {
   CaptureMetricsReply,
   CaptureRegionReply,
@@ -75,7 +76,7 @@ function ask<T>(tabId: number, payload: unknown): Promise<T | null> {
 function dataUrlToBlob(dataUrl: string): Blob {
   const comma = dataUrl.indexOf(",");
   if (comma < 0 || !dataUrl.slice(0, comma).includes("base64")) {
-    throw new Error("截图返回的编码不受支持");
+    throw new Error(t("screenshot.unsupportedEncoding"));
   }
   const binary = atob(dataUrl.slice(comma + 1));
   const bytes = new Uint8Array(binary.length);
@@ -91,7 +92,7 @@ function captureVisible(windowId: number): Promise<Blob> {
     chrome.tabs.captureVisibleTab(windowId, { format: "png" }, (dataUrl) => {
       const error = chrome.runtime.lastError;
       if (error || !dataUrl) {
-        reject(new Error(error?.message ?? "截屏失败"));
+        reject(new Error(error?.message ?? t("screenshot.captureFailed")));
         return;
       }
       try {
@@ -106,7 +107,7 @@ function captureVisible(windowId: number): Promise<Blob> {
 async function scrollTo(tabId: number, top: number): Promise<number> {
   const reply = await ask<CaptureScrollReply>(tabId, { type: MESSAGE.captureScroll, top });
   if (!reply?.ok) {
-    throw new Error(reply?.error ?? "页面无法滚动");
+    throw new Error(reply?.error ?? t("screenshot.cannotScroll"));
   }
   return reply.result.scrollY;
 }
@@ -124,12 +125,12 @@ export async function captureFullPage(
 ): Promise<ShotOutcome> {
   const tabId = tab.id;
   if (tabId === undefined) {
-    return { ok: false, error: "找不到当前标签页" };
+    return { ok: false, error: t("screenshot.noTab") };
   }
 
   const prepared = await ask<CaptureMetricsReply>(tabId, { type: MESSAGE.capturePrepare });
   if (!prepared) {
-    return { ok: false, error: "这个页面不允许截图（浏览器内部页 / 应用商店）" };
+    return { ok: false, error: t("screenshot.pageNotCapturable") };
   }
   if (!prepared.ok) {
     return { ok: false, error: prepared.error };
@@ -164,7 +165,7 @@ export async function captureFullPage(
         context = canvas.getContext("2d");
         if (!context) {
           bitmap.close();
-          throw new Error("无法创建离屏画布");
+          throw new Error(t("screenshot.canvasFailed"));
         }
       }
 
@@ -187,7 +188,7 @@ export async function captureFullPage(
   }
 
   if (!canvas || frames === 0) {
-    return { ok: false, error: "没有截到任何画面" };
+    return { ok: false, error: t("screenshot.noFrames") };
   }
 
   const blob = await canvas.convertToBlob({ type: "image/png" });
@@ -206,7 +207,7 @@ export async function captureRegionShot(
 ): Promise<ShotOutcome> {
   const tabId = tab.id;
   if (tabId === undefined) {
-    return { ok: false, error: "找不到当前标签页" };
+    return { ok: false, error: t("screenshot.noTab") };
   }
 
   let frame: Blob;
@@ -218,7 +219,7 @@ export async function captureRegionShot(
 
   const selected = await ask<CaptureRegionReply>(tabId, { type: MESSAGE.captureRegion });
   if (!selected) {
-    return { ok: false, error: "这个页面不支持框选（浏览器内部页 / 应用商店）" };
+    return { ok: false, error: t("screenshot.regionUnsupported") };
   }
   if (!selected.ok) {
     return { ok: false, error: selected.error };
@@ -237,7 +238,7 @@ export async function captureRegionShot(
     const context = canvas.getContext("2d");
     if (!context) {
       bitmap.close();
-      return { ok: false, error: "无法创建离屏画布" };
+      return { ok: false, error: t("screenshot.canvasFailed") };
     }
     context.drawImage(bitmap, sx, sy, width, height, 0, 0, width, height);
     bitmap.close();
@@ -260,7 +261,9 @@ async function upload(
   if (blob.size > MAX_UPLOAD_BYTES) {
     return {
       ok: false,
-      error: `截图 ${Math.round(blob.size / 1024 / 1024)}MB，超过 32MB 上限（页面太长，试试区域截图）`,
+      error: t("screenshot.tooLarge", {
+        size: Math.round(blob.size / 1024 / 1024),
+      }),
     };
   }
 

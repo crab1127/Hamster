@@ -120,6 +120,10 @@ pub struct TaskItemDTO {
     pub file_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// 机器可读的下载引擎代码（`aria2` / `http` / `gallerydl` / `ytdlp`）。
+    /// `engine` 是供旧前端直接展示的本地化标签，新前端应使用本字段并按当前语言取词。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

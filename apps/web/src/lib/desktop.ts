@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@/lib/env";
@@ -27,7 +28,7 @@ export async function pickAssets(mode: AssetPickMode): Promise<string[]> {
   try {
     return await invoke<string[]>("pick_assets", { mode });
   } catch (error) {
-    console.warn("选择素材失败", error);
+    console.warn(translate("选择素材失败"), error);
     return [];
   }
 }
@@ -40,7 +41,7 @@ export async function revealPath(path: string): Promise<void> {
   try {
     await invoke("reveal_path", { path });
   } catch (error) {
-    console.warn("打开所在目录失败", error);
+    console.warn(translate("打开所在目录失败"), error);
   }
 }
 
@@ -57,7 +58,7 @@ export async function openPath(path: string): Promise<boolean> {
     await invoke("open_path", { path });
     return true;
   } catch (error) {
-    console.warn("打开文件失败", error);
+    console.warn(translate("打开文件失败"), error);
     return false;
   }
 }
@@ -70,7 +71,7 @@ export async function notify(title: string, body: string): Promise<void> {
   try {
     await invoke("notify", { title, body });
   } catch (error) {
-    console.warn("发送通知失败", error);
+    console.warn(translate("发送通知失败"), error);
   }
 }
 
@@ -91,7 +92,7 @@ export async function isAutostartEnabled(): Promise<boolean> {
     const { isEnabled } = await import("@tauri-apps/plugin-autostart");
     return await isEnabled();
   } catch (error) {
-    console.warn("读取开机自启状态失败", error);
+    console.warn(translate("读取开机自启状态失败"), error);
     return false;
   }
 }
@@ -110,7 +111,7 @@ export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
     }
     return true;
   } catch (error) {
-    console.warn("设置开机自启失败", error);
+    console.warn(translate("设置开机自启失败"), error);
     return false;
   }
 }
@@ -129,7 +130,7 @@ export async function resolveMcpCommand(): Promise<McpCommandInfo | null> {
   try {
     return await invoke<McpCommandInfo>("resolve_mcp_command");
   } catch (error) {
-    console.warn("解析 hdm-mcp 路径失败", error);
+    console.warn(translate("解析 hdm-mcp 路径失败"), error);
     return null;
   }
 }
@@ -163,7 +164,7 @@ export async function resolveExtensionDir(): Promise<ExtensionDirInfo | null> {
   try {
     return await invoke<ExtensionDirInfo>("resolve_extension_dir");
   } catch (error) {
-    console.warn("解析扩展目录失败", error);
+    console.warn(translate("解析扩展目录失败"), error);
     return null;
   }
 }
@@ -177,7 +178,7 @@ export async function revealExtensionDir(): Promise<boolean> {
     await invoke("reveal_extension_dir");
     return true;
   } catch (error) {
-    console.warn("打开扩展目录失败", error);
+    console.warn(translate("打开扩展目录失败"), error);
     return false;
   }
 }

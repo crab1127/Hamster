@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@hdm/ui/components/button";
@@ -16,17 +17,17 @@ function formatBytes(bytes: number): string {
 }
 
 const ORIGIN_LABEL: Record<ToolOrigin, string> = {
-  managed: "应用内副本",
-  sidecar: "随程序附带",
-  path: "系统 PATH",
-  override: "环境变量指定",
+  managed: translate("应用内副本"),
+  sidecar: translate("随程序附带"),
+  path: translate("系统 PATH"),
+  override: translate("环境变量指定"),
 };
 
 const ORIGIN_HINT: Record<ToolOrigin, string> = {
-  managed: "由本应用下载，可随时删除；删除后回落到系统里的版本。",
-  sidecar: "程序目录 sidecars/ 下的文件，本页不会删除它。",
-  path: "系统里已安装的版本；想用应用内下载的副本可点「安装到本地」。",
-  override: "由 MEDIAFORGE_FFMPEG 显式指定，优先级最高。",
+  managed: translate("由本应用下载，可随时删除；删除后回落到系统里的版本。"),
+  sidecar: translate("程序目录 sidecars/ 下的文件，本页不会删除它。"),
+  path: translate("系统里已安装的版本；想用应用内下载的副本可点「安装到本地」。"),
+  override: translate("由 MEDIAFORGE_FFMPEG 显式指定，优先级最高。"),
 };
 
 function isBusy(tool: ToolStatusDTO): boolean {
@@ -40,19 +41,19 @@ function isBusy(tool: ToolStatusDTO): boolean {
 function stateLabel(tool: ToolStatusDTO): string {
   switch (tool.state) {
     case "not_installed":
-      return "未安装";
+      return translate("未安装");
     case "downloading":
-      return `下载中 ${Math.round(tool.progress * 100)}%`;
+      return translate("下载中 {{p0}}%", { p0: Math.round(tool.progress * 100) });
     case "extracting":
-      return "解压中";
+      return translate("解压中");
     case "verifying":
-      return "校验中";
+      return translate("校验中");
     case "ready":
-      return "已就绪";
+      return translate("已就绪");
     case "failed":
-      return "失败";
+      return translate("失败");
     case "cancelled":
-      return "已取消";
+      return translate("已取消");
     default:
       return tool.state;
   }
@@ -148,8 +149,8 @@ export function ToolsSettings() {
           <input
             value={proxyValue}
             onChange={(event) => setProxyDraft(event.target.value)}
-            aria-label="GitHub 加速前缀"
-            placeholder="GitHub 加速前缀，留空则直连（如 https://gh-proxy.com）"
+            aria-label={translate("GitHub 加速前缀")}
+            placeholder={translate("GitHub 加速前缀，留空则直连（如 https://gh-proxy.com）")}
             className="h-8 min-w-0 flex-1 border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
           />
           <Button
@@ -161,17 +162,15 @@ export function ToolsSettings() {
             }
             onClick={() => patchPrefs.mutate({ github_proxy: proxyValue.trim() })}
           >
-            保存
-          </Button>
+            {" "}{translate("保存")}{" "}</Button>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          加速前缀只作用于 github.com 地址（yt-dlp / aria2-next / whisper 的安装包走这里）；ffmpeg 从上游直连下载。
-        </p>
+          {" "}{translate("加速前缀只作用于 github.com 地址（yt-dlp / aria2-next / whisper 的安装包走这里）；ffmpeg 从上游直连下载。")}{" "}</p>
       </div>
 
       {error && <p className="text-[11px] text-destructive">{error}</p>}
       {listQuery.isLoading && (
-        <p className="text-[11px] text-muted-foreground">读取工具状态…</p>
+        <p className="text-[11px] text-muted-foreground">{translate("读取工具状态…")}</p>
       )}
       {listQuery.error && (
         <p className="text-[11px] text-destructive">{describeError(listQuery.error)}</p>
@@ -205,8 +204,8 @@ export function ToolsSettings() {
                     )}
                   </p>
                   <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    {tool.origin ? ORIGIN_LABEL[tool.origin] : "未找到可执行文件"}
-                    {release && ` · 上游最新 ${release.version}`}
+                    {tool.origin ? ORIGIN_LABEL[tool.origin] : translate("未找到可执行文件")}
+                    {release && translate(" · 上游最新 {{p0}}", { p0: release.version })}
                     {release && release.size_bytes > 0 && `（${formatBytes(release.size_bytes)}）`}
                   </p>
                   <p className="mt-1 text-[11px] text-muted-foreground">
@@ -221,8 +220,7 @@ export function ToolsSettings() {
                           rel="noreferrer"
                           className="underline underline-offset-2 hover:text-foreground"
                         >
-                          源码
-                        </a>
+                          {" "}{translate("源码")}{" "}</a>
                       </>
                     ) : null}
                   </p>
@@ -272,8 +270,7 @@ export function ToolsSettings() {
                     disabled={cancel.isPending}
                     onClick={() => cancel.mutate(tool.id)}
                   >
-                    取消
-                  </Button>
+                    {" "}{translate("取消")}{" "}</Button>
                 )}
 
                 {!busy && tool.supported && (
@@ -283,12 +280,12 @@ export function ToolsSettings() {
                     onClick={() => install.mutate(tool.id)}
                   >
                     {tool.state === "not_installed"
-                      ? "下载"
+                      ? translate("下载")
                       : managed
                         ? outdated
-                          ? `更新到 ${release?.version}`
-                          : "重新安装"
-                        : "安装到本地"}
+                          ? translate("更新到 {{p0}}", { p0: release?.version })
+                          : translate("重新安装")
+                        : translate("安装到本地")}
                   </Button>
                 )}
 
@@ -300,14 +297,14 @@ export function ToolsSettings() {
                     onClick={() => check.mutate(tool.id)}
                   >
                     {check.isPending && check.variables === tool.id
-                      ? "检查中…"
-                      : "检查更新"}
+                      ? translate("检查中…")
+                      : translate("检查更新")}
                   </Button>
                 )}
 
                 {upToDate && !busy && (
                   <span className="text-[11px] text-muted-foreground">
-                    {tool.installed_version ? "已是最新" : `上游最新 ${release?.version}`}
+                    {tool.installed_version ? translate("已是最新") : translate("上游最新 {{p0}}", { p0: release?.version })}
                   </span>
                 )}
 
@@ -319,8 +316,7 @@ export function ToolsSettings() {
                     disabled={uninstall.isPending}
                     onClick={() => uninstall.mutate(tool.id)}
                   >
-                    删除
-                  </Button>
+                    {" "}{translate("删除")}{" "}</Button>
                 )}
               </div>
             </li>

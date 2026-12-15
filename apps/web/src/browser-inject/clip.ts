@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 轻量剪藏：提取 article/main 正文为 markdown + 图片列表。 */
 
 export interface ClipImageRef {
@@ -102,10 +103,10 @@ function htmlToMarkdown(root: HTMLElement): { markdown: string; images: ClipImag
 export function extractClip(): ClipExtractOk | ClipExtractErr {
   try {
     const root = pickRoot();
-    if (!root) return { ok: false, error: "页面没有可提取内容" };
+    if (!root) return { ok: false, error: translate("页面没有可提取内容") };
     const { markdown, images } = htmlToMarkdown(root);
     if (markdown.length < MIN_BODY_CHARS) {
-      return { ok: false, error: "正文太短，不像一篇文章" };
+      return { ok: false, error: translate("正文太短，不像一篇文章") };
     }
     return {
       ok: true,

@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import {
   useCallback,
   useEffect,
@@ -152,7 +153,7 @@ function PhysicalChildren({
   });
 
   if (query.isLoading) {
-    return <p className="px-2 py-1 text-[11px] text-muted-foreground">加载子目录…</p>;
+    return <p className="px-2 py-1 text-[11px] text-muted-foreground">{translate("加载子目录…")}</p>;
   }
   if (query.error) {
     return <p className="px-2 py-1 text-[11px] text-destructive">{describeError(query.error)}</p>;
@@ -160,7 +161,7 @@ function PhysicalChildren({
 
   const items = query.data ?? [];
   if (items.length === 0) {
-    return <p className="px-2 py-1 text-[11px] text-muted-foreground">无子目录</p>;
+    return <p className="px-2 py-1 text-[11px] text-muted-foreground">{translate("无子目录")}</p>;
   }
 
   const rows: PhysicalRow[] = items.map((item: WatchSubfolderDTO) => {
@@ -234,11 +235,10 @@ function DropdownCollapseItems({
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
         <ChevronsDownUp className="size-3.5" aria-hidden />
-        折叠
-      </DropdownMenuSubTrigger>
+        {" "}{translate("折叠")}{" "}</DropdownMenuSubTrigger>
       <DropdownMenuSubContent style={{ width: 152, minWidth: 152 }}>
-        <DropdownMenuItem onClick={onCollapseSelf}>折叠此项</DropdownMenuItem>
-        <DropdownMenuItem onClick={onCollapseAll}>全部折叠</DropdownMenuItem>
+        <DropdownMenuItem onClick={onCollapseSelf}>{translate("折叠此项")}</DropdownMenuItem>
+        <DropdownMenuItem onClick={onCollapseAll}>{translate("全部折叠")}</DropdownMenuItem>
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );
@@ -255,11 +255,10 @@ function ContextCollapseItems({
     <ContextMenuSub>
       <ContextMenuSubTrigger>
         <ChevronsDownUp className="size-3.5" aria-hidden />
-        折叠
-      </ContextMenuSubTrigger>
+        {" "}{translate("折叠")}{" "}</ContextMenuSubTrigger>
       <ContextMenuSubContent style={{ width: 152, minWidth: 152 }}>
-        <ContextMenuItem onClick={onCollapseSelf}>折叠此项</ContextMenuItem>
-        <ContextMenuItem onClick={onCollapseAll}>全部折叠</ContextMenuItem>
+        <ContextMenuItem onClick={onCollapseSelf}>{translate("折叠此项")}</ContextMenuItem>
+        <ContextMenuItem onClick={onCollapseAll}>{translate("全部折叠")}</ContextMenuItem>
       </ContextMenuSubContent>
     </ContextMenuSub>
   );
@@ -365,7 +364,7 @@ function VirtualFolderRow({
       }
       // 拖到自己的子孙上等于成环，本地先挡掉，别等后端报错。
       if (banned.has(folderId)) {
-        toast.add({ title: "不能移动到自己的子文件夹下", type: "error" });
+        toast.add({ title: translate("不能移动到自己的子文件夹下"), type: "error" });
         return;
       }
       if (zone === "before" || zone === "after") {
@@ -391,18 +390,17 @@ function VirtualFolderRow({
         renaming ? (
           <RenameInput
             initialValue={node.name}
-            placeholder="文件夹名称"
+            placeholder={translate("文件夹名称")}
             onCommit={onRenameCommit}
             onCancel={onRenameCancel}
           />
         ) : undefined
       }
-      hint="虚拟文件夹 · 拖入素材可归类，不改磁盘路径"
+      hint={translate("虚拟文件夹 · 拖入素材可归类，不改磁盘路径")}
       count={node.asset_count}
       badge={
         <span className="shrink-0 rounded bg-sky-500/10 px-1 text-[9px] leading-4 font-medium text-sky-600">
-          虚
-        </span>
+          {" "}{translate("虚")}{" "}</span>
       }
       active={active}
       expandable={hasChildren}
@@ -418,35 +416,29 @@ function VirtualFolderRow({
       dropActive={dropTarget === "inside"}
       dropEdge={dropTarget === "before" ? "before" : dropTarget === "after" ? "after" : undefined}
       actions={
-        <RowMenu label={`${node.name} 的操作`}>
+        <RowMenu label={translate("{{p0}} 的操作", { p0: node.name })}>
           <DropdownMenuItem onClick={onCreateChild}>
             <FolderPlus className="size-3.5" aria-hidden />
-            新建子文件夹
-          </DropdownMenuItem>
+            {" "}{translate("新建子文件夹")}{" "}</DropdownMenuItem>
           <DropdownMenuItem onClick={onStartRename}>
             <Pencil className="size-3.5" aria-hidden />
-            重命名
-          </DropdownMenuItem>
+            {" "}{translate("重命名")}{" "}</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={!canMoveUp} onClick={onMoveUp}>
             <ChevronUp className="size-3.5" aria-hidden />
-            上移
-          </DropdownMenuItem>
+            {" "}{translate("上移")}{" "}</DropdownMenuItem>
           <DropdownMenuItem disabled={!canMoveDown} onClick={onMoveDown}>
             <ChevronDown className="size-3.5" aria-hidden />
-            下移
-          </DropdownMenuItem>
+            {" "}{translate("下移")}{" "}</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               <FolderInput className="size-3.5" aria-hidden />
-              移动到
-            </DropdownMenuSubTrigger>
+              {" "}{translate("移动到")}{" "}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent style={{ width: 176, minWidth: 176 }}>
               <DropdownMenuItem onClick={() => onMove(node.id, null)}>
                 <CornerDownRight className="size-3.5" aria-hidden />
-                根目录
-              </DropdownMenuItem>
+                {" "}{translate("根目录")}{" "}</DropdownMenuItem>
               {moveTargets.map((target) => (
                 <DropdownMenuItem key={target.id} onClick={() => onMove(node.id, target.id)}>
                   <span aria-hidden className="text-muted-foreground/60">
@@ -465,43 +457,35 @@ function VirtualFolderRow({
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onClick={onDelete}>
             <Trash2 className="size-3.5" aria-hidden />
-            删除
-          </DropdownMenuItem>
+            {" "}{translate("删除")}{" "}</DropdownMenuItem>
         </RowMenu>
       }
       contextMenu={
         <>
           <ContextMenuItem onClick={onOpen}>
             <FolderOpen className="size-3.5" aria-hidden />
-            打开
-          </ContextMenuItem>
+            {" "}{translate("打开")}{" "}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem onClick={onCreateChild}>
             <FolderPlus className="size-3.5" aria-hidden />
-            新建子文件夹
-          </ContextMenuItem>
+            {" "}{translate("新建子文件夹")}{" "}</ContextMenuItem>
           <ContextMenuItem onClick={onStartRename}>
             <Pencil className="size-3.5" aria-hidden />
-            重命名
-          </ContextMenuItem>
+            {" "}{translate("重命名")}{" "}</ContextMenuItem>
           <ContextMenuItem disabled={!canMoveUp} onClick={onMoveUp}>
             <ChevronUp className="size-3.5" aria-hidden />
-            上移
-          </ContextMenuItem>
+            {" "}{translate("上移")}{" "}</ContextMenuItem>
           <ContextMenuItem disabled={!canMoveDown} onClick={onMoveDown}>
             <ChevronDown className="size-3.5" aria-hidden />
-            下移
-          </ContextMenuItem>
+            {" "}{translate("下移")}{" "}</ContextMenuItem>
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <FolderInput className="size-3.5" aria-hidden />
-              移动到
-            </ContextMenuSubTrigger>
+              {" "}{translate("移动到")}{" "}</ContextMenuSubTrigger>
             <ContextMenuSubContent style={{ width: 176, minWidth: 176 }}>
               <ContextMenuItem onClick={() => onMove(node.id, null)}>
                 <CornerDownRight className="size-3.5" aria-hidden />
-                根目录
-              </ContextMenuItem>
+                {" "}{translate("根目录")}{" "}</ContextMenuItem>
               {moveTargets.map((target) => (
                 <ContextMenuItem key={target.id} onClick={() => onMove(node.id, target.id)}>
                   <span aria-hidden className="text-muted-foreground/60">
@@ -517,8 +501,7 @@ function VirtualFolderRow({
           <ContextMenuSeparator />
           <ContextMenuItem variant="destructive" onClick={onDelete}>
             <Trash2 className="size-3.5" aria-hidden />
-            删除
-          </ContextMenuItem>
+            {" "}{translate("删除")}{" "}</ContextMenuItem>
         </>
       }
     />
@@ -542,11 +525,11 @@ function DraftRow({
       depth={depth}
       kind="virtual"
       icon={<FolderPlus className="size-3.5" aria-hidden />}
-      label="新建文件夹"
+      label={translate("新建文件夹")}
       labelNode={
         <RenameInput
           initialValue={name}
-          placeholder="文件夹名称"
+          placeholder={translate("文件夹名称")}
           onCommit={onCommit}
           onCancel={onCancel}
         />
@@ -583,7 +566,7 @@ export function FolderTree() {
   /** 正在新建的层级：null=根级，string=该节点的子级。 */
   const [draft, setDraft] = useState<{ parentId: string | null } | null>(null);
   /** 新建输入框的当前文本 + 重挂载计数：失败时保留用户输入并重新聚焦。 */
-  const [draftName, setDraftName] = useState("未命名文件夹");
+  const [draftName, setDraftName] = useState(translate("未命名文件夹"));
   const [draftKey, setDraftKey] = useState(0);
   const [renamingId, setRenamingId] = useState<string | null>(null);
 
@@ -627,7 +610,7 @@ export function FolderTree() {
 
   const startRootDraft = useCallback(() => {
     setDraft({ parentId: null });
-    setDraftName("未命名文件夹");
+    setDraftName(translate("未命名文件夹"));
     setDraftKey((key) => key + 1);
     setRenamingId(null);
     setError(null);
@@ -679,7 +662,7 @@ export function FolderTree() {
       setError(message);
       // 失败时把输入框整行重挂载：保留刚输入的名称并重新聚焦，可直接改名重试。
       setDraftKey((key) => key + 1);
-      toast.add({ title: "新建失败", description: message, type: "error" });
+      toast.add({ title: translate("新建失败"), description: message, type: "error" });
     },
   });
 
@@ -695,7 +678,7 @@ export function FolderTree() {
       setRenamingId(null);
       const message = describeError(cause);
       setError(message);
-      toast.add({ title: "重命名失败", description: message, type: "error" });
+      toast.add({ title: translate("重命名失败"), description: message, type: "error" });
     },
   });
 
@@ -712,7 +695,7 @@ export function FolderTree() {
     onError: (cause) => {
       const message = describeError(cause);
       setError(message);
-      toast.add({ title: "移动失败", description: message, type: "error" });
+      toast.add({ title: translate("移动失败"), description: message, type: "error" });
     },
   });
 
@@ -739,13 +722,13 @@ export function FolderTree() {
       await refreshVirtual();
       await queryClient.invalidateQueries({ queryKey: ["assets"] });
       toast.add({
-        title: "已加入虚拟文件夹",
-        description: `加入 ${response.affected} 项${response.skipped > 0 ? `，跳过 ${response.skipped}` : ""}`,
+        title: translate("已加入虚拟文件夹"),
+        description: `${translate("加入 {{p0}} 项", { p0: response.affected })}${response.skipped > 0 ? translate("，跳过 {{p0}}", { p0: response.skipped }) : ""}`,
         type: "success",
       });
     },
     onError: (cause) => {
-      toast.add({ title: "加入失败", description: describeError(cause), type: "error" });
+      toast.add({ title: translate("加入失败"), description: describeError(cause), type: "error" });
     },
   });
 
@@ -770,7 +753,7 @@ export function FolderTree() {
 
   const startChildDraft = (parentId: string) => {
     setDraft({ parentId });
-    setDraftName("未命名文件夹");
+    setDraftName(translate("未命名文件夹"));
     setDraftKey((key) => key + 1);
     setExpandedVirtual((previous) => new Set(previous).add(parentId));
     setRenamingId(null);
@@ -837,8 +820,7 @@ export function FolderTree() {
           badge={
             row.isRoot ? (
               <span className="shrink-0 rounded bg-emerald-500/10 px-1 text-[9px] leading-4 font-medium text-emerald-600">
-                监
-              </span>
+                {" "}{translate("监")}{" "}</span>
             ) : undefined
           }
           active={active}
@@ -849,16 +831,14 @@ export function FolderTree() {
           onOpen={openRow}
           actions={
             root ? (
-              <RowMenu label={`${row.label} 的操作`}>
+              <RowMenu label={translate("{{p0}} 的操作", { p0: row.label })}>
                 <DropdownMenuItem disabled={scanning} onClick={() => void refreshRoot(root)}>
                   <RefreshCw className="size-3.5" aria-hidden />
-                  刷新扫描
-                </DropdownMenuItem>
+                  {" "}{translate("刷新扫描")}{" "}</DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem variant="destructive" onClick={() => setPendingRemove(root)}>
                   <Trash2 className="size-3.5" aria-hidden />
-                  停止监控
-                </DropdownMenuItem>
+                  {" "}{translate("停止监控")}{" "}</DropdownMenuItem>
               </RowMenu>
             ) : undefined
           }
@@ -866,13 +846,11 @@ export function FolderTree() {
             <>
               <ContextMenuItem onClick={openRow}>
                 <FolderOpen className="size-3.5" aria-hidden />
-                打开
-              </ContextMenuItem>
+                {" "}{translate("打开")}{" "}</ContextMenuItem>
               {root && (
                 <ContextMenuItem disabled={scanning} onClick={() => void refreshRoot(root)}>
                   <RefreshCw className="size-3.5" aria-hidden />
-                  刷新扫描
-                </ContextMenuItem>
+                  {" "}{translate("刷新扫描")}{" "}</ContextMenuItem>
               )}
               <ContextMenuSeparator />
               <ContextCollapseItems
@@ -884,8 +862,7 @@ export function FolderTree() {
                   <ContextMenuSeparator />
                   <ContextMenuItem variant="destructive" onClick={() => setPendingRemove(root)}>
                     <Trash2 className="size-3.5" aria-hidden />
-                    停止监控
-                  </ContextMenuItem>
+                    {" "}{translate("停止监控")}{" "}</ContextMenuItem>
                 </>
               )}
             </>
@@ -992,16 +969,15 @@ export function FolderTree() {
     <div className="flex min-h-0 flex-col">
       <div className="flex items-center justify-between px-3 pt-3 pb-1">
         <span className="text-[10px] font-semibold tracking-[0.08em] text-muted-foreground/75 uppercase">
-          文件夹
-          {folderCount > 0 && (
+          {" "}{translate("文件夹")}{" "}{folderCount > 0 && (
             <span className="ml-1 font-medium text-muted-foreground/50">({folderCount})</span>
           )}
         </span>
         <button
           type="button"
           onClick={startRootDraft}
-          aria-label="新建文件夹"
-          title="新建文件夹 (Ctrl+Shift+N)"
+          aria-label={translate("新建文件夹")}
+          title={translate("新建文件夹 (Ctrl+Shift+N)")}
           className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
         >
           <Plus className="size-3.5" aria-hidden />
@@ -1012,12 +988,11 @@ export function FolderTree() {
 
       <div className="max-h-72 min-h-0 overflow-y-auto px-1 pb-1">
         {rootsQuery.isLoading && (
-          <p className="px-2 py-1 text-[11px] text-muted-foreground">加载文件夹…</p>
+          <p className="px-2 py-1 text-[11px] text-muted-foreground">{translate("加载文件夹…")}</p>
         )}
         {nothingYet && !draft && (
           <p className="px-2 py-1 text-[11px] leading-4 text-muted-foreground">
-            还没有文件夹。点右上角 + 新建文件夹。
-          </p>
+            {" "}{translate("还没有文件夹。点右上角 + 新建文件夹。")}{" "}</p>
         )}
 
         {rootRows.length > 0 && (
@@ -1047,7 +1022,7 @@ export function FolderTree() {
         )}
 
         {virtualQuery.isLoading && (
-          <p className="px-2 py-1 text-[11px] text-muted-foreground">加载文件夹…</p>
+          <p className="px-2 py-1 text-[11px] text-muted-foreground">{translate("加载文件夹…")}</p>
         )}
 
         {virtualItems.length > 0 && (
@@ -1137,14 +1112,15 @@ export function FolderTree() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              停止监控「{pendingRemove ? folderDisplayName(pendingRemove.path) : ""}」？
+              {translate("停止监控「{{p0}}」？", {
+                p0: pendingRemove ? folderDisplayName(pendingRemove.path) : "",
+              })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              只停止监控，已入库素材仍留在库中，不会删除磁盘文件。
-            </AlertDialogDescription>
+              {" "}{translate("只停止监控，已入库素材仍留在库中，不会删除磁盘文件。")}{" "}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{translate("取消")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={removeMutation.isPending}
@@ -1154,8 +1130,7 @@ export function FolderTree() {
                 }
               }}
             >
-              停止监控
-            </AlertDialogAction>
+              {" "}{translate("停止监控")}{" "}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -1170,13 +1145,14 @@ export function FolderTree() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除文件夹「{pendingVirtualDelete?.name}」？</AlertDialogTitle>
+            <AlertDialogTitle>
+              {translate("删除文件夹「{{p0}}」？", { p0: pendingVirtualDelete?.name ?? "" })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              将删除该夹及其子夹与成员映射，不会删除素材库记录或磁盘文件。
-            </AlertDialogDescription>
+              {" "}{translate("将删除该夹及其子夹与成员映射，不会删除素材库记录或磁盘文件。")}{" "}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{translate("取消")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={deleteVirtualMutation.isPending}
@@ -1186,8 +1162,7 @@ export function FolderTree() {
                 }
               }}
             >
-              删除
-            </AlertDialogAction>
+              {" "}{translate("删除")}{" "}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

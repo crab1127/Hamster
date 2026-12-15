@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 素材库「快捷组合搜索」预设：按库本地持久化。 */
 
 import { create } from "zustand";
@@ -50,7 +51,7 @@ function normalizePreset(raw: Partial<SearchPreset> | null | undefined): SearchP
   }
   return {
     id: raw.id,
-    name: raw.name.trim() || "未命名预设",
+    name: raw.name.trim() || translate("未命名预设"),
     filter: normalizeStoredFilter(raw.filter),
     sort: raw.sort ?? defaultUrlState().sort,
     order: raw.order === "asc" ? "asc" : "desc",

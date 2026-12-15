@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2 } from "lucide-react";
@@ -78,19 +79,17 @@ export function AddBoardAssetsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-3xl">
         <DialogHeader>
-          <DialogTitle>添加素材到画布</DialogTitle>
+          <DialogTitle>{translate("添加素材到画布")}</DialogTitle>
           <DialogDescription>
-            选中的素材会以节点形式出现在画布上；已导入的会跳过，不会重复。
-          </DialogDescription>
+            {" "}{translate("选中的素材会以节点形式出现在画布上；已导入的会跳过，不会重复。")}{" "}</DialogDescription>
         </DialogHeader>
 
         <div className="max-h-[52vh] overflow-y-auto">
           {assets.isLoading ? (
-            <p className="px-2 py-6 text-center text-xs text-muted-foreground">加载素材中…</p>
+            <p className="px-2 py-6 text-center text-xs text-muted-foreground">{translate("加载素材中…")}</p>
           ) : items.length === 0 ? (
             <p className="px-2 py-6 text-center text-xs text-muted-foreground">
-              素材库还是空的，先扫描或导入一些素材。
-            </p>
+              {" "}{translate("素材库还是空的，先扫描或导入一些素材。")}{" "}</p>
           ) : (
             <div className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-2">
               {items.map((asset) => {
@@ -142,11 +141,9 @@ export function AddBoardAssetsDialog({
 
         <DialogFooter>
           <span className="mr-auto text-[11px] text-muted-foreground">
-            已选 {selected.size} 项
-          </span>
+            {" "}{translate("已选 {{p0}} 项", { p0: selected.size })}{" "}</span>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
+            {" "}{translate("取消")}{" "}</Button>
           <Button
             disabled={selected.size === 0 || importMutation.isPending}
             onClick={() => importMutation.mutate([...selected])}
@@ -154,10 +151,9 @@ export function AddBoardAssetsDialog({
             {importMutation.isPending ? (
               <>
                 <Loader2 className="size-3.5 animate-spin" aria-hidden />
-                添加中…
-              </>
+                {" "}{translate("添加中…")}{" "}</>
             ) : (
-              "加入画布"
+              translate("加入画布")
             )}
           </Button>
         </DialogFooter>

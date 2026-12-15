@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 //! 筛选条件模型：只在这里做“表单字符串 ↔ SearchRequest ↔ URL query”的转换。
 //! 数字字段一律用字符串保存：用户输入 `1` 后还要接着打 `920`，中途不允许变成 NaN。
 
@@ -28,13 +29,13 @@ export const MEDIA_KINDS: readonly MediaKind[] = [
 ];
 
 export const MEDIA_KIND_LABELS: Record<MediaKind, string> = {
-  image: "图片",
-  video: "视频",
-  audio: "音频",
-  model3d: "3D 模型",
-  document: "文档",
-  font: "字体",
-  other: "其他",
+  image: translate("图片"),
+  video: translate("视频"),
+  audio: translate("音频"),
+  model3d: translate("3D 模型"),
+  document: translate("文档"),
+  font: translate("字体"),
+  other: translate("其他"),
 };
 
 /** 每个大类包含的扩展名（小写、不含点），与后端 `extensions` 字段直接对应。 */
@@ -94,42 +95,42 @@ export type SearchMode = "smart" | "subtitle";
 export type Orientation = "landscape" | "portrait" | "square";
 
 export const ORIENTATION_OPTIONS: ReadonlyArray<{ value: Orientation; label: string }> = [
-  { value: "landscape", label: "横图" },
-  { value: "portrait", label: "竖图" },
-  { value: "square", label: "方图" },
+  { value: "landscape", label: translate("横图") },
+  { value: "portrait", label: translate("竖图") },
+  { value: "square", label: translate("方图") },
 ];
 
 /** 评分筛选：0 代表未评分，1–5 是精确星级。 */
 export const RATING_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
-  { value: 0, label: "未评分" },
-  { value: 1, label: "1 星" },
-  { value: 2, label: "2 星" },
-  { value: 3, label: "3 星" },
-  { value: 4, label: "4 星" },
-  { value: 5, label: "5 星" },
+  { value: 0, label: translate("未评分") },
+  { value: 1, label: translate("1 星") },
+  { value: 2, label: translate("2 星") },
+  { value: 3, label: translate("3 星") },
+  { value: 4, label: translate("4 星") },
+  { value: 5, label: translate("5 星") },
 ];
 
 /** 常用颜色板（平铺行与下拉面板共用）。 */
 export const COLOR_SWATCHES: ReadonlyArray<{ hex: string; label: string }> = [
-  { hex: "#e53935", label: "红" },
-  { hex: "#fb8c00", label: "橙" },
-  { hex: "#fdd835", label: "黄" },
-  { hex: "#43a047", label: "绿" },
-  { hex: "#00acc1", label: "青" },
-  { hex: "#1e88e5", label: "蓝" },
-  { hex: "#8e24aa", label: "紫" },
-  { hex: "#d81b60", label: "粉" },
-  { hex: "#6d4c41", label: "棕" },
-  { hex: "#000000", label: "黑" },
-  { hex: "#757575", label: "灰" },
-  { hex: "#ffffff", label: "白" },
+  { hex: "#e53935", label: translate("红") },
+  { hex: "#fb8c00", label: translate("橙") },
+  { hex: "#fdd835", label: translate("黄") },
+  { hex: "#43a047", label: translate("绿") },
+  { hex: "#00acc1", label: translate("青") },
+  { hex: "#1e88e5", label: translate("蓝") },
+  { hex: "#8e24aa", label: translate("紫") },
+  { hex: "#d81b60", label: translate("粉") },
+  { hex: "#6d4c41", label: translate("棕") },
+  { hex: "#000000", label: translate("黑") },
+  { hex: "#757575", label: translate("灰") },
+  { hex: "#ffffff", label: translate("白") },
 ];
 
 export const USAGE_STATUS_OPTIONS = [
-  { value: "", label: "全部状态" },
-  { value: "0", label: "未使用" },
-  { value: "1", label: "已使用" },
-  { value: "2", label: "已导出" },
+  { value: "", label: translate("全部状态") },
+  { value: "0", label: translate("未使用") },
+  { value: "1", label: translate("已使用") },
+  { value: "2", label: translate("已导出") },
 ] as const;
 
 /** 修改日期快捷区间；空串表示未启用。 */
@@ -139,10 +140,10 @@ export const MODIFIED_WITHIN_OPTIONS: ReadonlyArray<{
   value: ModifiedWithin;
   label: string;
 }> = [
-  { value: "today", label: "今天" },
-  { value: "7d", label: "最近 7 天" },
-  { value: "30d", label: "最近 30 天" },
-  { value: "year", label: "今年" },
+  { value: "today", label: translate("今天") },
+  { value: "7d", label: translate("最近 7 天") },
+  { value: "30d", label: translate("最近 30 天") },
+  { value: "year", label: translate("今年") },
 ];
 
 export function modifiedWithinLabel(value: string): string {
@@ -156,11 +157,11 @@ export const SORT_OPTIONS: ReadonlyArray<{
   sort: SortField;
   order: SortOrder;
 }> = [
-  { value: "created_at:desc", label: "最近导入", sort: "created_at", order: "desc" },
-  { value: "created_at:asc", label: "最早导入", sort: "created_at", order: "asc" },
-  { value: "file_name:asc", label: "名称 A→Z", sort: "file_name", order: "asc" },
-  { value: "file_size:desc", label: "文件从大到小", sort: "file_size", order: "desc" },
-  { value: "duration_ms:desc", label: "时长从长到短", sort: "duration_ms", order: "desc" },
+  { value: "created_at:desc", label: translate("最近导入"), sort: "created_at", order: "desc" },
+  { value: "created_at:asc", label: translate("最早导入"), sort: "created_at", order: "asc" },
+  { value: "file_name:asc", label: translate("名称 A→Z"), sort: "file_name", order: "asc" },
+  { value: "file_size:desc", label: translate("文件从大到小"), sort: "file_size", order: "desc" },
+  { value: "duration_ms:desc", label: translate("时长从长到短"), sort: "duration_ms", order: "desc" },
 ];
 
 export const DEFAULT_SORT: { sort: SortField; order: SortOrder } = {
@@ -179,9 +180,9 @@ export const SEMANTIC_ENGINES: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { value: "clip", label: "视觉", hint: "用画面跨模态匹配（需已启用 Chinese-CLIP）" },
-  { value: "text", label: "描述", hint: "用 description 文本向量匹配（需已启用 bge-small-zh）" },
-  { value: "subtitle", label: "台词", hint: "用字幕窗口向量匹配（需已启用 bge-small-zh 且素材有字幕）" },
+  { value: "clip", label: translate("视觉"), hint: translate("用画面跨模态匹配（需已启用 Chinese-CLIP）") },
+  { value: "text", label: translate("描述"), hint: translate("用 description 文本向量匹配（需已启用 bge-small-zh）") },
+  { value: "subtitle", label: translate("台词"), hint: translate("用字幕窗口向量匹配（需已启用 bge-small-zh 且素材有字幕）") },
 ];
 
 export const DEFAULT_SEMANTIC_ENGINE: SemanticEngine = "clip";

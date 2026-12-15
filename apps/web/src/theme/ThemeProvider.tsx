@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
+import { useTranslation } from "@hdm/i18n/react";
 import {
   MODES,
   STORAGE_KEY,
@@ -55,25 +56,27 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
-const MODE_META: Record<ThemeMode, { label: string; icon: typeof Monitor }> = {
-  system: { label: "跟随系统", icon: Monitor },
-  light: { label: "浅色", icon: Sun },
-  dark: { label: "深色", icon: Moon },
+const MODE_ICONS: Record<ThemeMode, typeof Monitor> = {
+  system: Monitor,
+  light: Sun,
+  dark: Moon,
 };
 
 /** 主题切换：点一次换一档（系统 → 浅色 → 深色 → 系统）。compact 用于最外层图标轨。 */
 export function ThemeToggle({ compact = false }: { compact?: boolean }) {
+  const { t } = useTranslation("app");
   const { mode, setMode } = useTheme();
-  const meta = MODE_META[mode];
-  const Icon = meta.icon;
+  const Icon = MODE_ICONS[mode];
   const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+  const label = t(`theme.${mode}`);
+  const nextLabel = t(`theme.${next}`);
 
   return (
     <button
       type="button"
       onClick={() => setMode(next)}
-      title={`主题：${meta.label}（点击切到「${MODE_META[next].label}」）`}
-      aria-label={`主题：${meta.label}，点击切换`}
+      title={t("theme.toggleTitle", { mode: label, next: nextLabel })}
+      aria-label={t("theme.toggleAria", { mode: label })}
       className={
         compact
           ? "flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground"
@@ -81,7 +84,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
       }
     >
       <Icon className={compact ? "size-[18px] shrink-0" : "size-4 shrink-0"} aria-hidden />
-      {!compact && <span className="truncate">主题 · {meta.label}</span>}
+      {!compact && <span className="truncate">{t("theme.sidebar", { mode: label })}</span>}
     </button>
   );
 }

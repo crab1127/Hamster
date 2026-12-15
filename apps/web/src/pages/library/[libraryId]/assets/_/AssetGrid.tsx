@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -146,7 +147,7 @@ export function AssetGrid({
         <div className="flex h-full items-center justify-center">
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>素材加载失败</EmptyTitle>
+              <EmptyTitle>{translate("素材加载失败")}</EmptyTitle>
               <EmptyDescription>{error}</EmptyDescription>
             </EmptyHeader>
             {onRetry && (
@@ -156,8 +157,7 @@ export function AssetGrid({
                   className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
                   onClick={onRetry}
                 >
-                  重试
-                </button>
+                  {" "}{translate("重试")}{" "}</button>
               </EmptyContent>
             )}
           </Empty>
@@ -168,11 +168,11 @@ export function AssetGrid({
         <div className="flex h-full items-center justify-center">
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>{filtered ? "没有结果" : "还没有素材"}</EmptyTitle>
+              <EmptyTitle>{filtered ? translate("没有结果") : translate("还没有素材")}</EmptyTitle>
               <EmptyDescription>
                 {filtered
-                  ? "试试换关键词，或清掉部分筛选。"
-                  : "在左侧边栏添加监控文件夹开始扫描。"}
+                  ? translate("试试换关键词，或清掉部分筛选。")
+                  : translate("在左侧边栏添加监控文件夹开始扫描。")}
               </EmptyDescription>
             </EmptyHeader>
             {(filtered ? onClearFilter : undefined) && (
@@ -182,8 +182,7 @@ export function AssetGrid({
                   className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
                   onClick={onClearFilter}
                 >
-                  清空筛选
-                </button>
+                  {" "}{translate("清空筛选")}{" "}</button>
               </EmptyContent>
             )}
             {!filtered && emptyAction && <EmptyContent>{emptyAction}</EmptyContent>}
@@ -258,10 +257,10 @@ export function AssetGrid({
 
           <div className="flex h-10 items-center justify-center text-[11px] text-muted-foreground/80">
             {isFetchingNextPage
-              ? "加载中…"
+              ? translate("加载中…")
               : hasNextPage
-                ? `已加载 ${assets.length} / ${total}`
-                : `已全部加载（${total}）`}
+                ? translate("已加载 {{p0}} / {{p1}}", { p0: assets.length, p1: total })
+                : translate("已全部加载（{{p0}}）", { p0: total })}
           </div>
         </>
       )}

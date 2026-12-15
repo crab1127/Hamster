@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -124,7 +125,7 @@ export function LibrarySwitcher() {
           // 已在监控中不算失败：目录可能还没入库，继续扫描即可。
           if (!(cause instanceof ApiError && cause.code === "DUPLICATE_WATCH_ROOT")) {
             toast.add({
-              title: "添加文件夹失败",
+              title: translate("添加文件夹失败"),
               description: describeError(cause),
               type: "error",
             });
@@ -143,15 +144,15 @@ export function LibrarySwitcher() {
         return;
       }
       toast.add({
-        title: mode === "copy" ? "已开始复制到资源库" : "已添加文件夹",
+        title: mode === "copy" ? translate("已开始复制到资源库") : translate("已添加文件夹"),
         description:
           mode === "copy"
-            ? "后台复制中，完成后按原目录层级建好文件夹"
-            : "正在后台扫描入库",
+            ? translate("后台复制中，完成后按原目录层级建好文件夹")
+            : translate("正在后台扫描入库"),
         type: "success",
       });
     } catch (cause) {
-      toast.add({ title: "扫描失败", description: describeError(cause), type: "error" });
+      toast.add({ title: translate("扫描失败"), description: describeError(cause), type: "error" });
     }
   };
 
@@ -159,7 +160,7 @@ export function LibrarySwitcher() {
   const reloadLibrary = async () => {
     await queryClient.invalidateQueries();
     await refreshLibraries();
-    toast.add({ title: "已重新加载资源库", type: "success" });
+    toast.add({ title: translate("已重新加载资源库"), type: "success" });
   };
 
   const markDefault = async () => {
@@ -169,16 +170,16 @@ export function LibrarySwitcher() {
     try {
       await librariesApi.setDefault(current.id);
       await refreshLibraries();
-      toast.add({ title: `「${current.name}」已设为默认库`, type: "success" });
+      toast.add({ title: translate("「{{p0}}」已设为默认库", { p0: current.name }), type: "success" });
     } catch (cause) {
-      toast.add({ title: "设置默认库失败", description: describeError(cause), type: "error" });
+      toast.add({ title: translate("设置默认库失败"), description: describeError(cause), type: "error" });
     }
   };
 
   const submitCreate = async () => {
     const trimmed = nameInput.trim();
     if (!trimmed) {
-      setError("库名不能为空");
+      setError(translate("库名不能为空"));
       return;
     }
     // 选目录与建库都走 `lib/librarySetup`，和首次引导页共用同一套「取消 / 落默认库」语义。
@@ -206,7 +207,7 @@ export function LibrarySwitcher() {
     }
     const trimmed = nameInput.trim();
     if (!trimmed) {
-      setError("库名不能为空");
+      setError(translate("库名不能为空"));
       return;
     }
     if (trimmed === current.name) {
@@ -219,7 +220,7 @@ export function LibrarySwitcher() {
       await librariesApi.update(current.id, { name: trimmed });
       await refreshLibraries();
       setInfoOpen(false);
-      toast.add({ title: "已保存库信息", type: "success" });
+      toast.add({ title: translate("已保存库信息"), type: "success" });
     } catch (cause) {
       setError(describeError(cause));
     } finally {
@@ -291,8 +292,8 @@ export function LibrarySwitcher() {
       });
       setBackupOpen(false);
       toast.add({
-        title: "备份完成",
-        description: `${result.files_written} 个文件 · ${formatBytes(result.bytes_written)}`,
+        title: translate("备份完成"),
+        description: translate("{{p0}} 个文件 · {{p1}}", { p0: result.files_written, p1: formatBytes(result.bytes_written) }),
         type: "success",
       });
       void revealPath(result.path);
@@ -311,14 +312,14 @@ export function LibrarySwitcher() {
             <button
               {...triggerProps}
               type="button"
-              aria-label="资源库菜单"
-              title={current ? `${current.name}\n${current.root}` : "当前资源库"}
+              aria-label={translate("资源库菜单")}
+              title={current ? `${current.name}\n${current.root}` : translate("当前资源库")}
               className="flex h-7 max-w-[240px] min-w-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] font-semibold tracking-tight transition-colors hover:bg-accent/60"
             >
               <span className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px] bg-primary/10 text-primary">
                 <Database className="size-3.5" aria-hidden />
               </span>
-              <span className="truncate">{current?.name ?? "加载资源库…"}</span>
+              <span className="truncate">{current?.name ?? translate("加载资源库…")}</span>
               <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden />
             </button>
           )}
@@ -327,7 +328,7 @@ export function LibrarySwitcher() {
         <DropdownMenuContent align="start" style={{ width: 236, minWidth: 236 }}>
           <div className="px-2 py-1.5">
             <p className="truncate text-[12px] font-medium text-foreground">
-              {current?.name ?? "加载资源库…"}
+              {current?.name ?? translate("加载资源库…")}
             </p>
             <p
               className="mt-0.5 truncate text-[10px] text-muted-foreground"
@@ -346,16 +347,14 @@ export function LibrarySwitcher() {
             }}
           >
             <FolderPlus className="size-3.5" aria-hidden />
-            新建资源库…
-          </DropdownMenuItem>
+            {" "}{translate("新建资源库…")}{" "}</DropdownMenuItem>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger disabled={others.length === 0}>
               <Layers className="size-3.5" aria-hidden />
-              打开其他资源库
-            </DropdownMenuSubTrigger>
+              {" "}{translate("打开其他资源库")}{" "}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent style={{ width: 240, minWidth: 240 }}>
               {others.length === 0 ? (
-                <p className="px-2 py-1.5 text-[11px] text-muted-foreground">没有其他资源库</p>
+                <p className="px-2 py-1.5 text-[11px] text-muted-foreground">{translate("没有其他资源库")}</p>
               ) : (
                 others.map((item) => (
                   <DropdownMenuItem key={item.id} onClick={() => switchTo(item)}>
@@ -368,8 +367,7 @@ export function LibrarySwitcher() {
                     </span>
                     {item.current && (
                       <span className="shrink-0 rounded bg-primary/10 px-1 text-[9px] leading-4 text-primary">
-                        默认
-                      </span>
+                        {" "}{translate("默认")}{" "}</span>
                     )}
                   </DropdownMenuItem>
                 ))
@@ -381,33 +379,31 @@ export function LibrarySwitcher() {
 
           <DropdownMenuItem
             disabled={!desktop}
-            title={desktop ? "不搬动文件：登记为监控目录并扫描，后续变动持续跟踪" : "浏览器模式没有原生目录选择框"}
+            title={desktop ? translate("不搬动文件：登记为监控目录并扫描，后续变动持续跟踪") : translate("浏览器模式没有原生目录选择框")}
             onClick={() => void importFolder("index")}
           >
             <FolderInput className="size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1">
-              <span className="block">添加文件夹索引</span>
+              <span className="block">{translate("添加文件夹索引")}</span>
               <span className="block text-[10px] text-muted-foreground">
-                文件留在原处，持续跟踪变动
-              </span>
+                {" "}{translate("文件留在原处，持续跟踪变动")}{" "}</span>
             </span>
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={!desktop}
-            title={desktop ? "复制进资源库目录，源文件保留，按原目录层级建同名文件夹" : "浏览器模式没有原生目录选择框"}
+            title={desktop ? translate("复制进资源库目录，源文件保留，按原目录层级建同名文件夹") : translate("浏览器模式没有原生目录选择框")}
             onClick={() => void importFolder("copy")}
           >
             <Copy className="size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1">
-              <span className="block">复制文件夹到资源库</span>
+              <span className="block">{translate("复制文件夹到资源库")}</span>
               <span className="block text-[10px] text-muted-foreground">
-                副本入库，按原层级建文件夹
-              </span>
+                {" "}{translate("副本入库，按原层级建文件夹")}{" "}</span>
             </span>
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={!desktop || !current}
-            title={desktop ? current?.root : "浏览器模式无法定位本地目录"}
+            title={desktop ? current?.root : translate("浏览器模式无法定位本地目录")}
             onClick={() => {
               if (current) {
                 void revealPath(current.root);
@@ -415,12 +411,10 @@ export function LibrarySwitcher() {
             }}
           >
             <FolderOpen className="size-3.5" aria-hidden />
-            打开所在目录
-          </DropdownMenuItem>
+            {" "}{translate("打开所在目录")}{" "}</DropdownMenuItem>
           <DropdownMenuItem onClick={() => void reloadLibrary()}>
             <RefreshCw className="size-3.5" aria-hidden />
-            重新加载资源库
-          </DropdownMenuItem>
+            {" "}{translate("重新加载资源库")}{" "}</DropdownMenuItem>
 
           <DropdownMenuSeparator />
 
@@ -433,30 +427,27 @@ export function LibrarySwitcher() {
             }}
           >
             <Info className="size-3.5" aria-hidden />
-            库信息…
-          </DropdownMenuItem>
+            {" "}{translate("库信息…")}{" "}</DropdownMenuItem>
           <DropdownMenuItem
             disabled={!desktop || !current}
             title={
               desktop
-                ? "数据库快照 + 元数据清单，可选是否连素材文件"
-                : "浏览器模式没有原生目录选择框"
+                ? translate("数据库快照 + 元数据清单，可选是否连素材文件")
+                : translate("浏览器模式没有原生目录选择框")
             }
             onClick={() => void openBackup()}
           >
             <Archive className="size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1">
-              <span className="block">备份资源库…</span>
+              <span className="block">{translate("备份资源库…")}</span>
               <span className="block text-[10px] text-muted-foreground">
-                数据库快照 + 标签/文件夹/画板
-              </span>
+                {" "}{translate("数据库快照 + 标签/文件夹/画板")}{" "}</span>
             </span>
           </DropdownMenuItem>
           {current && !current.current && (
             <DropdownMenuItem onClick={() => void markDefault()}>
               <Star className="size-3.5" aria-hidden />
-              设为默认库
-            </DropdownMenuItem>
+              {" "}{translate("设为默认库")}{" "}</DropdownMenuItem>
           )}
 
           <DropdownMenuSeparator />
@@ -464,15 +455,14 @@ export function LibrarySwitcher() {
           <DropdownMenuItem
             variant="destructive"
             disabled={!current || current.current}
-            title={current?.current ? "默认库不能移除，请先把另一个库设为默认" : "只移除登记，不删除磁盘文件"}
+            title={current?.current ? translate("默认库不能移除，请先把另一个库设为默认") : translate("只移除登记，不删除磁盘文件")}
             onClick={() => {
               setError(null);
               setRemoveOpen(true);
             }}
           >
             <Trash2 className="size-3.5" aria-hidden />
-            移除资源库…
-          </DropdownMenuItem>
+            {" "}{translate("移除资源库…")}{" "}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -480,16 +470,15 @@ export function LibrarySwitcher() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>新建资源库</DialogTitle>
+            <DialogTitle>{translate("新建资源库")}</DialogTitle>
             <DialogDescription>
-              每个库是一个独立目录，数据库、缩略图与托管素材都在里面，可以整体搬走或同步。
-            </DialogDescription>
+              {" "}{translate("每个库是一个独立目录，数据库、缩略图与托管素材都在里面，可以整体搬走或同步。")}{" "}</DialogDescription>
           </DialogHeader>
           <input
             autoFocus
             value={nameInput}
-            placeholder="库名称"
-            aria-label="库名称"
+            placeholder={translate("库名称")}
+            aria-label={translate("库名称")}
             onChange={(event) => setNameInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
@@ -499,19 +488,17 @@ export function LibrarySwitcher() {
             className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
           />
           <p className="text-[11px] text-muted-foreground">
-            下一步选择库目录；已有内容的目录会被识别为该目录对应的库，不会覆盖。
-          </p>
+            {" "}{translate("下一步选择库目录；已有内容的目录会被识别为该目录对应的库，不会覆盖。")}{" "}</p>
           {error && <p className="text-[11px] text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
-              取消
-            </Button>
+              {" "}{translate("取消")}{" "}</Button>
             <Button
               size="sm"
               disabled={!desktop || !nameInput.trim() || busy}
               onClick={() => void submitCreate()}
             >
-              {busy ? "创建中…" : desktop ? "选择目录并创建" : "仅桌面端可建库"}
+              {busy ? translate("创建中…") : desktop ? translate("选择目录并创建") : translate("仅桌面端可建库")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -521,19 +508,17 @@ export function LibrarySwitcher() {
       <Dialog open={infoOpen} onOpenChange={setInfoOpen}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>库信息</DialogTitle>
+            <DialogTitle>{translate("库信息")}</DialogTitle>
             <DialogDescription>
-              名称只用于显示；库目录决定数据在哪，改名称不会移动任何文件。
-            </DialogDescription>
+              {" "}{translate("名称只用于显示；库目录决定数据在哪，改名称不会移动任何文件。")}{" "}</DialogDescription>
           </DialogHeader>
           <label className="text-[11px] text-muted-foreground" htmlFor="library-name">
-            名称
-          </label>
+            {" "}{translate("名称")}{" "}</label>
           <input
             id="library-name"
             autoFocus
             value={nameInput}
-            aria-label="库名称"
+            aria-label={translate("库名称")}
             onChange={(event) => setNameInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
@@ -543,7 +528,7 @@ export function LibrarySwitcher() {
             className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
           />
           <div className="space-y-1">
-            <p className="text-[11px] text-muted-foreground">库目录</p>
+            <p className="text-[11px] text-muted-foreground">{translate("库目录")}</p>
             <p className="truncate rounded-md bg-muted/50 px-2 py-1.5 text-[11px]" title={current?.root}>
               {current?.root ?? ""}
             </p>
@@ -551,10 +536,9 @@ export function LibrarySwitcher() {
           {error && <p className="text-[11px] text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => setInfoOpen(false)}>
-              取消
-            </Button>
+              {" "}{translate("取消")}{" "}</Button>
             <Button size="sm" disabled={busy || !nameInput.trim()} onClick={() => void submitInfo()}>
-              {busy ? "保存中…" : "保存"}
+              {busy ? translate("保存中…") : translate("保存")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -564,29 +548,26 @@ export function LibrarySwitcher() {
       <Dialog open={backupOpen} onOpenChange={setBackupOpen}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>备份资源库「{current?.name}」</DialogTitle>
+            <DialogTitle>{translate("备份资源库「{{p0}}」", { p0: current?.name ?? "" })}</DialogTitle>
             <DialogDescription>
-              写出数据库快照与元数据清单（标签、虚拟夹、画板、监控目录）。备份目录自带
-              library.json，之后在「新建资源库」里选它就能恢复成一份副本。
-            </DialogDescription>
+              {" "}{translate("写出数据库快照与元数据清单（标签、虚拟夹、画板、监控目录）。备份目录自带 library.json，之后在「新建资源库」里选它就能恢复成一份副本。")}{" "}</DialogDescription>
           </DialogHeader>
 
           <div className="space-y-1 rounded-md bg-muted/50 px-2 py-1.5 text-[11px]">
             {backupLoading ? (
-              <p className="text-muted-foreground">正在统计…</p>
+              <p className="text-muted-foreground">{translate("正在统计…")}</p>
             ) : backupSummary ? (
               <>
                 <p>
-                  {backupSummary.counts.assets} 个素材（托管 {backupSummary.counts.managed}）·{" "}
-                  {backupSummary.counts.tags} 个标签 · {backupSummary.counts.folders} 个文件夹 ·{" "}
-                  {backupSummary.counts.boards} 个画板
-                </p>
+                  {backupSummary.counts.assets} {" "}{translate("个素材（托管")}{" "}{backupSummary.counts.managed}）·{" "}
+                  {backupSummary.counts.tags} {" "}{translate("个标签 ·")}{" "}{backupSummary.counts.folders} {" "}{translate("个文件夹 ·")}{" "}
+                  {backupSummary.counts.boards} {" "}{translate("个画板")}{" "}</p>
                 <p className="truncate text-muted-foreground" title={backupSummary.root}>
                   {backupSummary.root}
                 </p>
               </>
             ) : (
-              <p className="text-muted-foreground">未取到统计，仍可直接备份。</p>
+              <p className="text-muted-foreground">{translate("未取到统计，仍可直接备份。")}</p>
             )}
           </div>
 
@@ -597,22 +578,18 @@ export function LibrarySwitcher() {
               onChange={(event) => setIncludeFiles(event.target.checked)}
               className="size-3.5"
             />
-            连同素材文件一起备份（托管素材、缩略图、字幕）
-          </label>
+            {" "}{translate("连同素材文件一起备份（托管素材、缩略图、字幕）")}{" "}</label>
           <p className="text-[11px] text-muted-foreground">
-            不勾选只备份数据库与元数据，体积最小；原地索引的素材本来就在库外，不随库复制。
-          </p>
+            {" "}{translate("不勾选只备份数据库与元数据，体积最小；原地索引的素材本来就在库外，不随库复制。")}{" "}</p>
           {!desktop && (
             <p className="text-[11px] text-muted-foreground">
-              浏览器版没有目录选择框，备份请在桌面端操作。
-            </p>
+              {" "}{translate("浏览器版没有目录选择框，备份请在桌面端操作。")}{" "}</p>
           )}
 
           {error && <p className="text-[11px] text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => setBackupOpen(false)}>
-              取消
-            </Button>
+              {" "}{translate("取消")}{" "}</Button>
             <Button
               size="sm"
               disabled={!desktop || !current || backupBusy || backupLoading}
@@ -621,10 +598,9 @@ export function LibrarySwitcher() {
               {backupBusy ? (
                 <>
                   <Loader2 className="size-3.5 animate-spin" aria-hidden />
-                  备份中…
-                </>
+                  {" "}{translate("备份中…")}{" "}</>
               ) : (
-                "选择目录并备份"
+                translate("选择目录并备份")
               )}
             </Button>
           </DialogFooter>
@@ -634,15 +610,13 @@ export function LibrarySwitcher() {
       <AlertDialog open={removeOpen} onOpenChange={setRemoveOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>移除资源库「{current?.name}」？</AlertDialogTitle>
+            <AlertDialogTitle>{translate("移除资源库「")}{current?.name}」？</AlertDialogTitle>
             <AlertDialogDescription>
-              只从列表里移除登记并关闭连接，库目录与里面的素材文件都不会被删除。
-              之后可以通过「新建资源库」选同一目录把它加回来。
-            </AlertDialogDescription>
+              {" "}{translate("只从列表里移除登记并关闭连接，库目录与里面的素材文件都不会被删除。 之后可以通过「新建资源库」选同一目录把它加回来。")}{" "}</AlertDialogDescription>
           </AlertDialogHeader>
           {error && <p className="text-[11px] text-destructive">{error}</p>}
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{translate("取消")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={busy}
@@ -654,7 +628,7 @@ export function LibrarySwitcher() {
               {busy ? (
                 <Loader2 className="size-3.5 animate-spin" aria-hidden />
               ) : (
-                "移除"
+                translate("移除")
               )}
             </AlertDialogAction>
           </AlertDialogFooter>

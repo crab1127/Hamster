@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -96,17 +97,17 @@ export function AssetList({
         className="sticky top-0 z-10 grid h-9 items-center gap-1.5 border-b border-border/70 bg-background/95 px-5 text-[11px] font-medium text-muted-foreground backdrop-blur-sm"
         style={{ gridTemplateColumns: gridTemplate }}
       >
-        <span aria-label="选择" />
-        <span>预览</span>
-        <span>文件名</span>
-        <span>格式</span>
-        <span>大小</span>
-        <span>分辨率</span>
-        <span>时长</span>
-        <span>状态</span>
-        <span>标签</span>
-        <span>创建时间</span>
-        {hasScores && <span title="语义相似度，越大越相似">相似度</span>}
+        <span aria-label={translate("选择")} />
+        <span>{translate("预览")}</span>
+        <span>{translate("文件名")}</span>
+        <span>{translate("格式")}</span>
+        <span>{translate("大小")}</span>
+        <span>{translate("分辨率")}</span>
+        <span>{translate("时长")}</span>
+        <span>{translate("状态")}</span>
+        <span>{translate("标签")}</span>
+        <span>{translate("创建时间")}</span>
+        {hasScores && <span title={translate("语义相似度，越大越相似")}>{translate("相似度")}</span>}
       </div>
 
       {isLoading && (
@@ -121,7 +122,7 @@ export function AssetList({
         <div className="flex h-64 items-center justify-center">
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>素材加载失败</EmptyTitle>
+              <EmptyTitle>{translate("素材加载失败")}</EmptyTitle>
               <EmptyDescription>{error}</EmptyDescription>
             </EmptyHeader>
             {onRetry && (
@@ -131,8 +132,7 @@ export function AssetList({
                   className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
                   onClick={onRetry}
                 >
-                  重试
-                </button>
+                  {" "}{translate("重试")}{" "}</button>
               </EmptyContent>
             )}
           </Empty>
@@ -143,11 +143,11 @@ export function AssetList({
         <div className="flex h-64 items-center justify-center">
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>{filtered ? "没有结果" : "还没有素材"}</EmptyTitle>
+              <EmptyTitle>{filtered ? translate("没有结果") : translate("还没有素材")}</EmptyTitle>
               <EmptyDescription>
                 {filtered
-                  ? "试试换关键词，或清掉部分筛选。"
-                  : "在左侧边栏添加监控文件夹开始扫描。"}
+                  ? translate("试试换关键词，或清掉部分筛选。")
+                  : translate("在左侧边栏添加监控文件夹开始扫描。")}
               </EmptyDescription>
             </EmptyHeader>
             {(filtered ? onClearFilter : undefined) && (
@@ -157,8 +157,7 @@ export function AssetList({
                   className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
                   onClick={onClearFilter}
                 >
-                  清空筛选
-                </button>
+                  {" "}{translate("清空筛选")}{" "}</button>
               </EmptyContent>
             )}
             {!filtered && emptyAction && <EmptyContent>{emptyAction}</EmptyContent>}
@@ -199,7 +198,7 @@ export function AssetList({
                 >
                   <input
                     type="checkbox"
-                    aria-label={`选择 ${asset.file_name}`}
+                    aria-label={translate("选择 {{p0}}", { p0: asset.file_name })}
                     checked={selected}
                     onClick={(event) => event.stopPropagation()}
                     onDoubleClick={(event) => event.stopPropagation()}
@@ -230,14 +229,14 @@ export function AssetList({
                   </span>
                   <span className="text-muted-foreground">{formatDuration(asset.duration_ms) ?? "—"}</span>
                   <span className="text-muted-foreground">
-                    {asset.usage_status === 0 ? "未使用" : asset.usage_status === 1 ? "已使用" : "已导出"}
+                    {asset.usage_status === 0 ? translate("未使用") : asset.usage_status === 1 ? translate("已使用") : translate("已导出")}
                   </span>
                   <span className="truncate text-muted-foreground">
                     {asset.tags.map((tag) => tag.name).join("、") || "—"}
                   </span>
                   <span className="text-muted-foreground">{formatDate(asset.created_at) || "—"}</span>
                   {hasScores && (
-                    <span className="tabular-nums text-muted-foreground" title="语义相似度，越大越相似">
+                    <span className="tabular-nums text-muted-foreground" title={translate("语义相似度，越大越相似")}>
                       {formatScore(asset.score) ?? "—"}
                     </span>
                   )}
@@ -248,10 +247,10 @@ export function AssetList({
 
           <div className="flex h-10 items-center justify-center text-[11px] text-muted-foreground/80">
             {isFetchingNextPage
-              ? "加载中…"
+              ? translate("加载中…")
               : hasNextPage
-                ? `已加载 ${assets.length} / ${total}`
-                : `已全部加载（${total}）`}
+                ? translate("已加载 {{p0}} / {{p1}}", { p0: assets.length, p1: total })
+                : translate("已全部加载（{{p0}}）", { p0: total })}
           </div>
         </>
       )}

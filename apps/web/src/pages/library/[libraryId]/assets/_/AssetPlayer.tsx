@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Film, Music } from "lucide-react";
@@ -166,7 +167,7 @@ export function AssetPlayer({ asset, baseUrl, seek }: AssetPlayerProps) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-1 text-muted-foreground">
         <Film className="size-6" aria-hidden />
-        <span className="text-[11px]">文件打不开，可能已被移动或删除</span>
+        <span className="text-[11px]">{translate("文件打不开，可能已被移动或删除")}</span>
       </div>
     );
   }
@@ -219,13 +220,13 @@ export function AssetPlayer({ asset, baseUrl, seek }: AssetPlayerProps) {
           type="button"
           data-testid="asset-player-seek-info"
           className="truncate tabular-nums"
-          title="点击可复制当前时间"
+          title={translate("点击可复制当前时间")}
           onClick={() => void navigator.clipboard?.writeText(formatClock(positionMs))}
         >
           {cues.length > 0
-            ? `字幕 ${lang ?? ""} · ${cues.length} 条`
+            ? translate("字幕 {{p0}} · {{p1}} 条", { p0: lang ?? "", p1: cues.length })
             : tracks.isSuccess
-              ? "无字幕"
+              ? translate("无字幕")
               : ""}
         </button>
         <span>{asset.duration_ms ? formatClock(asset.duration_ms) : ""}</span>

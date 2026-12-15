@@ -50,10 +50,14 @@ const LOCAL_ORIGINS = [
 
 export default defineManifest({
   manifest_version: 3,
-  name: "MediaForge 素材助手",
-  short_name: "MediaForge",
+  // 使用 `_locales` 时 Chrome 强制要求声明 default_locale；未支持的语言回落到中文文案。
+  default_locale: "zh_CN",
+  // 浏览器 UI（扩展名 / 商店描述 / 图标悬停标题）的语言由 Chrome 根据 _locales 自动选择，
+  // 与侧栏运行时 i18next 的浏览器语言探测相互独立、结果一致。
+  name: "__MSG_extName__",
+  short_name: "__MSG_extShortName__",
   version: "0.1.0",
-  description: "浏览网页时把看到的图片、视频一键收进本地 MediaForge 素材库。",
+  description: "__MSG_extDescription__",
 
   icons: {
     16: "icons/icon16.png",
@@ -65,7 +69,7 @@ export default defineManifest({
   // 不挂 `default_popup`：点图标直接开侧栏（`sidePanel.setPanelBehavior` 在后台里设，D-075）。
   // 一旦写了 `default_popup`，Chrome 会把点击改成弹浮层，`onClicked` 与 `openPanelOnActionClick` 都会失效。
   action: {
-    default_title: "MediaForge 素材助手",
+    default_title: "__MSG_actionTitle__",
     default_icon: {
       16: "icons/icon16.png",
       32: "icons/icon32.png",

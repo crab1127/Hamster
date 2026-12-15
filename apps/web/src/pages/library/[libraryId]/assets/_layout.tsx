@@ -1,6 +1,5 @@
+import { translate } from "@/i18n";
 import { useEffect } from "react"
-import { PanelRightClose, PanelRightOpen } from "lucide-react"
-import { Button } from "@hdm/ui/components/button"
 import { Progress } from "@hdm/ui/components/progress"
 import {
   ResizableHandle,
@@ -49,23 +48,23 @@ function describeScanResult(status: ScanStatusResponse): {
   headline: string
   detail: string
 } {
-  const filtered = status.filtered > 0 ? `被规则过滤 ${status.filtered} 个` : ""
-  const skipped = status.skipped > 0 ? `跳过 ${status.skipped} 个` : ""
+  const filtered = status.filtered > 0 ? translate("被规则过滤 {{p0}} 个", { p0: status.filtered }) : ""
+  const skipped = status.skipped > 0 ? translate("跳过 {{p0}} 个", { p0: status.skipped }) : ""
   const others = [filtered, skipped].filter(Boolean).join("，")
 
   if (status.inserted > 0) {
-    return { headline: `入库 ${status.inserted} 个素材`, detail: others }
+    return { headline: translate("入库 {{p0}} 个素材", { p0: status.inserted }), detail: others }
   }
   if (status.filtered > 0) {
     return {
-      headline: "没有可导入的文件",
-      detail: `${filtered}。可在设置页「导入过滤规则」里放开`,
+      headline: translate("没有可导入的文件"),
+      detail: translate("{{p0}}。可在设置页「导入过滤规则」里放开", { p0: filtered }),
     }
   }
   if (status.skipped > 0) {
-    return { headline: "没有可导入的文件", detail: skipped }
+    return { headline: translate("没有可导入的文件"), detail: skipped }
   }
-  return { headline: "扫描完成，没有新素材", detail: "这些文件之前已经入库" }
+  return { headline: translate("扫描完成，没有新素材"), detail: translate("这些文件之前已经入库") }
 }
 
 /** 扫描进度浮层：扫描中常驻；结束且没入库东西时保留，等用户看到原因。 */
@@ -102,20 +101,18 @@ function ScanToast() {
       {scanning && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="font-medium">正在扫描</span>
+            <span className="font-medium">{translate("正在扫描")}</span>
             <button
               type="button"
               className="text-muted-foreground underline"
               onClick={() => void cancelScan()}
             >
-              取消
-            </button>
+              {" "}{translate("取消")}{" "}</button>
           </div>
           <Progress value={percent} />
           <p className="text-muted-foreground">
             {status?.scanned ?? 0}
-            {status && status.total > 0 ? ` / ${status.total}` : ""} 个文件
-          </p>
+            {status && status.total > 0 ? ` / ${status.total}` : ""} {" "}{translate("个文件")}{" "}</p>
         </div>
       )}
 
@@ -128,15 +125,14 @@ function ScanToast() {
               className="shrink-0 text-muted-foreground hover:text-foreground"
               onClick={reset}
             >
-              关闭
-            </button>
+              {" "}{translate("关闭")}{" "}</button>
           </div>
           {doneSummary.detail && (
             <p className="text-muted-foreground leading-4">{doneSummary.detail}</p>
           )}
         </div>
       )}
-      {!scanning && status?.state === "cancelled" && <span>扫描已取消</span>}
+      {!scanning && status?.state === "cancelled" && <span>{translate("扫描已取消")}</span>}
       {error && (
         <div className="flex items-start justify-between gap-2">
           <span className="text-destructive">{error}</span>
@@ -145,8 +141,7 @@ function ScanToast() {
             className="shrink-0 text-muted-foreground hover:text-foreground"
             onClick={reset}
           >
-            关闭
-          </button>
+            {" "}{translate("关闭")}{" "}</button>
         </div>
       )}
     </div>
@@ -161,8 +156,7 @@ function LiveHint() {
   }
   return (
     <div className="pointer-events-none absolute top-3 right-5 z-40 rounded-full border border-destructive/40 bg-destructive/10 px-2.5 py-1 text-[11px] text-destructive backdrop-blur">
-      实时更新已断开，正在重连…
-    </div>
+      {" "}{translate("实时更新已断开，正在重连…")}{" "}</div>
   )
 }
 

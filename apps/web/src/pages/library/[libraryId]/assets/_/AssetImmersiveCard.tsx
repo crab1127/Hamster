@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import {
   useLayoutEffect,
   useRef,
@@ -31,11 +32,11 @@ function hostOf(url: string): string {
 }
 
 function sourceBadge(asset: AssetDTO): string | null {
-  if (asset.capture_kind === "page") return "整页截图";
-  if (asset.capture_kind === "region") return "区域截图";
+  if (asset.capture_kind === "page") return translate("整页截图");
+  if (asset.capture_kind === "region") return translate("区域截图");
   const kind = asset.kind ?? "file";
-  if (kind === "link") return asset.has_content ? "剪藏" : "链接";
-  if (kind === "text") return "摘录";
+  if (kind === "link") return asset.has_content ? translate("剪藏") : translate("链接");
+  if (kind === "text") return translate("摘录");
   return null;
 }
 
@@ -78,7 +79,7 @@ export function AssetImmersiveCard({
       draggable
       aria-pressed={selected}
       data-active={active ? "true" : undefined}
-      aria-label={`${asset.file_name}${selected ? "（已选中）" : ""}`}
+      aria-label={`${asset.file_name}${selected ? translate("（已选中）") : ""}`}
       onClick={(event) => onSelect(asset.id, event)}
       onDoubleClick={() => onOpen?.(asset.id)}
       onDragStart={onDragStart}
@@ -148,10 +149,10 @@ export function AssetImmersiveCard({
         </span>
         <span className="block truncate text-[10px] leading-3 text-white/70">
           {kind === "file"
-            ? `${(asset.extension ?? "未知").toUpperCase()} · ${formatBytes(asset.file_size)}`
+            ? `${(asset.extension ?? translate("未知")).toUpperCase()} · ${formatBytes(asset.file_size)}`
             : kind === "link"
-              ? `${asset.has_content ? "剪藏" : "链接"} · ${host}`
-              : `摘录 · ${(asset.description ?? "").replace(/\s/g, "").length} 字`}
+              ? `${asset.has_content ? translate("剪藏") : translate("链接")} · ${host}`
+              : translate("摘录 · {{p0}} 字", { p0: (asset.description ?? "").replace(/\s/g, "").length })}
         </span>
       </div>
 
@@ -169,7 +170,7 @@ export function AssetImmersiveCard({
 
       {score && (
         <span
-          title={`相似度 ${score}（越大越相似）`}
+          title={translate("相似度 {{p0}}（越大越相似）", { p0: score })}
           className="absolute left-1.5 top-1.5 rounded-md bg-background/85 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none tabular-nums text-foreground shadow-sm backdrop-blur-sm"
         >
           {score}

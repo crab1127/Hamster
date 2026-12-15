@@ -1,0 +1,111 @@
+import type { ResourceNode } from "@hdm/i18n";
+
+const ext: ResourceNode = {
+  api: {
+    offline: "未连接 MediaForge 服务端",
+    httpError: "服务端返回 HTTP {{status}}",
+    badResponse: "服务端返回的不是 JSON",
+  },
+  client: {
+    noBackgroundReply: "后台没有回包（service worker 可能正在启动）",
+    noReceiver: "当前页面没有可用的内容脚本（浏览器内部页、扩展商店或 PDF 预览不支持嗅探）",
+    portClosed: "页面脚本没有响应（可能正在跳转），点刷新重试",
+    noScriptReply:
+      "页面脚本没有回包：扩展更新后这一页的旧脚本会失效，点「刷新页面」即可恢复",
+    noScriptResponse:
+      "页面脚本没有响应：扩展更新后这一页的旧脚本会失效，刷新页面即可恢复",
+    noBackgroundResponse:
+      "后台没有响应（service worker 可能正在启动），稍后点刷新重试",
+    emptyBackendReply: "后台没有回包",
+  },
+  errors: {
+    OFFLINE: "未连接 MediaForge 服务端，请先启动桌面版",
+    NETWORK: "请求本机服务端失败（连接被拒绝或超时）",
+    BAD_RESPONSE: "服务端返回的不是 JSON",
+    INVALID_URL: "地址不合法：只允许公网 http(s)，内网 / 回环地址会被拒绝",
+    UNSUPPORTED_TYPE: "不是图片内容（服务端按文件头判定，HTML 错误页等会被拒绝）",
+    FILE_TOO_LARGE: "文件超过 100MB 上限",
+    FETCH_FAILED: "下载失败：防盗链、超时或上游返回错误",
+    TOOL_NOT_READY: "yt-dlp 还没安装，去设置页安装后再采集",
+    INVALID_REQUEST: "请求参数不合法",
+    NOT_IMPLEMENTED: "服务端尚未实现该能力",
+    INTERNAL_ERROR: "服务端内部错误",
+    httpStatus: "服务端返回 HTTP {{status}}",
+    httpStatusWithMessage: "服务端返回 HTTP {{status}}：{{message}}",
+  },
+  media: {
+    image: "图片",
+    video: "视频",
+    audio: "音频",
+    skippedPrefix: "已忽略 {{details}}",
+    skippedSeparator: "、",
+    skippedInline: "{{count}} 个内联流",
+    skippedUnsupported: "{{count}} 个不支持格式",
+    skippedOther: "{{count}} 个无法解析",
+  },
+  server: {
+    httpError: "{{baseUrl}} 返回 HTTP {{status}}",
+    notServer: "{{baseUrl}} 不是 MediaForge 服务端",
+    offline: "未连接到 MediaForge 服务端",
+  },
+  menu: {
+    saveImage: "收藏图片到 MediaForge",
+    savePage: "剪藏本页内容到素材库",
+    shotPage: "整页截图存入素材库",
+    shotRegion: "框选区域截图存入素材库",
+    collectPage: "下载本页音视频到 MediaForge",
+    saveLink: "收藏此链接到素材库",
+    collectLink: "下载此链接的音视频到 MediaForge",
+    collectMedia: "下载本页音视频到 MediaForge",
+    saveText: "保存选中文本到素材库",
+  },
+  recent: {
+    linkExists: "已在素材库",
+    linkSaved: "已收藏链接",
+    textExists: "这段已在素材库",
+    textSaved: "已保存摘录",
+    clipWithImages: "已剪藏正文 · {{count}} 张本地化图片",
+    clipUpdated: "已更新剪藏正文",
+    clipSaved: "已剪藏正文",
+    shotPage: "整页截图",
+    shotRegion: "区域截图",
+    noTab: "找不到当前标签页",
+    framesJoined: "{{count}} 屏拼接",
+    savedToLibrary: "已存入素材库",
+    pageTooLong: "页面过长，只截了前 30000px",
+    shotExists: "库里已有同一张截图",
+  },
+  screenshot: {
+    unsupportedEncoding: "截图返回的编码不受支持",
+    captureFailed: "截屏失败",
+    cannotScroll: "页面无法滚动",
+    noTab: "找不到当前标签页",
+    pageNotCapturable: "这个页面不允许截图（浏览器内部页 / 应用商店）",
+    canvasFailed: "无法创建离屏画布",
+    noFrames: "没有截到任何画面",
+    regionUnsupported: "这个页面不支持框选（浏览器内部页 / 应用商店）",
+    tooLarge:
+      "截图 {{size}}MB，超过 32MB 上限（页面太长，试试区域截图）",
+  },
+  capture: {
+    confirm: "确认",
+    cancel: "取消",
+    hintDraw: "拖框选择区域，松开后可调整 · Esc 取消",
+    hintAdjust: "拖动框移动 · 八个把手改大小 · Enter 确认",
+    tooSmall: "选区太小，拖一个大一点的框",
+    cancelled: "已取消",
+    regionTooSmall: "选区太小",
+  },
+  clip: {
+    noContent: "没能提取出正文",
+    tooShort: "正文太短，不像一篇文章",
+  },
+  background: {
+    missingTabId: "缺少标签页 ID",
+    missingImageUrl: "缺少图片地址",
+    missingCollectUrl: "缺少采集地址",
+    missingProbeUrl: "缺少要解析的链接",
+  },
+};
+
+export default ext;

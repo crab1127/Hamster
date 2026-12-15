@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
 import {
@@ -59,7 +60,7 @@ export function NewTabPage({ onOpenUrl }: NewTabPageProps) {
                 cycleDefault();
               }
             }}
-            placeholder="输入关键词搜索 (tab键切换引擎)"
+            placeholder={translate("输入关键词搜索 (tab键切换引擎)")}
             className="min-w-0 flex-1 bg-transparent text-[14px] text-foreground outline-none placeholder:text-muted-foreground/75"
             spellCheck={false}
             autoComplete="off"
@@ -70,13 +71,12 @@ export function NewTabPage({ onOpenUrl }: NewTabPageProps) {
       <section className="mt-12 w-full max-w-[640px]">
         <div className="mb-4 flex items-center justify-between px-1">
           <h2 className="text-[13px] font-medium text-muted-foreground">
-            快速访问
-          </h2>
+            {" "}{translate("快速访问")}{" "}</h2>
           <button
             type="button"
             className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-            aria-label="更多"
-            title="管理快捷方式：在地址栏点星标添加"
+            aria-label={translate("更多")}
+            title={translate("管理快捷方式：在地址栏点星标添加")}
           >
             <MoreHorizontal className="size-4" />
           </button>
@@ -123,7 +123,7 @@ function EngineBadge({ name }: { name: string }) {
           ? "bg-[#008373] text-white"
           : "bg-primary/15 text-primary")
       }
-      title={`${name}（Tab 切换）`}
+      title={translate("{{p0}}（Tab 切换）", { p0: name })}
       aria-hidden
     >
       {isBing ? "b" : letter}

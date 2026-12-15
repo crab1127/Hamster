@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@hdm/ui/components/button";
@@ -13,10 +14,10 @@ const QUALITY_KEY: SettingKey = "collect.default_quality";
 const CONCURRENCY_KEY: SettingKey = "collect.max_concurrent";
 
 const QUALITY_OPTIONS: ReadonlyArray<{ value: CollectQuality; label: string; hint: string }> = [
-  { value: "best", label: "最高可用", hint: "让 yt-dlp 选源里最好的一档（默认）" },
-  { value: "p1080", label: "1080P", hint: "优先 1080P，不足时降档" },
-  { value: "p720", label: "720P", hint: "优先 720P，省带宽与空间" },
-  { value: "audio", label: "仅音频", hint: "只拉音轨，需要 ffmpeg" },
+  { value: "best", label: translate("最高可用"), hint: translate("让 yt-dlp 选源里最好的一档（默认）") },
+  { value: "p1080", label: "1080P", hint: translate("优先 1080P，不足时降档") },
+  { value: "p720", label: "720P", hint: translate("优先 720P，省带宽与空间") },
+  { value: "audio", label: translate("仅音频"), hint: translate("只拉音轨，需要 ffmpeg") },
 ];
 
 /**
@@ -48,8 +49,8 @@ export function CollectSettings() {
     const limit = Number(trimmed);
     if (!/^\d+$/.test(trimmed) || !Number.isInteger(limit) || limit < 1 || limit > 32) {
       toast.add({
-        title: "并发数无效",
-        description: "请输入 1 到 32 之间的整数",
+        title: translate("并发数无效"),
+        description: translate("请输入 1 到 32 之间的整数"),
         type: "error",
       });
       return;
@@ -61,8 +62,8 @@ export function CollectSettings() {
           setDraft(null);
           void statusQuery.refetch();
           toast.add({
-            title: "并发上限已更新",
-            description: "新任务立即按新上限排队；正在下载的任务不受影响",
+            title: translate("并发上限已更新"),
+            description: translate("新任务立即按新上限排队；正在下载的任务不受影响"),
             type: "success",
           });
         },
@@ -74,10 +75,9 @@ export function CollectSettings() {
     <div className="space-y-6 px-5 py-5">
       <section className="space-y-2.5">
         <div>
-          <p className="text-xs font-medium text-foreground">默认下载画质</p>
+          <p className="text-xs font-medium text-foreground">{translate("默认下载画质")}</p>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            采集页解析链接时使用的画质。解析后仍可在格式列表里逐条改选，不影响已创建的任务。
-          </p>
+            {" "}{translate("采集页解析链接时使用的画质。解析后仍可在格式列表里逐条改选，不影响已创建的任务。")}{" "}</p>
         </div>
         <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
           {QUALITY_OPTIONS.map((option) => {
@@ -106,11 +106,9 @@ export function CollectSettings() {
 
       <div className="border-t border-border/70 pt-5 space-y-2.5">
         <div>
-          <p className="text-xs font-medium text-foreground">同时下载任务数</p>
+          <p className="text-xs font-medium text-foreground">{translate("同时下载任务数")}</p>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            采集下载是长任务且吃带宽，超过上限的任务排队等待。调低不会中断已开始的任务，
-            等它们结束后自然收敛到新上限。
-          </p>
+            {" "}{translate("采集下载是长任务且吃带宽，超过上限的任务排队等待。调低不会中断已开始的任务， 等它们结束后自然收敛到新上限。")}{" "}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -122,49 +120,48 @@ export function CollectSettings() {
             onChange={(event) => setDraft(event.target.value)}
             disabled={update.isPending}
             className="w-24 rounded-md border border-border bg-background px-3 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-            aria-label="同时下载任务数"
+            aria-label={translate("同时下载任务数")}
           />
-          <span className="text-[11px] text-muted-foreground">1 – 32，默认 8</span>
+          <span className="text-[11px] text-muted-foreground">{translate("1 – 32，默认 8")}</span>
           <Button size="sm" disabled={!dirty || update.isPending} onClick={saveConcurrency}>
-            {update.isPending ? "保存中…" : "保存"}
+            {update.isPending ? translate("保存中…") : translate("保存")}
           </Button>
           {dirty && (
             <Button size="sm" variant="outline" onClick={() => setDraft(null)}>
-              撤销
-            </Button>
+              {" "}{translate("撤销")}{" "}</Button>
           )}
         </div>
       </div>
 
       <div className="border-t border-border/70 pt-5">
         <div className="rounded-xl border border-border/70 bg-card px-4 py-3 text-xs shadow-sm">
-          <p className="font-medium text-foreground">服务端当前状态</p>
+          <p className="font-medium text-foreground">{translate("服务端当前状态")}</p>
           <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[11px]">
-            <dt className="text-muted-foreground">实际并发上限</dt>
+            <dt className="text-muted-foreground">{translate("实际并发上限")}</dt>
             <dd className="font-mono text-foreground">
               {statusQuery.data?.max_concurrent ?? "—"}
             </dd>
-            <dt className="text-muted-foreground">下载目录</dt>
+            <dt className="text-muted-foreground">{translate("下载目录")}</dt>
             <dd className="break-all font-mono text-foreground">
-              {statusQuery.data?.download_dir || "未设置默认库"}
+              {statusQuery.data?.download_dir || translate("未设置默认库")}
             </dd>
             <dt className="text-muted-foreground">yt-dlp</dt>
             <dd className="text-foreground">
               {statusQuery.data?.ready
-                ? statusQuery.data.ytdlp_version ?? "已安装"
-                : "未安装（去「外部工具」下载）"}
+                ? statusQuery.data.ytdlp_version ?? translate("已安装")
+                : translate("未安装（去「外部工具」下载）")}
             </dd>
           </dl>
           {statusQuery.isError && (
             <p className="mt-2 text-[11px] text-destructive">
-              状态读取失败：{describeError(statusQuery.error)}
+              {" "}{translate("状态读取失败：")}{describeError(statusQuery.error)}
             </p>
           )}
         </div>
       </div>
 
       {settingsQuery.isError && (
-        <p className="text-[11px] text-destructive">读取偏好失败，当前显示的是内置默认值。</p>
+        <p className="text-[11px] text-destructive">{translate("读取偏好失败，当前显示的是内置默认值。")}</p>
       )}
     </div>
   );

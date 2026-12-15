@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import type { CSSProperties, DragEvent, ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import {
@@ -107,7 +108,7 @@ export function TreeRow({
       {expandable ? (
         <button
           type="button"
-          aria-label={expanded ? "收起" : "展开"}
+          aria-label={expanded ? translate("收起") : translate("展开")}
           onClick={(event) => {
             event.stopPropagation();
             onToggle?.();

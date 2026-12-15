@@ -7,6 +7,7 @@
  */
 export const SETTINGS_DEFAULTS = {
   "ui.theme_mode": "system",
+  "ui.locale": "zh-CN",
   "ui.assets_default_view": "grid",
   "ui.assets_default_sort": "created_at:desc",
   "search.default_engine": "clip",

@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState, type FormEvent } from "react";
 import { Check, Pencil, Plus, RotateCcw, Star, Trash2 } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
@@ -45,17 +46,17 @@ function EngineForm({
     <form onSubmit={submit} className="mt-3 space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
       <div className="grid gap-2 sm:grid-cols-[1fr_8rem]">
         <label className="space-y-1">
-          <span className="text-[10px] text-muted-foreground">名称</span>
+          <span className="text-[10px] text-muted-foreground">{translate("名称")}</span>
           <input
             value={draft.name}
             autoFocus
             onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
-            placeholder="例如：3120AI"
+            placeholder={translate("例如：3120AI")}
             className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         </label>
         <label className="space-y-1">
-          <span className="text-[10px] text-muted-foreground">快捷关键字</span>
+          <span className="text-[10px] text-muted-foreground">{translate("快捷关键字")}</span>
           <input
             value={draft.keyword}
             onChange={(event) => setDraft((d) => ({ ...d, keyword: event.target.value }))}
@@ -65,7 +66,7 @@ function EngineForm({
         </label>
       </div>
       <label className="block space-y-1">
-        <span className="text-[10px] text-muted-foreground">地址模板（%s 会被替换为查询词）</span>
+        <span className="text-[10px] text-muted-foreground">{translate("地址模板（%s 会被替换为查询词）")}</span>
         <input
           value={draft.urlTemplate}
           spellCheck={false}
@@ -80,8 +81,7 @@ function EngineForm({
           {submitLabel}
         </Button>
         <Button size="sm" variant="outline" type="button" onClick={onCancel}>
-          取消
-        </Button>
+          {" "}{translate("取消")}{" "}</Button>
       </div>
     </form>
   );
@@ -126,8 +126,8 @@ export function SearchSettings() {
       form.mode === "add" ? addEngine(draft) : updateEngine(form.id, draft);
     if (error) return error;
     toast.add({
-      title: form.mode === "add" ? "已添加搜索引擎" : "已保存搜索引擎",
-      description: "地址栏输入「关键字 空格 查询词」即可指定引擎",
+      title: form.mode === "add" ? translate("已添加搜索引擎") : translate("已保存搜索引擎"),
+      description: translate("地址栏输入「关键字 空格 查询词」即可指定引擎"),
       type: "success",
     });
     setForm(null);
@@ -135,35 +135,33 @@ export function SearchSettings() {
   };
 
   const remove = (id: string, name: string) => {
-    if (!window.confirm(`删除搜索引擎「${name}」？内置引擎不受影响。`)) return;
+    if (!window.confirm(translate("删除搜索引擎「{{p0}}」？内置引擎不受影响。", { p0: name }))) return;
     const error = removeEngine(id);
     if (error) {
-      toast.add({ title: "删除失败", description: error, type: "error" });
+      toast.add({ title: translate("删除失败"), description: error, type: "error" });
     }
   };
 
   const reset = () => {
     if (
       !window.confirm(
-        `恢复为 ${BUILTIN_SEARCH_ENGINES.length} 个内置引擎？自定义引擎与默认引擎选择都会丢失。`,
+        translate("恢复为 {{p0}} 个内置引擎？自定义引擎与默认引擎选择都会丢失。", { p0: BUILTIN_SEARCH_ENGINES.length }),
       )
     ) {
       return;
     }
     resetEngines();
     setForm(null);
-    toast.add({ title: "已恢复内置搜索引擎", type: "success" });
+    toast.add({ title: translate("已恢复内置搜索引擎"), type: "success" });
   };
 
   return (
     <div className="space-y-6 px-5 py-5">
       <section className="space-y-2.5">
         <div>
-          <p className="text-xs font-medium text-foreground">语义检索默认引擎</p>
+          <p className="text-xs font-medium text-foreground">{translate("语义检索默认引擎")}</p>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            素材页「智能搜索」在文件名没有命中时，会用这里的引擎做语义兜底。三路向量空间不可比，
-            只能选一路；字幕搜索已独立为「字幕 RAG」档。
-          </p>
+            {" "}{translate("素材页「智能搜索」在文件名没有命中时，会用这里的引擎做语义兜底。三路向量空间不可比， 只能选一路；字幕搜索已独立为「字幕 RAG」档。")}{" "}</p>
         </div>
         <div className="grid grid-cols-1 gap-2 xl:grid-cols-3">
           {SEMANTIC_ENGINES.map((option) => {
@@ -196,10 +194,9 @@ export function SearchSettings() {
       <div className="border-t border-border/70 pt-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-xs font-medium text-foreground">地址栏搜索引擎</p>
+            <p className="text-xs font-medium text-foreground">{translate("地址栏搜索引擎")}</p>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              输入「关键字 空格 查询词」指定引擎，否则用下面标星的那个。
-            </p>
+              {" "}{translate("输入「关键字 空格 查询词」指定引擎，否则用下面标星的那个。")}{" "}</p>
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -209,12 +206,10 @@ export function SearchSettings() {
               disabled={form !== null}
             >
               <Plus className="size-3.5" aria-hidden />
-              新增引擎
-            </Button>
+              {" "}{translate("新增引擎")}{" "}</Button>
             <Button size="sm" variant="outline" onClick={reset} disabled={form !== null}>
               <RotateCcw className="size-3.5" aria-hidden />
-              恢复内置
-            </Button>
+              {" "}{translate("恢复内置")}{" "}</Button>
           </div>
         </div>
 
@@ -222,7 +217,7 @@ export function SearchSettings() {
           <EngineForm
             key="add"
             initial={{ name: "", keyword: "", urlTemplate: "" }}
-            submitLabel="添加"
+            submitLabel={translate("添加")}
             onSave={saveForm}
             onCancel={() => setForm(null)}
           />
@@ -237,7 +232,7 @@ export function SearchSettings() {
                   <button
                     type="button"
                     onClick={() => setDefault(engine.id)}
-                    title={isDefault ? "当前默认引擎" : "设为默认引擎"}
+                    title={isDefault ? translate("当前默认引擎") : translate("设为默认引擎")}
                     aria-pressed={isDefault}
                     className={cn(
                       "flex size-7 shrink-0 items-center justify-center rounded-md transition-colors",
@@ -255,9 +250,9 @@ export function SearchSettings() {
                         {engine.keyword}
                       </code>
                       {engine.builtin && (
-                        <span className="text-[10px] text-muted-foreground">内置</span>
+                        <span className="text-[10px] text-muted-foreground">{translate("内置")}</span>
                       )}
-                      {isDefault && <span className="text-[10px] text-primary">默认</span>}
+                      {isDefault && <span className="text-[10px] text-primary">{translate("默认")}</span>}
                     </div>
                     <p className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
                       {engine.urlTemplate}
@@ -269,7 +264,7 @@ export function SearchSettings() {
                       variant="outline"
                       onClick={() => setForm({ mode: "edit", id: engine.id })}
                       disabled={form !== null}
-                      title="编辑"
+                      title={translate("编辑")}
                     >
                       <Pencil className="size-3.5" aria-hidden />
                     </Button>
@@ -279,7 +274,7 @@ export function SearchSettings() {
                         variant="outline"
                         onClick={() => remove(engine.id, engine.name)}
                         disabled={form !== null}
-                        title="删除"
+                        title={translate("删除")}
                       >
                         <Trash2 className="size-3.5" aria-hidden />
                       </Button>
@@ -294,7 +289,7 @@ export function SearchSettings() {
                       keyword: engine.keyword,
                       urlTemplate: engine.urlTemplate,
                     }}
-                    submitLabel="保存"
+                    submitLabel={translate("保存")}
                     onSave={saveForm}
                     onCancel={() => setForm(null)}
                   />
@@ -306,7 +301,7 @@ export function SearchSettings() {
       </div>
 
       {settingsQuery.isError && (
-        <p className="text-[11px] text-destructive">读取偏好失败，当前显示的是内置默认值。</p>
+        <p className="text-[11px] text-destructive">{translate("读取偏好失败，当前显示的是内置默认值。")}</p>
       )}
     </div>
   );

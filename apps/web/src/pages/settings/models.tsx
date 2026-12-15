@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@hdm/ui/components/button";
@@ -16,17 +17,17 @@ function formatBytes(bytes: number): string {
 function stateLabel(model: ModelStatusDTO): string {
   switch (model.state) {
     case "not_installed":
-      return "未安装";
+      return translate("未安装");
     case "downloading":
-      return `下载中 ${Math.round(model.progress * 100)}%`;
+      return translate("下载中 {{p0}}%", { p0: Math.round(model.progress * 100) });
     case "verifying":
-      return "校验中";
+      return translate("校验中");
     case "ready":
-      return model.enabled ? "已启用" : "已安装";
+      return model.enabled ? translate("已启用") : translate("已安装");
     case "failed":
-      return "失败";
+      return translate("失败");
     case "cancelled":
-      return "已取消";
+      return translate("已取消");
     default:
       return model.state;
   }
@@ -110,11 +111,9 @@ export function ModelsSettings() {
     <div className="space-y-5 px-5 py-5">
       <div className="space-y-2">
         <p className="text-[11px] text-muted-foreground">
-          模型按需下载到本机数据目录；安装完成以文件校验为准。语义搜索
-          将在后续迭代接入已启用的模型。
-        </p>
+          {" "}{translate("模型按需下载到本机数据目录；安装完成以文件校验为准。语义搜索 将在后续迭代接入已启用的模型。")}{" "}</p>
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          <span className="text-muted-foreground">下载源</span>
+          <span className="text-muted-foreground">{translate("下载源")}</span>
           <label className="flex items-center gap-1.5">
             <input
               type="radio"
@@ -123,8 +122,7 @@ export function ModelsSettings() {
               disabled={patchPrefs.isPending}
               onChange={() => patchPrefs.mutate({ source: "domestic" })}
             />
-            国内
-          </label>
+            {" "}{translate("国内")}{" "}</label>
           <label className="flex items-center gap-1.5">
             <input
               type="radio"
@@ -133,15 +131,14 @@ export function ModelsSettings() {
               disabled={patchPrefs.isPending}
               onChange={() => patchPrefs.mutate({ source: "official" })}
             />
-            官方
-          </label>
+            {" "}{translate("官方")}{" "}</label>
         </div>
         {source === "domestic" && (
           <div className="flex max-w-xl items-center gap-2">
             <input
               value={baseDraft ?? ""}
               onChange={(event) => setBaseDraft(event.target.value)}
-              aria-label="国内镜像基址"
+              aria-label={translate("国内镜像基址")}
               className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-card px-2.5 text-xs shadow-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
             />
             <Button
@@ -156,15 +153,14 @@ export function ModelsSettings() {
                 patchPrefs.mutate({ domestic_base: baseDraft?.trim() })
               }
             >
-              保存基址
-            </Button>
+              {" "}{translate("保存基址")}{" "}</Button>
           </div>
         )}
       </div>
 
       {error && <p className="text-[11px] text-destructive">{error}</p>}
       {listQuery.isLoading && (
-        <p className="text-[11px] text-muted-foreground">加载模型清单…</p>
+        <p className="text-[11px] text-muted-foreground">{translate("加载模型清单…")}</p>
       )}
       {listQuery.error && (
         <p className="text-[11px] text-destructive">{describeError(listQuery.error)}</p>
@@ -211,8 +207,7 @@ export function ModelsSettings() {
                     disabled={install.isPending}
                     onClick={() => install.mutate(model.id)}
                   >
-                    安装
-                  </Button>
+                    {" "}{translate("安装")}{" "}</Button>
                 )}
                 {busy && (
                   <Button
@@ -221,8 +216,7 @@ export function ModelsSettings() {
                     disabled={cancel.isPending}
                     onClick={() => cancel.mutate(model.id)}
                   >
-                    取消
-                  </Button>
+                    {" "}{translate("取消")}{" "}</Button>
                 )}
                 {model.state === "ready" && !model.enabled && (
                   <Button
@@ -233,8 +227,7 @@ export function ModelsSettings() {
                       patchPrefs.mutate({ enable_model_id: model.id })
                     }
                   >
-                    启用
-                  </Button>
+                    {" "}{translate("启用")}{" "}</Button>
                 )}
                 {model.enabled && (
                   <Button
@@ -245,8 +238,7 @@ export function ModelsSettings() {
                       patchPrefs.mutate({ disable_role: model.role })
                     }
                   >
-                    停用
-                  </Button>
+                    {" "}{translate("停用")}{" "}</Button>
                 )}
                 {(model.state === "ready" ||
                   model.state === "failed" ||
@@ -258,8 +250,7 @@ export function ModelsSettings() {
                     disabled={uninstall.isPending || busy}
                     onClick={() => uninstall.mutate(model.id)}
                   >
-                    卸载
-                  </Button>
+                    {" "}{translate("卸载")}{" "}</Button>
                 )}
               </div>
             </li>

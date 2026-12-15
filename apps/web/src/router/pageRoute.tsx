@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useState, type ComponentType } from "react";
 import { useLocation } from "react-router-dom";
 import { LazyLoading } from "./lazy-loading";
@@ -60,7 +61,7 @@ export default function PageRoute({
       .then((loadedModule) => {
         if (cancelled) return;
         const next = loadedModule as PageModule;
-        if (!next.default) throw new Error("页面没有默认导出");
+        if (!next.default) throw new Error(translate("页面没有默认导出"));
         setPage({
           path,
           component: next.default,
@@ -76,7 +77,7 @@ export default function PageRoute({
           path,
           component: null,
           meta: {},
-          error: `页面加载失败${message ? `：${message}` : ""}`,
+          error: translate("页面加载失败{{p0}}", { p0: message ? `：${message}` : "" }),
         });
       });
 
@@ -90,7 +91,7 @@ export default function PageRoute({
   }
 
   if (!current.component) {
-    return <LazyLoading message="正在加载页面..." />;
+    return <LazyLoading message={translate("正在加载页面...")} />;
   }
 
   const Page = current.component;

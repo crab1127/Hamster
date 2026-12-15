@@ -1,5 +1,6 @@
 import {
   Grid2X2,
+  Languages,
   List,
   Monitor,
   Moon,
@@ -9,7 +10,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "cn";
+import { useLocale, useTranslation } from "@hdm/i18n/react";
+import { LOCALES, LOCALE_NAMES, type Locale } from "@hdm/i18n";
 import { useTheme, MODES, type ThemeMode } from "@/theme/theme";
+import { changeAppLocale } from "@/i18n";
 import { writeLocalPreference } from "@/lib/localPreferences";
 import { useAssetsSearchStore } from "@assets/_/search/assetsSearchStore";
 import {
@@ -19,28 +23,27 @@ import {
 import { settingValue, type SettingKey } from "./defaults";
 import { useSettings, useUpdateSettings } from "./useSettings";
 
-const THEME_OPTIONS: ReadonlyArray<{
-  value: ThemeMode;
-  label: string;
-  hint: string;
-  icon: LucideIcon;
-}> = [
-  { value: "system", label: "跟随系统", hint: "随系统明暗自动切换", icon: Monitor },
-  { value: "light", label: "浅色", hint: "固定使用浅色主题", icon: Sun },
-  { value: "dark", label: "深色", hint: "固定使用深色主题", icon: Moon },
-];
+const THEME_ICONS: Record<ThemeMode, LucideIcon> = {
+  system: Monitor,
+  light: Sun,
+  dark: Moon,
+};
 
-const VIEW_OPTIONS: ReadonlyArray<{
-  value: LibraryViewMode;
-  label: string;
-  hint: string;
-  icon: LucideIcon;
-}> = [
-  { value: "grid", label: "网格", hint: "等宽卡片整齐排列", icon: Grid2X2 },
-  { value: "list", label: "列表", hint: "一行一条，信息更密", icon: List },
-  { value: "justified", label: "自适应行", hint: "行高浮动、宽度铺满", icon: WrapText },
-  { value: "masonry", label: "瀑布流", hint: "高度不一、错落排列", icon: Rows3 },
-];
+const VIEW_ICONS: Record<LibraryViewMode, LucideIcon> = {
+  grid: Grid2X2,
+  list: List,
+  justified: WrapText,
+  masonry: Rows3,
+};
+
+/** 排序预设 value → i18n key；未知预设回退为 `SORT_OPTIONS` 自带的 label。 */
+const SORT_LABEL_KEYS: Record<string, string> = {
+  "created_at:desc": "settings.appearance.sorts.newest",
+  "created_at:asc": "settings.appearance.sorts.oldest",
+  "file_name:asc": "settings.appearance.sorts.nameAsc",
+  "file_size:desc": "settings.appearance.sorts.sizeDesc",
+  "duration_ms:desc": "settings.appearance.sorts.durationDesc",
+};
 
 const VIEW_KEY: SettingKey = "ui.assets_default_view";
 const SORT_KEY: SettingKey = "ui.assets_default_sort";
@@ -57,7 +60,7 @@ function OptionGrid<T extends string>({
   label: string;
   hint?: string;
   value: T;
-  options: ReadonlyArray<{ value: T; label: string; hint: string; icon: LucideIcon }>;
+  options: ReadonlyArray<{ value: T; label: string; hint?: string; icon: LucideIcon }>;
   onPick: (value: T) => void;
   busy: boolean;
 }) {
@@ -89,7 +92,9 @@ function OptionGrid<T extends string>({
                 <Icon className="size-4 shrink-0" aria-hidden />
                 {option.label}
               </span>
-              <span className="text-[10px] leading-4 text-muted-foreground">{option.hint}</span>
+              {option.hint && (
+                <span className="text-[10px] leading-4 text-muted-foreground">{option.hint}</span>
+              )}
             </button>
           );
         })}
@@ -99,21 +104,53 @@ function OptionGrid<T extends string>({
 }
 
 /**
- * 设置页「外观」：主题、素材页默认视图与排序。
+ * 设置页「外观」：语言、主题、素材页默认视图与排序。
  *
  * 主题与侧栏按钮共用 `useTheme().setMode`（内部同时写 localStorage 与服务端）；
+ * 语言走 `changeAppLocale`（同样双写，并同步 `<html lang>`）；
  * 视图/排序除写服务端外还落一份到 localStorage——素材页 URL 解析是纯函数，
  * 必须在同一帧拿到默认值，且 keepAlive 下 store 不会重建，所以这里显式同步。
  */
 export function AppearanceSettings() {
+  const { t } = useTranslation("app");
   const { mode, setMode } = useTheme();
+  const locale = useLocale();
   const settingsQuery = useSettings();
   const update = useUpdateSettings();
   const values = settingsQuery.data?.values;
 
   const rawView = settingValue(values, VIEW_KEY);
-  const currentView = VIEW_OPTIONS.find((option) => option.value === rawView)?.value ?? "grid";
+  const currentView: LibraryViewMode = (Object.keys(VIEW_ICONS) as LibraryViewMode[]).includes(
+    rawView as LibraryViewMode,
+  )
+    ? (rawView as LibraryViewMode)
+    : "grid";
   const currentSort = settingValue(values, SORT_KEY);
+
+  const themeOptions = (Object.keys(THEME_ICONS) as ThemeMode[]).map((value) => ({
+    value,
+    label: t(`settings.appearance.themes.${value}.label`),
+    hint: t(`settings.appearance.themes.${value}.hint`),
+    icon: THEME_ICONS[value],
+  }));
+
+  const viewOptions = (Object.keys(VIEW_ICONS) as LibraryViewMode[]).map((value) => ({
+    value,
+    label: t(`settings.appearance.views.${value}.label`),
+    hint: t(`settings.appearance.views.${value}.hint`),
+    icon: VIEW_ICONS[value],
+  }));
+
+  const localeOptions = LOCALES.map((value) => ({
+    value,
+    label: LOCALE_NAMES[value],
+    icon: Languages,
+  }));
+
+  const pickLocale = (next: Locale) => {
+    if (next === locale) return;
+    void changeAppLocale(next);
+  };
 
   const pickTheme = (next: ThemeMode) => {
     if (MODES.includes(next)) setMode(next);
@@ -136,20 +173,31 @@ export function AppearanceSettings() {
   return (
     <div className="space-y-6 px-5 py-5">
       <OptionGrid
-        label="主题"
-        hint="两档固定明暗，或跟随系统。侧栏底部的主题按钮与这里效果一致。"
-        value={mode}
-        options={THEME_OPTIONS}
-        onPick={pickTheme}
+        label={t("settings.appearance.languageLabel")}
+        hint={t("settings.appearance.languageHint")}
+        value={locale}
+        options={localeOptions}
+        onPick={pickLocale}
         busy={false}
       />
 
       <div className="border-t border-border/70 pt-5">
         <OptionGrid
-          label="素材页默认视图"
-          hint="只在链接没有指定 view 参数时生效；手动切换视图后仍以本次选择为准。"
+          label={t("settings.appearance.themeLabel")}
+          hint={t("settings.appearance.themeHint")}
+          value={mode}
+          options={themeOptions}
+          onPick={pickTheme}
+          busy={false}
+        />
+      </div>
+
+      <div className="border-t border-border/70 pt-5">
+        <OptionGrid
+          label={t("settings.appearance.viewLabel")}
+          hint={t("settings.appearance.viewHint")}
           value={currentView}
-          options={VIEW_OPTIONS}
+          options={viewOptions}
           onPick={pickView}
           busy={update.isPending}
         />
@@ -157,14 +205,17 @@ export function AppearanceSettings() {
 
       <div className="border-t border-border/70 pt-5 space-y-2.5">
         <div>
-          <p className="text-xs font-medium text-foreground">素材页默认排序</p>
+          <p className="text-xs font-medium text-foreground">
+            {t("settings.appearance.sortLabel")}
+          </p>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            新打开素材库时的排序方式。手动改过排序后，本次选择记录在链接里，不受此偏好影响。
+            {t("settings.appearance.sortHint")}
           </p>
         </div>
         <div className="grid grid-cols-2 gap-2 xl:grid-cols-3">
           {SORT_OPTIONS.map((option) => {
             const selected = option.value === currentSort;
+            const labelKey = SORT_LABEL_KEYS[option.value];
             return (
               <button
                 key={option.value}
@@ -179,7 +230,7 @@ export function AppearanceSettings() {
                     : "border-border/70 bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
                 )}
               >
-                {option.label}
+                {labelKey ? t(labelKey) : option.label}
               </button>
             );
           })}
@@ -187,7 +238,9 @@ export function AppearanceSettings() {
       </div>
 
       {settingsQuery.isError && (
-        <p className="text-[11px] text-destructive">读取偏好失败，当前显示的是内置默认值。</p>
+        <p className="text-[11px] text-destructive">
+          {t("settings.appearance.loadError")}
+        </p>
       )}
     </div>
   );

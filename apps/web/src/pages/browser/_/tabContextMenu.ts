@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 浏览器 Tab 原生右键菜单（Tauri Menu.popup，避免被嵌入 WebView 盖住）。 */
 
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -39,8 +40,9 @@ type TabMenuBundle = {
 let bundlePromise: Promise<TabMenuBundle> | null = null;
 
 function currentTab(): BrowserTab | undefined {
-  if (target?.kind !== "tab") return undefined;
-  return useBrowserTabStore.getState().tabs.find((t) => t.id === target!.tabId);
+  const current = target;
+  if (current?.kind !== "tab") return undefined;
+  return useBrowserTabStore.getState().tabs.find((t) => t.id === current.tabId);
 }
 
 function runAction(id: string) {
@@ -87,42 +89,42 @@ async function ensureMenus(): Promise<TabMenuBundle> {
   bundlePromise = (async () => {
     const reload = await MenuItem.new({
       id: IDS.reload,
-      text: "重新加载",
+      text: translate("重新加载"),
       action: runAction,
     });
     const newTab = await MenuItem.new({
       id: IDS.new,
-      text: "新建标签页",
+      text: translate("新建标签页"),
       action: runAction,
     });
     const newTabStrip = await MenuItem.new({
       id: IDS.new,
-      text: "新建标签页",
+      text: translate("新建标签页"),
       action: runAction,
     });
     const duplicate = await MenuItem.new({
       id: IDS.duplicate,
-      text: "复制标签页",
+      text: translate("复制标签页"),
       action: runAction,
     });
     const mute = await MenuItem.new({
       id: IDS.mute,
-      text: "静音此标签页",
+      text: translate("静音此标签页"),
       action: runAction,
     });
     const close = await MenuItem.new({
       id: IDS.close,
-      text: "关闭标签页",
+      text: translate("关闭标签页"),
       action: runAction,
     });
     const closeOthers = await MenuItem.new({
       id: IDS.closeOthers,
-      text: "关闭其他标签页",
+      text: translate("关闭其他标签页"),
       action: runAction,
     });
     const closeRight = await MenuItem.new({
       id: IDS.closeRight,
-      text: "关闭右侧标签页",
+      text: translate("关闭右侧标签页"),
       action: runAction,
     });
 
@@ -169,7 +171,7 @@ async function syncTabItems(bundle: TabMenuBundle, tab: BrowserTab) {
   await Promise.all([
     bundle.reload.setEnabled(isWebview),
     bundle.duplicate.setEnabled(tab.kind === "home" || !!tab.url),
-    bundle.mute.setText(tab.audioMuted ? "取消静音" : "静音此标签页"),
+    bundle.mute.setText(tab.audioMuted ? translate("取消静音") : translate("静音此标签页")),
     bundle.mute.setEnabled(isWebview),
     bundle.close.setEnabled(tab.closable),
     bundle.closeOthers.setEnabled(hasOtherClosable),

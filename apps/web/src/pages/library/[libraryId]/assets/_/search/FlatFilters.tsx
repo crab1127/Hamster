@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /**
  * 浮层里「常见筛选」的平铺行：类型（含后缀名面板入口）、评分、形状、颜色、标签。
  * 这些分组选项少、枚举固定，直接平铺点选；每行行尾带一个「排除」切换。
@@ -44,7 +45,7 @@ export function FilterRow({
         <button
           type="button"
           aria-pressed={excluded === true}
-          title="排除：取反，不包含所选条件"
+          title={translate("排除：取反，不包含所选条件")}
           onClick={onToggleExcluded}
           className={
             "flex h-5 shrink-0 items-center rounded border px-1.5 text-[10px] transition-colors " +
@@ -53,8 +54,7 @@ export function FilterRow({
               : "border-border text-muted-foreground hover:text-foreground")
           }
         >
-          排除
-        </button>
+          {" "}{translate("排除")}{" "}</button>
       )}
     </div>
   );
@@ -96,7 +96,7 @@ export function FlatPill({
 
 function compactList(items: string[], limit = 3): string {
   if (items.length <= limit) return items.join("、");
-  return `${items.slice(0, limit).join("、")} 等 ${items.length} 项`;
+  return translate("{{p0}} 等 {{p1}} 项", { p0: items.slice(0, limit).join("、"), p1: items.length });
 }
 
 function kindFullySelected(extensions: string[], kind: MediaKind): boolean {
@@ -142,7 +142,7 @@ function KindsRow({
 
   return (
     <FilterRow
-      label="类型"
+      label={translate("类型")}
       excluded={excluded}
       onToggleExcluded={() =>
         onChange(setGroupExcluded(filter, "kinds", !excluded))
@@ -165,7 +165,7 @@ function KindsRow({
       <button
         type="button"
         aria-expanded={extensionsOpen}
-        title="按具体后缀名筛选"
+        title={translate("按具体后缀名筛选")}
         onClick={onToggleExtensions}
         className={
           "flex h-6 items-center gap-0.5 rounded-md border border-dashed px-1.5 text-[11px] transition-colors " +
@@ -174,8 +174,7 @@ function KindsRow({
             : "border-border text-muted-foreground hover:border-primary/50 hover:text-foreground")
         }
       >
-        后缀名
-        <ChevronDown
+        {" "}{translate("后缀名")}{" "}<ChevronDown
           className={
             "size-3 transition-transform " + (extensionsOpen ? "rotate-180" : "")
           }
@@ -202,7 +201,7 @@ function KindsRow({
           </button>
           <button
             type="button"
-            aria-label={`移除后缀名筛选：${loose.join("、")}`}
+            aria-label={translate("移除后缀名筛选：{{p0}}", { p0: loose.join("、") })}
             onClick={clearLoose}
             className="flex size-4 shrink-0 items-center justify-center rounded text-current opacity-70 transition-opacity hover:opacity-100"
           >
@@ -224,7 +223,7 @@ function RatingRow({
   const excluded = isGroupExcluded(filter, "rating");
   return (
     <FilterRow
-      label="评分"
+      label={translate("评分")}
       excluded={excluded}
       onToggleExcluded={() => onChange(setGroupExcluded(filter, "rating", !excluded))}
     >
@@ -261,7 +260,7 @@ function ShapeRow({
   const excluded = isGroupExcluded(filter, "shape");
   return (
     <FilterRow
-      label="形状"
+      label={translate("形状")}
       excluded={excluded}
       onToggleExcluded={() => onChange(setGroupExcluded(filter, "shape", !excluded))}
     >
@@ -298,7 +297,7 @@ function ColorRow({
   const excluded = isGroupExcluded(filter, "color");
   return (
     <FilterRow
-      label="颜色"
+      label={translate("颜色")}
       excluded={excluded}
       onToggleExcluded={() => onChange(setGroupExcluded(filter, "color", !excluded))}
     >
@@ -325,7 +324,7 @@ function ColorRow({
       <Input
         value={filter.color}
         placeholder="#ff5722"
-        aria-label="颜色前缀"
+        aria-label={translate("颜色前缀")}
         onChange={(event) => onChange({ color: sanitizeHex(event.target.value) })}
         className="h-6 w-[5.5rem] px-1.5 font-mono text-[11px]"
       />
@@ -351,15 +350,15 @@ function TagsRow({
 
   if (tagsLoading) {
     return (
-      <FilterRow label="标签">
-        <span className="text-[11px] text-muted-foreground">加载标签…</span>
+      <FilterRow label={translate("标签")}>
+        <span className="text-[11px] text-muted-foreground">{translate("加载标签…")}</span>
       </FilterRow>
     );
   }
   if (tags.length === 0) {
     return (
-      <FilterRow label="标签">
-        <span className="text-[11px] text-muted-foreground">还没有标签</span>
+      <FilterRow label={translate("标签")}>
+        <span className="text-[11px] text-muted-foreground">{translate("还没有标签")}</span>
       </FilterRow>
     );
   }
@@ -383,7 +382,7 @@ function TagsRow({
 
   return (
     <FilterRow
-      label="标签"
+      label={translate("标签")}
       excluded={excluded}
       onToggleExcluded={() => onChange(setGroupExcluded(filter, "tags", !excluded))}
     >
@@ -422,7 +421,7 @@ function TagsRow({
           onClick={() => setExpanded((value) => !value)}
           className="h-6 px-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
         >
-          {expanded ? "收起" : `展开全部（${tags.length}）`}
+          {expanded ? translate("收起") : translate("展开全部（{{p0}}）", { p0: tags.length })}
         </button>
       )}
     </FilterRow>

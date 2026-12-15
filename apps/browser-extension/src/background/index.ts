@@ -3,6 +3,7 @@ import { clearBadge, onContextClicked, registerContextMenus } from "./context-me
 import { getNetworkSnapshot, noteResourceHints } from "./network";
 import { listRecent, pushRecent } from "./recent";
 import { connectServer } from "@/shared/server";
+import { t } from "@/i18n/core";
 import { MESSAGE } from "@/shared/messages";
 import type {
   ApiReply,
@@ -104,7 +105,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
 
   if (type === MESSAGE.network) {
     if (typeof message.tabId !== "number") {
-      sendResponse({ ok: false, error: "缺少标签页 ID" } satisfies NetworkReply);
+      sendResponse({ ok: false, error: t("background.missingTabId") } satisfies NetworkReply);
       return;
     }
     getNetworkSnapshot(message.tabId)
@@ -135,7 +136,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
       sendResponse({
         ok: false,
         code: "INVALID_REQUEST",
-        message: "缺少图片地址",
+        message: t("background.missingImageUrl"),
         status: null,
       } satisfies ImportReply);
       return;
@@ -153,7 +154,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
       sendResponse({
         ok: false,
         code: "INVALID_REQUEST",
-        message: "缺少采集地址",
+        message: t("background.missingCollectUrl"),
         status: null,
       } satisfies CollectCreateReply);
       return;
@@ -179,7 +180,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
       sendResponse({
         ok: false,
         code: "INVALID_REQUEST",
-        message: "缺少要解析的链接",
+        message: t("background.missingProbeUrl"),
         status: null,
       } satisfies ProbeReply);
       return;

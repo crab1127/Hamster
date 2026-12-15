@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Download, FolderPlus, Trash2 } from "lucide-react";
@@ -72,10 +73,10 @@ export function SelectionBar({
     }
 
     await queryClient.invalidateQueries({ queryKey: ["assets"] });
-    const summary = `已处理 ${affected} 项${skipped > 0 ? `，跳过 ${skipped} 项` : ""}`;
+    const summary = `${translate("已处理 {{p0}} 项", { p0: affected })}${skipped > 0 ? translate("，跳过 {{p0}} 项", { p0: skipped }) : ""}`;
     setResult(summary);
     // 选择条会随选择清空而卸载，提示改走 toast，否则用户看不到结果。
-    toast.add({ title: "批量操作完成", description: summary, type: "success" });
+    toast.add({ title: translate("批量操作完成"), description: summary, type: "success" });
     onDone();
   };
 
@@ -100,8 +101,8 @@ export function SelectionBar({
     onSuccess: async (summary) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.virtualFolders() });
       await queryClient.invalidateQueries({ queryKey: ["assets"] });
-      const text = `已加入 ${summary.affected} 项${summary.skipped > 0 ? `，跳过 ${summary.skipped} 项` : ""}`;
-      toast.add({ title: "已添加到虚拟文件夹", description: text, type: "success" });
+      const text = `${translate("已加入 {{p0}} 项", { p0: summary.affected })}${summary.skipped > 0 ? translate("，跳过 {{p0}} 项", { p0: summary.skipped }) : ""}`;
+      toast.add({ title: translate("已添加到虚拟文件夹"), description: text, type: "success" });
       onDone();
     },
     onError: (cause) => setError(describeError(cause)),
@@ -122,8 +123,8 @@ export function SelectionBar({
     onSuccess: async (summary) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.virtualFolders() });
       await queryClient.invalidateQueries({ queryKey: ["assets"] });
-      const text = `已移出 ${summary.affected} 项${summary.skipped > 0 ? `，跳过 ${summary.skipped} 项` : ""}`;
-      toast.add({ title: "已移出虚拟文件夹", description: text, type: "success" });
+      const text = `${translate("已移出 {{p0}} 项", { p0: summary.affected })}${summary.skipped > 0 ? translate("，跳过 {{p0}} 项", { p0: summary.skipped }) : ""}`;
+      toast.add({ title: translate("已移出虚拟文件夹"), description: text, type: "success" });
       onDone();
     },
     onError: (cause) => setError(describeError(cause)),
@@ -133,7 +134,7 @@ export function SelectionBar({
   const handleExport = async () => {
     setError(null);
     if (!isDesktop()) {
-      setError("浏览器端不支持导出到文件夹，请在桌面端使用");
+      setError(translate("浏览器端不支持导出到文件夹，请在桌面端使用"));
       return;
     }
     const picked = await pickAssets("folders");
@@ -159,9 +160,9 @@ export function SelectionBar({
         failed += response.failed?.length ?? 0;
       }
       await queryClient.invalidateQueries({ queryKey: ["assets"] });
-      const summary = `导出 ${exported} 项（文件 ${filesWritten}）${skipped ? `，跳过 ${skipped}` : ""}${failed ? `，失败 ${failed}` : ""}`;
+      const summary = `${translate("导出 {{p0}} 项（文件 {{p1}}）", { p0: exported, p1: filesWritten })}${skipped ? translate("，跳过 {{p0}}", { p0: skipped }) : ""}${failed ? translate("，失败 {{p0}}", { p0: failed }) : ""}`;
       setResult(summary);
-      toast.add({ title: "导出完成", description: summary, type: "success" });
+      toast.add({ title: translate("导出完成"), description: summary, type: "success" });
       onDone();
     } catch (cause) {
       setError(describeError(cause));
@@ -193,14 +194,14 @@ export function SelectionBar({
 
   return (
     <footer className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-border bg-popover/95 px-3.5 py-2 text-xs shadow-float backdrop-blur-md">
-      <span className="shrink-0 font-medium">已选 {selectedIds.length} 项</span>
+      <span className="shrink-0 font-medium">{translate("已选 {{p0}} 项", { p0: selectedIds.length })}</span>
 
       <div className="ml-2 flex items-center gap-1.5">
         <TagPicker
           tags={tags}
           value={[]}
-          label="打标"
-          hint="给所有选中项加上这些标签。"
+          label={translate("打标")}
+          hint={translate("给所有选中项加上这些标签。")}
           disabled={busy}
           onChange={(ids) => {
             if (ids.length > 0) {
@@ -211,8 +212,8 @@ export function SelectionBar({
         <TagPicker
           tags={tags}
           value={[]}
-          label="移标"
-          hint="从所有选中项上移除这些标签。"
+          label={translate("移标")}
+          hint={translate("从所有选中项上移除这些标签。")}
           disabled={busy}
           onChange={(ids) => {
             if (ids.length > 0) {
@@ -221,7 +222,7 @@ export function SelectionBar({
           }}
         />
         <select
-          aria-label="批量设置使用状态"
+          aria-label={translate("批量设置使用状态")}
           disabled={busy}
           defaultValue=""
           onChange={(event) => {
@@ -236,16 +237,16 @@ export function SelectionBar({
           }}
           className="h-8 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring disabled:opacity-50"
         >
-          <option value="">使用状态…</option>
-          <option value="0">标为未使用</option>
-          <option value="1">标为已使用</option>
-          <option value="2">标为已导出</option>
+          <option value="">{translate("使用状态…")}</option>
+          <option value="0">{translate("标为未使用")}</option>
+          <option value="1">{translate("标为已使用")}</option>
+          <option value="2">{translate("标为已导出")}</option>
         </select>
 
         <label className="flex h-8 items-center gap-1 rounded-md border border-input bg-background px-2">
           <FolderPlus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <select
-            aria-label="添加到虚拟文件夹"
+            aria-label={translate("添加到虚拟文件夹")}
             disabled={busy || folderOptions.length === 0}
             value=""
             onChange={(event) => {
@@ -256,9 +257,9 @@ export function SelectionBar({
               event.target.value = "";
             }}
             className="max-w-[140px] bg-transparent text-xs outline-none disabled:opacity-50"
-            title={folderOptions.length === 0 ? "先在侧栏新建虚拟文件夹" : "添加到虚拟文件夹"}
+            title={folderOptions.length === 0 ? translate("先在侧栏新建虚拟文件夹") : translate("添加到虚拟文件夹")}
           >
-            <option value="">加入虚拟夹…</option>
+            <option value="">{translate("加入虚拟夹…")}</option>
             {folderOptions.map((folder) => (
               <option key={folder.id} value={folder.id}>
                 {"··".repeat(folder.depth)}
@@ -276,8 +277,7 @@ export function SelectionBar({
             disabled={busy}
             onClick={() => removeFromFolder.mutate(currentVirtualFolderId)}
           >
-            移出当前夹
-          </Button>
+            {" "}{translate("移出当前夹")}{" "}</Button>
         )}
 
         <Button
@@ -286,14 +286,13 @@ export function SelectionBar({
           disabled={busy || !isDesktop()}
           title={
             isDesktop()
-              ? "导出到文件夹（按虚拟夹分层，成功的自动标为已导出）"
-              : "浏览器端不支持导出到文件夹，请在桌面端使用"
+              ? translate("导出到文件夹（按虚拟夹分层，成功的自动标为已导出）")
+              : translate("浏览器端不支持导出到文件夹，请在桌面端使用")
           }
           onClick={() => void handleExport()}
         >
           <Download className="size-3.5" aria-hidden />
-          导出
-        </Button>
+          {" "}{translate("导出")}{" "}</Button>
 
         <Button
           variant="ghost"
@@ -303,26 +302,23 @@ export function SelectionBar({
           onClick={() => setDeleteOpen(true)}
         >
           <Trash2 className="size-3.5" aria-hidden />
-          删除
-        </Button>
+          {" "}{translate("删除")}{" "}</Button>
       </div>
 
       <div className="ml-auto flex items-center gap-3">
-        {busy && <span className="text-muted-foreground">处理中…</span>}
+        {busy && <span className="text-muted-foreground">{translate("处理中…")}</span>}
         {result && <span className="text-muted-foreground">{result}</span>}
         {error && <span className="text-destructive">{error}</span>}
         <Button variant="ghost" size="sm" onClick={onClear}>
-          清空选择
-        </Button>
+          {" "}{translate("清空选择")}{" "}</Button>
       </div>
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除选中的 {selectedIds.length} 项？</AlertDialogTitle>
+            <AlertDialogTitle>{translate("删除选中的")}{" "}{selectedIds.length} {" "}{translate("项？")}</AlertDialogTitle>
             <AlertDialogDescription>
-              默认只从库里移除索引，磁盘文件保留。勾选下面一项才会真的删文件，且不可恢复。
-            </AlertDialogDescription>
+              {" "}{translate("默认只从库里移除索引，磁盘文件保留。勾选下面一项才会真的删文件，且不可恢复。")}{" "}</AlertDialogDescription>
           </AlertDialogHeader>
           <label className="flex items-center gap-2 py-1 text-xs">
             <input
@@ -331,10 +327,9 @@ export function SelectionBar({
               onChange={(event) => setDeleteFile(event.target.checked)}
               className="size-3.5"
             />
-            同时删除磁盘上的源文件
-          </label>
+            {" "}{translate("同时删除磁盘上的源文件")}{" "}</label>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setDeleteFile(false)}>取消</AlertDialogCancel>
+            <AlertDialogCancel onClick={() => setDeleteFile(false)}>{translate("取消")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={mutation.isPending}
@@ -344,7 +339,7 @@ export function SelectionBar({
                 setDeleteFile(false);
               }}
             >
-              {deleteFile ? "删除素材与文件" : "仅从库中移除"}
+              {deleteFile ? translate("删除素材与文件") : translate("仅从库中移除")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

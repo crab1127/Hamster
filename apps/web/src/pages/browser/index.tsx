@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useKeepAliveActive } from "@/router/keepAlive";
 import { BrowserView } from "./_/BrowserView";
 import type { PageMeta } from "@/router/pageRoute";
@@ -12,6 +13,6 @@ export default function BrowserPage() {
 }
 
 export const meta: PageMeta = {
-  title: '浏览器',
+  title: translate("浏览器"),
   keepAlive: true,
 };

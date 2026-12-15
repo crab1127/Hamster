@@ -67,6 +67,8 @@ const ASSET_VIEWS: &[&str] = &["grid", "list", "justified", "masonry"];
 const SEMANTIC_ENGINES: &[&str] = &["clip", "text", "subtitle"];
 const COLLECT_QUALITIES: &[&str] = &["best", "p1080", "p720", "audio"];
 const THEME_MODES: &[&str] = &["system", "light", "dark"];
+/// 界面语言；与 `@hdm/i18n` 的 `LOCALES` 同值域。
+const UI_LOCALES: &[&str] = &["zh-CN", "en-US"];
 /// 拖拽 / 托盘「添加素材」时的默认存储策略。
 ///
 /// 刻意**不含 `move`**：默认策略会在用户没留意的情况下删源文件，破坏性太强；
@@ -85,6 +87,11 @@ const DEFINITIONS: &[SettingDef] = &[
         key: "ui.theme_mode",
         default_value: "system",
         kind: SettingKind::OneOf(THEME_MODES),
+    },
+    SettingDef {
+        key: "ui.locale",
+        default_value: "zh-CN",
+        kind: SettingKind::OneOf(UI_LOCALES),
     },
     SettingDef {
         key: "ui.assets_default_view",

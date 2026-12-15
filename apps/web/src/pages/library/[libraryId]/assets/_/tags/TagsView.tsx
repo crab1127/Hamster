@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -91,7 +92,7 @@ function ColorSwatches({
         <button
           key={color}
           type="button"
-          aria-label={`颜色 ${color}`}
+          aria-label={translate("颜色 {{p0}}", { p0: color })}
           aria-pressed={value.toLowerCase() === color.toLowerCase()}
           onClick={() => onChange(color)}
           className={
@@ -106,7 +107,7 @@ function ColorSwatches({
       <input
         type="color"
         value={value}
-        aria-label={`${label}自定义`}
+        aria-label={translate("{{p0}}自定义", { p0: label })}
         onChange={(event) => onChange(event.target.value)}
         className="size-6 shrink-0 cursor-pointer rounded border border-input bg-transparent p-0"
       />
@@ -347,15 +348,15 @@ export function TagsView() {
     onSuccess: async (summary) => {
       await refresh();
       toast.add({
-        title: "添加完成",
-        description: `新建 ${summary.created} 个${summary.skipped > 0 ? `，跳过 ${summary.skipped} 个` : ""}`,
+        title: translate("添加完成"),
+        description: `${translate("新建 {{p0}} 个", { p0: summary.created })}${summary.skipped > 0 ? translate("，跳过 {{p0}} 个", { p0: summary.skipped }) : ""}`,
         type: "success",
       });
       setBatchText("");
       setAddOpen(false);
     },
     onError: (cause) => {
-      toast.add({ title: "添加失败", description: describeError(cause), type: "error" });
+      toast.add({ title: translate("添加失败"), description: describeError(cause), type: "error" });
     },
   });
 
@@ -367,7 +368,7 @@ export function TagsView() {
       await refresh();
     },
     onError: (cause) => {
-      toast.add({ title: "更新失败", description: describeError(cause), type: "error" });
+      toast.add({ title: translate("更新失败"), description: describeError(cause), type: "error" });
     },
   });
 
@@ -380,14 +381,14 @@ export function TagsView() {
     onSuccess: async (response) => {
       await refresh();
       toast.add({
-        title: "关联已移动",
-        description: `迁移 ${response.moved} 条关联，删除 ${response.deleted_sources} 个标签`,
+        title: translate("关联已移动"),
+        description: translate("迁移 {{p0}} 条关联，删除 {{p1}} 个标签", { p0: response.moved, p1: response.deleted_sources }),
         type: "success",
       });
       exitSelect();
     },
     onError: (cause) => {
-      toast.add({ title: "移动失败", description: describeError(cause), type: "error" });
+      toast.add({ title: translate("移动失败"), description: describeError(cause), type: "error" });
     },
   });
 
@@ -410,17 +411,17 @@ export function TagsView() {
     onSuccess: async (summary) => {
       await refresh();
       toast.add({
-        title: summary.kind === "tag" ? "标签已删除" : "关联已清除",
+        title: summary.kind === "tag" ? translate("标签已删除") : translate("关联已清除"),
         description:
           summary.kind === "tag"
-            ? `删除 ${summary.removed} 个标签（素材保留）`
-            : `解除 ${summary.cleared} 条关联`,
+            ? translate("删除 {{p0}} 个标签（素材保留）", { p0: summary.removed })
+            : translate("解除 {{p0}} 条关联", { p0: summary.cleared }),
         type: "success",
       });
       exitSelect();
     },
     onError: (cause) => {
-      toast.add({ title: "删除失败", description: describeError(cause), type: "error" });
+      toast.add({ title: translate("删除失败"), description: describeError(cause), type: "error" });
     },
   });
 
@@ -435,15 +436,15 @@ export function TagsView() {
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
-        <span className="shrink-0 text-sm text-muted-foreground">{tags.length} 个标签</span>
+        <span className="shrink-0 text-sm text-muted-foreground">{tags.length} {" "}{translate("个标签")}</span>
 
         <label className="relative mx-auto flex h-8 w-full max-w-sm items-center">
           <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" aria-hidden />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="检索标签..."
-            aria-label="检索标签"
+            placeholder={translate("检索标签...")}
+            aria-label={translate("检索标签")}
             className="h-8 w-full rounded-full border border-input bg-transparent pl-8 pr-3 text-xs outline-none focus-visible:border-ring"
           />
         </label>
@@ -464,8 +465,7 @@ export function TagsView() {
             }}
           >
             <ListTodo className="size-3.5" aria-hidden />
-            批量操作
-          </Button>
+            {" "}{translate("批量操作")}{" "}</Button>
           <Button
             size="sm"
             disabled={busy || selecting}
@@ -475,18 +475,17 @@ export function TagsView() {
             }}
           >
             <Plus className="size-3.5" aria-hidden />
-            添加标签
-          </Button>
+            {" "}{translate("添加标签")}{" "}</Button>
         </div>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {tagsQuery.isLoading && (
-          <p className="text-xs text-muted-foreground">加载标签…</p>
+          <p className="text-xs text-muted-foreground">{translate("加载标签…")}</p>
         )}
         {!tagsQuery.isLoading && filtered.length === 0 && (
           <p className="text-xs text-muted-foreground">
-            {tags.length === 0 ? "还没有标签。点右上角添加。" : "没有匹配的标签。"}
+            {tags.length === 0 ? translate("还没有标签。点右上角添加。") : translate("没有匹配的标签。")}
           </p>
         )}
 
@@ -505,7 +504,7 @@ export function TagsView() {
                       aria-pressed={selecting ? active : undefined}
                       onClick={(event) => handleChipClick(tag, event.currentTarget)}
                       onDoubleClick={() => handleChipDoubleClick(tag)}
-                      title="单击修改；双击查看该标签下的全部素材"
+                      title={translate("单击修改；双击查看该标签下的全部素材")}
                       className={
                         "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors " +
                         (selecting && active
@@ -548,14 +547,14 @@ export function TagsView() {
         <footer className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col gap-2 rounded-2xl border border-border bg-popover/95 px-3.5 py-2.5 text-xs shadow-float backdrop-blur-md">
           {panel === "move" && (
             <div className="flex flex-wrap items-center gap-2 border-b border-border pb-2">
-              <span className="text-muted-foreground">将关联迁到</span>
+              <span className="text-muted-foreground">{translate("将关联迁到")}</span>
               <select
-                aria-label="目标标签"
+                aria-label={translate("目标标签")}
                 value={targetId}
                 onChange={(event) => setTargetId(event.target.value)}
                 className="h-8 min-w-[10rem] rounded-md border border-input bg-background px-2 outline-none"
               >
-                <option value="">选择目标标签…</option>
+                <option value="">{translate("选择目标标签…")}</option>
                 {moveTargets.map((tag) => (
                   <option key={tag.id} value={tag.id}>
                     {tag.name}
@@ -567,13 +566,11 @@ export function TagsView() {
                 disabled={busy || !targetId || moveTargets.length === 0}
                 onClick={() => mergeMutation.mutate()}
               >
-                确认移动
-              </Button>
+                {" "}{translate("确认移动")}{" "}</Button>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => setPanel(null)}>
-                取消
-              </Button>
+                {" "}{translate("取消")}{" "}</Button>
               {moveTargets.length === 0 && (
-                <span className="text-muted-foreground">需要至少一个未选中的目标标签</span>
+                <span className="text-muted-foreground">{translate("需要至少一个未选中的目标标签")}</span>
               )}
             </div>
           )}
@@ -587,8 +584,7 @@ export function TagsView() {
                   checked={deleteMode === "tag"}
                   onChange={() => setDeleteMode("tag")}
                 />
-                删除标签（顺带解除关联）
-              </label>
+                {" "}{translate("删除标签（顺带解除关联）")}{" "}</label>
               <label className="flex items-center gap-1.5">
                 <input
                   type="radio"
@@ -596,27 +592,23 @@ export function TagsView() {
                   checked={deleteMode === "assoc"}
                   onChange={() => setDeleteMode("assoc")}
                 />
-                仅清除关联（保留标签）
-              </label>
+                {" "}{translate("仅清除关联（保留标签）")}{" "}</label>
               <Button
                 variant="destructive"
                 size="sm"
                 disabled={busy}
                 onClick={() => deleteMutation.mutate()}
               >
-                确认
-              </Button>
+                {" "}{translate("确认")}{" "}</Button>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => setPanel(null)}>
-                取消
-              </Button>
+                {" "}{translate("取消")}{" "}</Button>
             </div>
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="shrink-0 font-medium">已选 {selected.size} 项</span>
+            <span className="shrink-0 font-medium">{translate("已选 {{p0}} 项", { p0: selected.size })}</span>
             <Button variant="ghost" size="sm" disabled={busy} onClick={selectAllFiltered}>
-              全选
-            </Button>
+              {" "}{translate("全选")}{" "}</Button>
             <div className="ml-auto flex items-center gap-1.5">
               <Button
                 variant="outline"
@@ -628,8 +620,7 @@ export function TagsView() {
                 }}
               >
                 <ArrowLeftRight className="size-3.5" aria-hidden />
-                移动关联
-              </Button>
+                {" "}{translate("移动关联")}{" "}</Button>
               <Button
                 variant="ghost"
                 size="sm"
@@ -638,9 +629,8 @@ export function TagsView() {
                 onClick={() => setPanel("delete")}
               >
                 <Trash2 className="size-3.5" aria-hidden />
-                删除
-              </Button>
-              <Button variant="ghost" size="sm" aria-label="关闭选择" disabled={busy} onClick={exitSelect}>
+                {" "}{translate("删除")}{" "}</Button>
+              <Button variant="ghost" size="sm" aria-label={translate("关闭选择")} disabled={busy} onClick={exitSelect}>
                 <X className="size-3.5" aria-hidden />
               </Button>
             </div>
@@ -655,20 +645,19 @@ export function TagsView() {
           <div
             ref={popoverRef}
             role="dialog"
-            aria-label="修改标签"
+            aria-label={translate("修改标签")}
             style={{ top: anchorPos.top, left: anchorPos.left }}
             className="fixed z-50 flex w-72 flex-col gap-2.5 rounded-none bg-popover p-2.5 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10"
           >
             <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">修改标签</span>
+              <span className="text-sm font-medium">{translate("修改标签")}</span>
               <span className="text-[11px] text-muted-foreground">
-                修改名称或颜色，双击标签可跳转筛选。
-              </span>
+                {" "}{translate("修改名称或颜色，双击标签可跳转筛选。")}{" "}</span>
             </div>
             <input
               autoFocus
               value={draftName}
-              aria-label="标签名称"
+              aria-label={translate("标签名称")}
               onChange={(event) => setDraftName(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && draftName.trim()) {
@@ -687,7 +676,7 @@ export function TagsView() {
             <ColorSwatches
               value={draftColor}
               onChange={setDraftColor}
-              label={`编辑 ${editingTag.name} 颜色`}
+              label={translate("编辑 {{p0}} 颜色", { p0: editingTag.name })}
             />
             <div className="flex items-center justify-between gap-2">
               <button
@@ -699,12 +688,10 @@ export function TagsView() {
                 }}
                 className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
               >
-                查看素材
-              </button>
+                {" "}{translate("查看素材")}{" "}</button>
               <div className="flex items-center gap-1">
                 <Button variant="ghost" size="sm" onClick={closeEditor}>
-                  取消
-                </Button>
+                  {" "}{translate("取消")}{" "}</Button>
                 <Button
                   size="sm"
                   disabled={!draftName.trim() || busy}
@@ -716,7 +703,7 @@ export function TagsView() {
                     })
                   }
                 >
-                  {updateMutation.isPending ? "保存中…" : "保存"}
+                  {updateMutation.isPending ? translate("保存中…") : translate("保存")}
                 </Button>
               </div>
             </div>
@@ -736,31 +723,28 @@ export function TagsView() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>添加标签</DialogTitle>
+            <DialogTitle>{translate("添加标签")}</DialogTitle>
             <DialogDescription>
-              每行一个标签，也可用逗号或分号分隔。重复和已有标签会自动跳过，每次最多 {BATCH_ADD_LIMIT} 个。
-            </DialogDescription>
+              {" "}{translate("每行一个标签，也可用逗号或分号分隔。重复和已有标签会自动跳过，每次最多")}{" "}{BATCH_ADD_LIMIT} {" "}{translate("个。")}{" "}</DialogDescription>
           </DialogHeader>
           <textarea
             value={batchText}
             onChange={(event) => setBatchText(event.target.value)}
-            placeholder={"风景\n人物\n旅行"}
-            aria-label="标签名称列表"
+            placeholder={translate("风景\n人物\n旅行")}
+            aria-label={translate("标签名称列表")}
             className="min-h-40 w-full resize-none rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring"
           />
           <div className="flex flex-col gap-2">
-            <ColorSwatches value={batchColor} onChange={setBatchColor} label="标签颜色" />
+            <ColorSwatches value={batchColor} onChange={setBatchColor} label={translate("标签颜色")} />
             <p className="text-xs text-muted-foreground">
-              {batchPreviewCount} 个标签（最多 {BATCH_ADD_LIMIT} 个）
-              {batchNames.length > BATCH_ADD_LIMIT ? "，超出部分将忽略" : ""}
+              {batchPreviewCount} {" "}{translate("个标签（最多")}{" "}{BATCH_ADD_LIMIT} {" "}{translate("个）")}{" "}{batchNames.length > BATCH_ADD_LIMIT ? translate("，超出部分将忽略") : ""}
             </p>
           </div>
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={() => setAddOpen(false)}>
-              取消
-            </Button>
+              {" "}{translate("取消")}{" "}</Button>
             <Button disabled={busy || batchPreviewCount === 0} onClick={() => createMutation.mutate()}>
-              {createMutation.isPending ? "添加中…" : "确认添加"}
+              {createMutation.isPending ? translate("添加中…") : translate("确认添加")}
             </Button>
           </DialogFooter>
         </DialogContent>

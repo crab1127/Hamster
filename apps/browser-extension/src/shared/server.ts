@@ -1,4 +1,5 @@
 import { API_CANDIDATES, HEALTH_PATH, HEALTH_TIMEOUT_MS } from "./config";
+import { t } from "@/i18n/core";
 import type { HealthPayload, HealthReply } from "./messages";
 
 /**
@@ -51,13 +52,13 @@ async function probe(baseUrl: string): Promise<HealthPayload> {
   });
 
   if (!response.ok) {
-    throw new Error(`${baseUrl} 返回 HTTP ${response.status}`);
+    throw new Error(t("server.httpError", { baseUrl, status: response.status }));
   }
 
   const health = (await response.json()) as HealthPayload;
   // 只要不是我们的服务端（别的进程占了首选端口也可能回 200），就不认。
   if (typeof health?.version !== "string") {
-    throw new Error(`${baseUrl} 不是 MediaForge 服务端`);
+    throw new Error(t("server.notServer", { baseUrl }));
   }
   return health;
 }
@@ -76,7 +77,7 @@ async function scanCandidates(): Promise<HealthReply> {
     await remember(null);
     return {
       ok: false,
-      error: "未连接到 MediaForge 服务端",
+      error: t("server.offline"),
       tried: [...API_CANDIDATES],
     };
   }

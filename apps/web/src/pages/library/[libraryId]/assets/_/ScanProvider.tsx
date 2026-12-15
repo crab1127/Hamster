@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { createContext, useCallback, useContext, useEffect, type ReactNode } from "react";
 import { onTrayAddAssets, pickAssets } from "@/lib/desktop";
 import { useScan, type UseScanResult } from "./useScan";
@@ -46,7 +47,7 @@ export function ScanProvider({ children }: { children: ReactNode }) {
 export function useScanContext(): UseScanResult {
   const value = useContext(ScanContext);
   if (!value) {
-    throw new Error("useScanContext 必须在 ScanProvider 内使用");
+    throw new Error(translate("useScanContext 必须在 ScanProvider 内使用"));
   }
   return value;
 }

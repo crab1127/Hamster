@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /**
  * 素材模块顶栏搜索框：一个输入框 + 框内条件 chips + 点击聚焦展开的筛选浮层。
  *
@@ -181,8 +182,8 @@ export function SearchBox({
     label: string;
     hint: string;
   }> = [
-    { value: "smart", label: "智能搜索", hint: "文件名优先，没找到再按语义匹配" },
-    { value: "subtitle", label: "字幕 RAG", hint: "按字幕台词向量搜索" },
+    { value: "smart", label: translate("智能搜索"), hint: translate("文件名优先，没找到再按语义匹配") },
+    { value: "subtitle", label: translate("字幕 RAG"), hint: translate("按字幕台词向量搜索") },
   ];
 
   const togglePanel = (next: FilterGroup) => {
@@ -233,7 +234,7 @@ export function SearchBox({
         )}
         <button
           type="button"
-          aria-label={`移除筛选：${chip.label}`}
+          aria-label={translate("移除筛选：{{p0}}", { p0: chip.label })}
           onClick={() => removeChip(chip)}
           className="flex size-5 shrink-0 items-center justify-center rounded-md text-current opacity-70 transition-colors hover:bg-background/70 hover:opacity-100"
         >
@@ -322,7 +323,7 @@ export function SearchBox({
                   <span className="truncate">{chip.shortLabel}</span>
                   <button
                     type="button"
-                    aria-label={`移除筛选：${chip.label}`}
+                    aria-label={translate("移除筛选：{{p0}}", { p0: chip.label })}
                     onClick={() => removeChip(chip)}
                     className="flex size-3.5 shrink-0 items-center justify-center rounded-full text-current opacity-70 transition-colors hover:bg-background hover:opacity-100"
                   >
@@ -339,10 +340,10 @@ export function SearchBox({
             value={text}
             placeholder={
               filter.searchMode === "subtitle"
-                ? "描述台词或字幕内容，回车搜索"
-                : "搜索文件名，没找到会自动按语义匹配…"
+                ? translate("描述台词或字幕内容，回车搜索")
+                : translate("搜索文件名，没找到会自动按语义匹配…")
             }
-            aria-label="搜索素材"
+            aria-label={translate("搜索素材")}
             onChange={(event) => handleTextChange(event.target.value)}
             onFocus={() => setOpen(true)}
             onClick={() => setOpen(true)}
@@ -363,7 +364,7 @@ export function SearchBox({
         {text && (
           <button
             type="button"
-            aria-label="清空搜索"
+            aria-label={translate("清空搜索")}
             onClick={() => {
               setText("");
               commitQuery("");
@@ -384,7 +385,7 @@ export function SearchBox({
 
       {open && (
         <div className="absolute inset-x-0 top-[calc(100%+6px)] z-50 max-h-[calc(100vh-72px)] overflow-y-auto rounded-xl border border-border bg-popover p-3 text-xs shadow-lg">
-          <FilterRow label="搜索方式">
+          <FilterRow label={translate("搜索方式")}>
             {searchModes.map((mode) => (
               <FlatPill
                 key={mode.value}
@@ -399,7 +400,7 @@ export function SearchBox({
 
           <div className="mt-3 flex flex-col gap-1.5 border-t border-border/60 pt-3">
             <div className="flex items-center justify-between gap-2">
-              <OverlayLabel>筛选条件</OverlayLabel>
+              <OverlayLabel>{translate("筛选条件")}</OverlayLabel>
               {hasConditionChips && (
                 <button
                   type="button"
@@ -409,8 +410,7 @@ export function SearchBox({
                   }}
                   className="text-[11px] text-muted-foreground transition-colors hover:text-foreground"
                 >
-                  清除筛选
-                </button>
+                  {" "}{translate("清除筛选")}{" "}</button>
               )}
             </div>
 
@@ -461,8 +461,7 @@ export function SearchBox({
           </div>
 
           <div className="mt-3 flex items-center justify-end text-[11px] text-muted-foreground/80">
-            按 Alt+↓ 打开选项 · Enter 搜索 · Esc 关闭
-          </div>
+            {" "}{translate("按 Alt+↓ 打开选项 · Enter 搜索 · Esc 关闭")}{" "}</div>
         </div>
       )}
     </div>

@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -65,14 +66,14 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
       return { affected, skipped };
     },
     onSuccess: ({ affected, skipped }) => {
-      const summary = `已移除 ${affected} 个副本${skipped > 0 ? `，跳过 ${skipped} 个` : ""}`;
-      toast.add({ title: "重复文件处理完成", description: summary, type: "success" });
+      const summary = `${translate("已移除 {{p0}} 个副本", { p0: affected })}${skipped > 0 ? translate("，跳过 {{p0}} 个", { p0: skipped }) : ""}`;
+      toast.add({ title: translate("重复文件处理完成"), description: summary, type: "success" });
       setPending(null);
       setDeleteFile(false);
       void queryClient.invalidateQueries({ queryKey: ["assets"] });
     },
     onError: (cause) => {
-      toast.add({ title: "处理失败", description: describeError(cause), type: "error" });
+      toast.add({ title: translate("处理失败"), description: describeError(cause), type: "error" });
       setPending(null);
       setDeleteFile(false);
     },
@@ -92,45 +93,41 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
     <Root className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-background/85 px-5 py-3 backdrop-blur-sm">
         <div className="min-w-0">
-          {!embedded && <h1 className="text-[15px] font-semibold tracking-tight">重复文件</h1>}
+          {!embedded && <h1 className="text-[15px] font-semibold tracking-tight">{translate("重复文件")}</h1>}
           <p className="text-[11px] text-muted-foreground">
             {query.isLoading
-              ? "加载中…"
-              : `共 ${totalGroups} 组 · 可节省 ${formatBytes(wastedBytes)} · 只按内容哈希（full_hash）判定`}
+              ? translate("加载中…")
+              : translate("共 {{p0}} 组 · 可节省 {{p1}} · 只按内容哈希（full_hash）判定", { p0: totalGroups, p1: formatBytes(wastedBytes) })}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
           <span>
-            第 {page} / {totalPages} 页
-          </span>
+            {" "}{translate("第")}{" "}{page} / {totalPages} {" "}{translate("页")}{" "}</span>
           <Button variant="outline" size="sm" disabled={page <= 1 || query.isLoading} onClick={() => setPage((p) => p - 1)}>
-            上一页
-          </Button>
+            {" "}{translate("上一页")}{" "}</Button>
           <Button
             variant="outline"
             size="sm"
             disabled={page >= totalPages || query.isLoading}
             onClick={() => setPage((p) => p + 1)}
           >
-            下一页
-          </Button>
+            {" "}{translate("下一页")}{" "}</Button>
         </div>
       </header>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {query.isLoading && <p className="text-xs text-muted-foreground">加载重复分组…</p>}
+        {query.isLoading && <p className="text-xs text-muted-foreground">{translate("加载重复分组…")}</p>}
         {query.error && (
           <div className="flex items-center gap-2 text-xs text-destructive">
-            <span>加载失败：{describeError(query.error)}</span>
+            <span>{translate("加载失败：")}{describeError(query.error)}</span>
             <button type="button" className="underline" onClick={() => void query.refetch()}>
-              重试
-            </button>
+              {" "}{translate("重试")}{" "}</button>
           </div>
         )}
         {!query.isLoading && !query.error && groups.length === 0 && (
           <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
-            <p className="text-sm font-medium">没有发现完全重复的素材</p>
-            <p className="text-xs text-muted-foreground">只按 full_hash 判定内容完全相同的文件，不做感知相似匹配。</p>
+            <p className="text-sm font-medium">{translate("没有发现完全重复的素材")}</p>
+            <p className="text-xs text-muted-foreground">{translate("只按 full_hash 判定内容完全相同的文件，不做感知相似匹配。")}</p>
           </div>
         )}
 
@@ -141,10 +138,10 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
             <section key={group.full_hash} className="overflow-hidden rounded-xl border border-border/70 bg-card shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-4 py-2.5 text-[11px]">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
-                  <span className="font-mono">哈希 {group.full_hash.slice(0, 12)}…</span>
-                  <span>{group.items.length} 个文件</span>
-                  <span>单项 {formatBytes(group.file_size ?? group.items[0]?.file_size)}</span>
-                  <span>可省 {formatBytes((group.file_size ?? group.items[0]?.file_size ?? 0) * duplicateCount)}</span>
+                  <span className="font-mono">{translate("哈希")}{" "}{group.full_hash.slice(0, 12)}…</span>
+                  <span>{group.items.length} {" "}{translate("个文件")}</span>
+                  <span>{translate("单项")}{" "}{formatBytes(group.file_size ?? group.items[0]?.file_size)}</span>
+                  <span>{translate("可省")}{" "}{formatBytes((group.file_size ?? group.items[0]?.file_size ?? 0) * duplicateCount)}</span>
                 </div>
                 <Button
                   variant="destructive"
@@ -152,14 +149,12 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
                   disabled={duplicateCount === 0 || deleteMutation.isPending}
                   onClick={() => openDelete(group)}
                 >
-                  删除其余 {duplicateCount} 个副本
-                </Button>
+                  {" "}{translate("删除其余")}{" "}{duplicateCount} {" "}{translate("个副本")}{" "}</Button>
               </div>
 
               {group.items.length > MAX_ITEMS_PER_GROUP && (
                 <p className="border-b border-border px-3 py-1 text-[11px] text-amber-600">
-                  每组最多展示 {MAX_ITEMS_PER_GROUP} 条；服务端按 full_hash 分组，不做感知相似。
-                </p>
+                  {" "}{translate("每组最多展示")}{" "}{MAX_ITEMS_PER_GROUP} {" "}{translate("条；服务端按 full_hash 分组，不做感知相似。")}{" "}</p>
               )}
 
               <ul className="divide-y divide-border">
@@ -181,11 +176,9 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
       <AlertDialog open={Boolean(pending)} onOpenChange={(open) => !open && setPending(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除 {pending?.ids.length ?? 0} 个重复副本？</AlertDialogTitle>
+            <AlertDialogTitle>{translate("删除")}{" "}{pending?.ids.length ?? 0} {" "}{translate("个重复副本？")}</AlertDialogTitle>
             <AlertDialogDescription>
-              保留项不会被删除。默认只从库中移除索引，磁盘文件保留；勾选下面一项才会真的从磁盘删除
-              {pending ? ` ${pending.ids.length} 个文件` : ""}，且不可恢复。
-            </AlertDialogDescription>
+              {" "}{translate("保留项不会被删除。默认只从库中移除索引，磁盘文件保留；勾选下面一项才会真的从磁盘删除")}{" "}{pending ? translate(" {{p0}} 个文件", { p0: pending.ids.length }) : ""}{translate("，且不可恢复。")}{" "}</AlertDialogDescription>
           </AlertDialogHeader>
           <label className="flex items-center gap-2 py-1 text-xs">
             <input
@@ -194,10 +187,9 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
               onChange={(event) => setDeleteFile(event.target.checked)}
               className="size-3.5"
             />
-            同时删除磁盘上的源文件（不可恢复）
-          </label>
+            {" "}{translate("同时删除磁盘上的源文件（不可恢复）")}{" "}</label>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setDeleteFile(false)}>取消</AlertDialogCancel>
+            <AlertDialogCancel onClick={() => setDeleteFile(false)}>{translate("取消")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={deleteMutation.isPending}
@@ -207,7 +199,7 @@ export function DuplicatesView({ embedded = false }: { embedded?: boolean } = {}
                 }
               }}
             >
-              {deleteFile ? "删除素材与文件" : "仅从库中移除"}
+              {deleteFile ? translate("删除素材与文件") : translate("仅从库中移除")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -232,13 +224,13 @@ function DuplicateRow({
       <button
         type="button"
         onClick={onKeep}
-        aria-label={`保留 ${item.file_name}`}
+        aria-label={translate("保留 {{p0}}", { p0: item.file_name })}
         className={`flex size-7 shrink-0 items-center justify-center border text-xs ${
           kept ? "border-emerald-500 bg-emerald-500/10 text-emerald-600" : "border-input text-muted-foreground"
         }`}
-        title={kept ? "当前保留项" : "设为保留项"}
+        title={kept ? translate("当前保留项") : translate("设为保留项")}
       >
-        {kept ? "保" : "留"}
+        {kept ? translate("保") : translate("留")}
       </button>
       {item.has_thumbnail && baseUrl ? (
         <img
@@ -256,7 +248,7 @@ function DuplicateRow({
         </p>
       </div>
       <span className={`shrink-0 text-[11px] ${kept ? "text-emerald-600" : "text-destructive"}`}>
-        {kept ? "保留" : "待删除"}
+        {kept ? translate("保留") : translate("待删除")}
       </span>
     </li>
   );

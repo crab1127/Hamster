@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useRef, useState } from "react";
 import { formatSize, hostOf } from "./bridge";
 import type { IngestState, SniffedItem } from "./types";
@@ -71,10 +72,10 @@ function StatusBadge({ state }: { state: IngestState }) {
   if (state.phase === "idle") return null;
   const text =
     state.phase === "running"
-      ? "导入中…"
+      ? translate("导入中…")
       : state.phase === "done"
-        ? "已入库"
-        : "失败";
+        ? translate("已入库")
+        : translate("失败");
   return (
     <span
       className={`badge-status ${state.phase}`}
@@ -128,8 +129,8 @@ export function MediaCard({
         aria-pressed={selected}
         title={
           streamBlocked
-            ? "流媒体分片请走「解析」"
-            : state.message || "单击选择，双击入库"
+            ? translate("流媒体分片请走「解析」")
+            : state.message || translate("单击选择，双击入库")
         }
       >
         <Thumb item={item} measured={measured} />

@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -36,9 +37,9 @@ import { describeError } from "@/lib/errors";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 
 const STATUS_OPTIONS = [
-  { value: 0, label: "未使用" },
-  { value: 1, label: "已使用" },
-  { value: 2, label: "已导出" },
+  { value: 0, label: translate("未使用") },
+  { value: 1, label: translate("已使用") },
+  { value: 2, label: translate("已导出") },
 ];
 
 interface AssetDetailDrawerProps {
@@ -78,7 +79,7 @@ function RatingStars({
   onChange: (next: number) => void;
 }) {
   return (
-    <div className="flex items-center gap-0.5" role="group" aria-label="评分">
+    <div className="flex items-center gap-0.5" role="group" aria-label={translate("评分")}>
       {STAR_VALUES.map((star) => {
         const active = star <= value;
         return (
@@ -86,9 +87,9 @@ function RatingStars({
             key={star}
             type="button"
             data-testid={`asset-rating-${star}`}
-            aria-label={`${star} 星`}
+            aria-label={translate("{{p0}} 星", { p0: star })}
             aria-pressed={active}
-            title={active ? "点同一颗星可清除评分" : `打 ${star} 星`}
+            title={active ? translate("点同一颗星可清除评分") : translate("打 {{p0}} 星", { p0: star })}
             disabled={disabled}
             onClick={() => onChange(star === value ? 0 : star)}
             className="p-0.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
@@ -107,10 +108,9 @@ function RatingStars({
           onClick={() => onChange(0)}
           className="ml-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
         >
-          清除
-        </button>
+          {" "}{translate("清除")}{" "}</button>
       ) : (
-        <span className="ml-1 text-[11px] text-muted-foreground">未评分</span>
+        <span className="ml-1 text-[11px] text-muted-foreground">{translate("未评分")}</span>
       )}
     </div>
   );
@@ -125,12 +125,12 @@ function isHttpUrl(raw: string): boolean {
 /** 声道数 → 人话。 */
 function channelLabel(channels: number): string {
   if (channels === 1) {
-    return "单声道";
+    return translate("单声道");
   }
   if (channels === 2) {
-    return "立体声";
+    return translate("立体声");
   }
-  return `${channels} 声道`;
+  return translate("{{p0}} 声道", { p0: channels });
 }
 
 /** 详情抽屉：大图 + 元数据 + 标签 + 状态/来源 + 定位文件。 */
@@ -231,7 +231,7 @@ export function AssetDetailDrawer({
     mutationFn: () => assetsApi.fetchSubtitles(assetId as string),
     onSuccess: (result) => {
       if (result.status === "none") {
-        setError("原站这个视频没有字幕；可以点「本地转写」用本地模型生成。");
+        setError(translate("原站这个视频没有字幕；可以点「本地转写」用本地模型生成。"));
         return;
       }
       void queryClient.invalidateQueries({ queryKey: ["subtitles", assetId] });
@@ -343,16 +343,16 @@ export function AssetDetailDrawer({
   const isTranscribing = transcribeState === "pending" || transcribeState === "running";
   const transcribeLabel =
     transcribeState === "pending"
-      ? "排队中…"
+      ? translate("排队中…")
       : transcribeState === "running"
-        ? "正在本地转写（几分钟，取决于时长）…"
+        ? translate("正在本地转写（几分钟，取决于时长）…")
         : transcribeState === "done"
-          ? "已完成（字幕已生成）"
+          ? translate("已完成（字幕已生成）")
           : transcribeState === "failed"
-            ? `失败：${transcribeStatus.data?.error ?? "未知原因"}`
-            : "未转写";
+            ? translate("失败：{{p0}}", { p0: transcribeStatus.data?.error ?? translate("未知原因") })
+            : translate("未转写");
 
-  const kindLabel = kind === "file" ? "文件" : kind === "link" ? (isClip ? "剪藏" : "链接") : "摘录";
+  const kindLabel = kind === "file" ? translate("文件") : kind === "link" ? (isClip ? translate("剪藏") : translate("链接")) : translate("摘录");
 
   return (
     <>
@@ -363,16 +363,15 @@ export function AssetDetailDrawer({
               <MousePointerClick className="size-5" aria-hidden />
             </div>
             <div className="space-y-1">
-              <p className="text-xs font-medium">未选择素材</p>
+              <p className="text-xs font-medium">{translate("未选择素材")}</p>
               <p className="text-[11px] leading-4 text-muted-foreground">
-                点网格里的任意一张查看大图、元数据与标签；选中后可用 ← → 连续切换。
-              </p>
+                {" "}{translate("点网格里的任意一张查看大图、元数据与标签；选中后可用 ← → 连续切换。")}{" "}</p>
             </div>
           </div>
         ) : !current ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
             <Loader2 className="size-5 animate-spin" aria-hidden />
-            <p className="text-[11px]">加载详情…</p>
+            <p className="text-[11px]">{translate("加载详情…")}</p>
           </div>
         ) : (
           <>
@@ -380,14 +379,14 @@ export function AssetDetailDrawer({
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] font-semibold leading-tight">{current.file_name}</p>
                 <p className="mt-0.5 truncate text-[10px] leading-tight text-muted-foreground">
-                  {index >= 0 ? `${index + 1} / ${orderedIds.length}` : "素材详情"} · {kindLabel}
+                  {index >= 0 ? `${index + 1} / ${orderedIds.length}` : translate("素材详情")} · {kindLabel}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-0.5">
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="上一张"
+                  aria-label={translate("上一张")}
                   disabled={!hasPrev}
                   onClick={() => hasPrev && onNavigate(orderedIds[index - 1])}
                 >
@@ -396,13 +395,13 @@ export function AssetDetailDrawer({
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="下一张"
+                  aria-label={translate("下一张")}
                   disabled={!hasNext}
                   onClick={() => hasNext && onNavigate(orderedIds[index + 1])}
                 >
                   <ChevronRight className="size-4" aria-hidden />
                 </Button>
-                <Button variant="ghost" size="icon-sm" aria-label="关闭详情" onClick={onClose}>
+                <Button variant="ghost" size="icon-sm" aria-label={translate("关闭详情")} onClick={onClose}>
                   <X className="size-4" aria-hidden />
                 </Button>
               </div>
@@ -432,7 +431,7 @@ export function AssetDetailDrawer({
                   ) : (
                     <div className="flex flex-col items-center gap-1 text-muted-foreground">
                       <FileIcon asset={current} className="size-12" />
-                      <span className="text-[11px]">没有可预览的画面</span>
+                      <span className="text-[11px]">{translate("没有可预览的画面")}</span>
                     </div>
                   )}
                 </div>
@@ -443,42 +442,41 @@ export function AssetDetailDrawer({
 
               <section>
                 <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
-                  元数据
-                </h3>
+                  {" "}{translate("元数据")}{" "}</h3>
                 {kind === "file" ? (
                   <>
-                    <MetaRow label="路径">{current?.file_path ?? "—"}</MetaRow>
-                    <MetaRow label="存储">
+                    <MetaRow label={translate("路径")}>{current?.file_path ?? "—"}</MetaRow>
+                    <MetaRow label={translate("存储")}>
                       {current?.storage_mode === "managed"
-                        ? "托管在库内 · 搬库时一起走"
-                        : "引用外部文件 · 搬库时不动"}
+                        ? translate("托管在库内 · 搬库时一起走")
+                        : translate("引用外部文件 · 搬库时不动")}
                     </MetaRow>
-                    <MetaRow label="格式">
-                      {(current?.extension ?? "未知").toUpperCase()}
+                    <MetaRow label={translate("格式")}>
+                      {(current?.extension ?? translate("未知")).toUpperCase()}
                       {current?.mime_type ? ` · ${current.mime_type}` : ""}
                     </MetaRow>
                     {current?.capture_kind && (
-                      <MetaRow label="来源">
-                        {current.capture_kind === "page" ? "整页截图" : "区域截图"}
+                      <MetaRow label={translate("来源")}>
+                        {current.capture_kind === "page" ? translate("整页截图") : translate("区域截图")}
                       </MetaRow>
                     )}
-                    <MetaRow label="大小">{formatBytes(current?.file_size)}</MetaRow>
-                    <MetaRow label="尺寸">
+                    <MetaRow label={translate("大小")}>{formatBytes(current?.file_size)}</MetaRow>
+                    <MetaRow label={translate("尺寸")}>
                       {current?.width && current?.height
                         ? `${current.width} × ${current.height}`
                         : "—"}
                     </MetaRow>
-                    <MetaRow label="时长">
+                    <MetaRow label={translate("时长")}>
                       {current?.duration_ms ? formatDuration(current.duration_ms) : "—"}
                     </MetaRow>
-                    <MetaRow label="帧率">
+                    <MetaRow label={translate("帧率")}>
                       {current?.fps ? `${current.fps.toFixed(2)} fps` : "—"}
                     </MetaRow>
                   </>
                 ) : (
                   <>
-                    <MetaRow label="类型">{kind === "link" ? "网页链接" : "摘录"}</MetaRow>
-                    <MetaRow label="网址">
+                    <MetaRow label={translate("类型")}>{kind === "link" ? translate("网页链接") : translate("摘录")}</MetaRow>
+                    <MetaRow label={translate("网址")}>
                       {current?.source_url ? (
                         <a
                           href={current.source_url}
@@ -493,28 +491,26 @@ export function AssetDetailDrawer({
                       )}
                     </MetaRow>
                     {current?.content ? (
-                      <MetaRow label="正文">
-                        {current.content.replace(/\s/g, "").length} 字
-                      </MetaRow>
+                      <MetaRow label={translate("正文")}>
+                        {current.content.replace(/\s/g, "").length} {" "}{translate("字")}{" "}</MetaRow>
                     ) : kind === "text" ? (
-                      <MetaRow label="字数">
-                        {(current?.description ?? "").replace(/\s/g, "").length} 字
-                      </MetaRow>
+                      <MetaRow label={translate("字数")}>
+                        {(current?.description ?? "").replace(/\s/g, "").length} {" "}{translate("字")}{" "}</MetaRow>
                     ) : null}
                   </>
                 )}
                 {current?.sample_rate ? (
-                  <MetaRow label="采样率">
+                  <MetaRow label={translate("采样率")}>
                     {(current.sample_rate / 1000).toFixed(1)} kHz
                     {current.channels ? ` · ${channelLabel(current.channels)}` : ""}
                   </MetaRow>
                 ) : null}
                 {playable ? (
                   <>
-                    <MetaRow label="字幕">
+                    <MetaRow label={translate("字幕")}>
                       <span className="flex flex-wrap items-center gap-2">
                         <span data-testid="asset-subtitle-summary">
-                          {track ? `${track.lang} · ${track.segment_count} 条` : "无"}
+                          {track ? translate("{{p0}} · {{p1}} 条", { p0: track.lang, p1: track.segment_count }) : translate("无")}
                         </span>
                         {current?.source_url ? (
                           <Button
@@ -528,36 +524,35 @@ export function AssetDetailDrawer({
                             }}
                           >
                             {fetchSubtitleMutation.isPending
-                              ? "拉取中…"
+                              ? translate("拉取中…")
                               : track
-                                ? "重新获取"
-                                : "获取字幕"}
+                                ? translate("重新获取")
+                                : translate("获取字幕")}
                           </Button>
                         ) : (
                           <span className="text-[11px] text-muted-foreground">
-                            没有来源链接，无法回原站拉字幕
-                          </span>
+                            {" "}{translate("没有来源链接，无法回原站拉字幕")}{" "}</span>
                         )}
                         <Button
                           variant="ghost"
                           size="sm"
                           data-testid="asset-subtitle-transcribe"
                           disabled={transcribeMutation.isPending || isTranscribing}
-                          title="用本地 whisper.cpp 把音轨转成带时间轴的字幕"
+                          title={translate("用本地 whisper.cpp 把音轨转成带时间轴的字幕")}
                           onClick={() => {
                             setError(null);
                             transcribeMutation.mutate();
                           }}
                         >
                           {transcribeMutation.isPending || isTranscribing
-                            ? "转写中…"
+                            ? translate("转写中…")
                             : track
-                              ? "重新转写"
-                              : "本地转写"}
+                              ? translate("重新转写")
+                              : translate("本地转写")}
                         </Button>
                       </span>
                     </MetaRow>
-                    <MetaRow label="转写">
+                    <MetaRow label={translate("转写")}>
                       <span
                         data-testid="asset-transcribe-status"
                         className="flex flex-wrap items-center gap-2"
@@ -570,9 +565,9 @@ export function AssetDetailDrawer({
                     </MetaRow>
                   </>
                 ) : null}
-                <MetaRow label="导入">{formatDate(current?.created_at)}</MetaRow>
+                <MetaRow label={translate("导入")}>{formatDate(current?.created_at)}</MetaRow>
                 {current?.color_palette && current.color_palette.length > 0 && (
-                  <MetaRow label="主色">
+                  <MetaRow label={translate("主色")}>
                     <span className="flex flex-wrap items-center gap-1">
                       {current.color_palette.map((color) => (
                         <span
@@ -592,8 +587,7 @@ export function AssetDetailDrawer({
 
               <section>
                 <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
-                  评分
-                </h3>
+                  {" "}{translate("评分")}{" "}</h3>
                 <RatingStars
                   value={current?.rating ?? 0}
                   disabled={!current || updateMutation.isPending}
@@ -603,12 +597,12 @@ export function AssetDetailDrawer({
 
               <section>
                 <div className="mb-1 flex items-center justify-between">
-                  <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">标签</h3>
+                  <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">{translate("标签")}</h3>
                   <TagPicker
                     tags={availableTags}
                     value={[]}
-                    label="添加"
-                    hint="点标签立即打上；要移除点下面的 ×。"
+                    label={translate("添加")}
+                    hint={translate("点标签立即打上；要移除点下面的 ×。")}
                     onChange={(ids) => {
                       if (ids.length > 0) {
                         attachMutation.mutate(ids);
@@ -618,7 +612,7 @@ export function AssetDetailDrawer({
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {(current?.tags ?? []).length === 0 && (
-                    <span className="text-[11px] text-muted-foreground">还没有标签</span>
+                    <span className="text-[11px] text-muted-foreground">{translate("还没有标签")}</span>
                   )}
                   {(current?.tags ?? []).map((tag) => (
                     <span
@@ -633,7 +627,7 @@ export function AssetDetailDrawer({
                       {tag.name}
                       <button
                         type="button"
-                        aria-label={`移除标签 ${tag.name}`}
+                        aria-label={translate("移除标签 {{p0}}", { p0: tag.name })}
                         disabled={detachMutation.isPending}
                         onClick={() => detachMutation.mutate(tag.id)}
                         className="text-muted-foreground hover:text-destructive disabled:opacity-40"
@@ -647,14 +641,13 @@ export function AssetDetailDrawer({
 
               <section className="space-y-2">
                 <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
-                  描述
-                </h3>
+                  {" "}{translate("描述")}{" "}</h3>
                 <textarea
-                  aria-label="素材描述"
+                  aria-label={translate("素材描述")}
                   rows={3}
                   value={descriptionDraft}
                   disabled={!current || updateMutation.isPending}
-                  placeholder="写一句备注，普通搜索也能搜到"
+                  placeholder={translate("写一句备注，普通搜索也能搜到")}
                   onChange={(event) => setDescriptionDraft(event.target.value)}
                   onBlur={() => {
                     const next = descriptionDraft.trim();
@@ -669,12 +662,11 @@ export function AssetDetailDrawer({
 
               <section className="space-y-2">
                 <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
-                  状态与来源
-                </h3>
+                  {" "}{translate("状态与来源")}{" "}</h3>
                 <label className="flex items-center gap-2 text-xs">
-                  <span className="w-[68px] shrink-0 text-muted-foreground/80">使用状态</span>
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">{translate("使用状态")}</span>
                   <select
-                    aria-label="使用状态"
+                    aria-label={translate("使用状态")}
                     value={current?.usage_status ?? 0}
                     disabled={!current || updateMutation.isPending}
                     onChange={(event) => updateMutation.mutate({ usage_status: Number(event.target.value) })}
@@ -688,11 +680,11 @@ export function AssetDetailDrawer({
                   </select>
                 </label>
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="w-[68px] shrink-0 text-muted-foreground/80">平台来源</span>
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">{translate("平台来源")}</span>
                   <input
                     value={sourceDraft}
-                    aria-label="平台来源"
-                    placeholder="例如 小红书 / 抖音"
+                    aria-label={translate("平台来源")}
+                    placeholder={translate("例如 小红书 / 抖音")}
                     onChange={(event) => setSourceDraft(event.target.value)}
                     onBlur={() => {
                       const next = sourceDraft.trim();
@@ -710,10 +702,10 @@ export function AssetDetailDrawer({
                 </div>
                 {kind === "file" ? (
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="w-[68px] shrink-0 text-muted-foreground/80">来源链接</span>
+                  <span className="w-[68px] shrink-0 text-muted-foreground/80">{translate("来源链接")}</span>
                   <input
                     value={sourceUrlDraft}
-                    aria-label="来源链接"
+                    aria-label={translate("来源链接")}
                     data-testid="asset-source-url"
                     placeholder="https://www.bilibili.com/video/…"
                     onChange={(event) => setSourceUrlDraft(event.target.value)}
@@ -723,7 +715,7 @@ export function AssetDetailDrawer({
                         return;
                       }
                       if (next !== "" && !isHttpUrl(next)) {
-                        setError("来源链接必须以 http:// 或 https:// 开头");
+                        setError(translate("来源链接必须以 http:// 或 https:// 开头"));
                         return;
                       }
                       setError(null);
@@ -741,7 +733,7 @@ export function AssetDetailDrawer({
                       href={current.source_url}
                       target="_blank"
                       rel="noreferrer"
-                      aria-label="打开来源链接"
+                      aria-label={translate("打开来源链接")}
                       data-testid="asset-source-open"
                       className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-input bg-background text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                     >
@@ -760,18 +752,16 @@ export function AssetDetailDrawer({
                     onClick={() => void revealPath(current.file_path)}
                   >
                     <FolderOpen className="size-3.5" aria-hidden />
-                    定位文件
-                  </Button>
+                    {" "}{translate("定位文件")}{" "}</Button>
                 )}
                 {current && kind === "file" && onFindSimilar && (
                   <Button
                     variant="outline"
                     size="sm"
-                    title="用当前素材的向量找相似图"
+                    title={translate("用当前素材的向量找相似图")}
                     onClick={() => onFindSimilar(current.id)}
                   >
-                    找相似
-                  </Button>
+                    {" "}{translate("找相似")}{" "}</Button>
                 )}
                 {current && (
                   <a
@@ -781,8 +771,7 @@ export function AssetDetailDrawer({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <ExternalLink className="size-3.5" aria-hidden />
-                    新窗口打开
-                  </a>
+                    {" "}{translate("新窗口打开")}{" "}</a>
                 )}
                 <Button
                   variant="ghost"
@@ -792,8 +781,7 @@ export function AssetDetailDrawer({
                   onClick={() => setConfirmDelete(true)}
                 >
                   <Trash2 className="size-3.5" aria-hidden />
-                  从库中移除
-                </Button>
+                  {" "}{translate("从库中移除")}{" "}</Button>
               </section>
               </div>
             </div>
@@ -804,20 +792,20 @@ export function AssetDetailDrawer({
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>从库中移除「{current?.file_name}」？</AlertDialogTitle>
+            <AlertDialogTitle>
+              {translate("从库中移除「{{p0}}」？", { p0: current?.file_name ?? "" })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              只移除索引，磁盘上的文件不会被删除；下次扫描会重新入库。
-            </AlertDialogDescription>
+              {" "}{translate("只移除索引，磁盘上的文件不会被删除；下次扫描会重新入库。")}{" "}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{translate("取消")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={deleteMutation.isPending}
               onClick={() => deleteMutation.mutate()}
             >
-              移除
-            </AlertDialogAction>
+              {" "}{translate("移除")}{" "}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

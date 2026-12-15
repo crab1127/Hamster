@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import {
   DEFAULT_FILTER,
   TINY_EDGE,
@@ -11,40 +12,40 @@ import {
 } from "./types";
 
 const KIND_TABS: { value: SniffKind | "all"; label: string }[] = [
-  { value: "all", label: "全部" },
-  { value: "img", label: "图片" },
-  { value: "video", label: "视频" },
-  { value: "audio", label: "音频" },
+  { value: "all", label: translate("全部") },
+  { value: "img", label: translate("图片") },
+  { value: "video", label: translate("视频") },
+  { value: "audio", label: translate("音频") },
 ];
 
 const RESOLUTION_OPTIONS: { value: ResolutionFilter; label: string }[] = [
-  { value: "all", label: "不限" },
+  { value: "all", label: translate("不限") },
   { value: "720", label: "≥ 720p" },
   { value: "1080", label: "≥ 1080p" },
   { value: "2k", label: "≥ 2K" },
-  { value: "custom", label: "自定义…" },
+  { value: "custom", label: translate("自定义…") },
 ];
 
 const SIZE_OPTIONS: { value: SizeFilter; label: string }[] = [
-  { value: "all", label: "不限" },
+  { value: "all", label: translate("不限") },
   { value: "small", label: "< 100 KB" },
   { value: "medium", label: "100 KB–1 MB" },
   { value: "large", label: "1–10 MB" },
   { value: "xl", label: "> 10 MB" },
-  { value: "custom", label: "自定义…" },
+  { value: "custom", label: translate("自定义…") },
 ];
 
 const ORIENTATION_OPTIONS: { value: OrientationFilter; label: string }[] = [
-  { value: "all", label: "不限" },
-  { value: "landscape", label: "横图" },
-  { value: "portrait", label: "竖图" },
-  { value: "square", label: "方图" },
+  { value: "all", label: translate("不限") },
+  { value: "landscape", label: translate("横图") },
+  { value: "portrait", label: translate("竖图") },
+  { value: "square", label: translate("方图") },
 ];
 
 const SORT_OPTIONS: { value: SortKey; label: string }[] = [
-  { value: "default", label: "发现顺序" },
-  { value: "size", label: "按大小" },
-  { value: "dimensions", label: "按尺寸" },
+  { value: "default", label: translate("发现顺序") },
+  { value: "size", label: translate("按大小") },
+  { value: "dimensions", label: translate("按尺寸") },
 ];
 
 interface FilterBarProps {
@@ -109,7 +110,7 @@ export function FilterBar({
           onClick={() => onDrawerOpenChange(!drawerOpen)}
           aria-expanded={drawerOpen}
         >
-          筛选{dirty ? " ·" : ""}
+          {" "}{translate("筛选")}{dirty ? " ·" : ""}
         </button>
         <button
           type="button"
@@ -117,16 +118,15 @@ export function FilterBar({
           onClick={() => onSelectAll(!allVisibleSelected)}
           disabled={shown === 0}
         >
-          {allVisibleSelected ? "取消全选" : "全选当前"}
+          {allVisibleSelected ? translate("取消全选") : translate("全选当前")}
         </button>
         {selectedCount > 0 && (
           <button type="button" className="btn-ghost" onClick={onClearSelection}>
-            清除
-          </button>
+            {" "}{translate("清除")}{" "}</button>
         )}
         <span className="sel-count">
-          已选 {selectedCount}
-          <span className="muted"> · 显示 {shown}</span>
+          {" "}{translate("已选")}{" "}{selectedCount}
+          <span className="muted"> {" "}{translate("· 显示")}{" "}{shown}</span>
         </span>
         <button
           type="button"
@@ -135,18 +135,18 @@ export function FilterBar({
           onClick={onImportSelected}
         >
           {batchBusy
-            ? "入库中…"
+            ? translate("入库中…")
             : selectedCount > 0
-              ? `入库 ${selectedCount}`
-              : "入库"}
+              ? translate("入库 {{p0}}", { p0: selectedCount })
+              : translate("入库")}
         </button>
       </div>
 
       {drawerOpen && (
-        <div className="filter-drawer" role="dialog" aria-label="筛选条件">
+        <div className="filter-drawer" role="dialog" aria-label={translate("筛选条件")}>
           <div className="drawer-grid">
             <label className="drawer-field">
-              <span>分辨率</span>
+              <span>{translate("分辨率")}</span>
               <select
                 value={filter.resolution}
                 onChange={(e) =>
@@ -163,7 +163,7 @@ export function FilterBar({
 
             {filter.resolution === "custom" && (
               <label className="drawer-field">
-                <span>短边 ≥</span>
+                <span>{translate("短边 ≥")}</span>
                 <div className="inline-num">
                   <input
                     type="number"
@@ -183,7 +183,7 @@ export function FilterBar({
             )}
 
             <label className="drawer-field">
-              <span>大小</span>
+              <span>{translate("大小")}</span>
               <select
                 value={filter.size}
                 onChange={(e) => patch({ size: e.target.value as SizeFilter })}
@@ -198,7 +198,7 @@ export function FilterBar({
 
             {filter.size === "custom" && (
               <label className="drawer-field">
-                <span>大小 ≥</span>
+                <span>{translate("大小 ≥")}</span>
                 <div className="inline-num">
                   <input
                     type="number"
@@ -218,7 +218,7 @@ export function FilterBar({
             )}
 
             <label className="drawer-field">
-              <span>方向</span>
+              <span>{translate("方向")}</span>
               <select
                 value={filter.orientation}
                 onChange={(e) =>
@@ -234,7 +234,7 @@ export function FilterBar({
             </label>
 
             <label className="drawer-field">
-              <span>排序</span>
+              <span>{translate("排序")}</span>
               <select
                 value={sort}
                 onChange={(e) => onSortChange(e.target.value as SortKey)}
@@ -254,8 +254,8 @@ export function FilterBar({
               checked={filter.hideTiny}
               onChange={(e) => patch({ hideTiny: e.target.checked })}
             />
-            隐藏小图（短边 &lt; {TINY_EDGE}px
-            {tinyCount > 0 ? `，${tinyCount} 个` : ""}）
+            {" "}{translate("隐藏小图（短边 &lt;")}{" "}{TINY_EDGE}px
+            {tinyCount > 0 ? translate("，{{p0}} 个", { p0: tinyCount }) : ""}）
           </label>
 
           <div className="drawer-actions">
@@ -267,15 +267,13 @@ export function FilterBar({
                 onSortChange("default");
               }}
             >
-              清除条件
-            </button>
+              {" "}{translate("清除条件")}{" "}</button>
             <button
               type="button"
               className="btn"
               onClick={() => onDrawerOpenChange(false)}
             >
-              完成
-            </button>
+              {" "}{translate("完成")}{" "}</button>
           </div>
         </div>
       )}
@@ -286,13 +284,11 @@ export function FilterBar({
 export function FilterEmpty({ onClear }: { onClear: () => void }) {
   return (
     <div className="empty">
-      <div className="title">当前筛选下没有素材</div>
+      <div className="title">{translate("当前筛选下没有素材")}</div>
       <p className="desc">
-        尺寸 / 大小未知的条目不会被筛掉；空列表通常意味着阈值定得太高。
-      </p>
+        {" "}{translate("尺寸 / 大小未知的条目不会被筛掉；空列表通常意味着阈值定得太高。")}{" "}</p>
       <button type="button" className="btn btn-outline" onClick={onClear}>
-        清除筛选
-      </button>
+        {" "}{translate("清除筛选")}{" "}</button>
     </div>
   );
 }

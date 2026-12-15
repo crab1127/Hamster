@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
+import { useTranslation } from "@hdm/i18n/react";
 import { Button } from "@hdm/ui/components/button";
 import {
   ChevronDown,
@@ -15,7 +16,7 @@ import {
 } from "lucide-react";
 import { requestProbe } from "@/shared/client";
 import { formatDuration, hostOf } from "@/shared/media";
-import type { ProbeFormat, ProbeReply, ProbeResult } from "@/shared/messages";
+import type { ProbeFormat, ProbeResult } from "@/shared/messages";
 
 /**
  * 链接解析面板（迭代 23 / D-079）。
@@ -72,12 +73,6 @@ function isAudioOnly(format: ProbeFormat): boolean {
 /** 默认选最高画质；纯音频排在后面，用户要的话自己点。 */
 function bestSelector(result: ProbeResult): string {
   return sortFormats(result.formats)[0]?.selector ?? "";
-}
-
-function describeError(reply: Extract<ProbeReply, { ok: false }>): string {
-  return reply.code === "OFFLINE"
-    ? "未连接 MediaForge 服务端：先启动桌面版（或 pnpm dev:server）"
-    : `${reply.message}（${reply.code}）`;
 }
 
 /** 一条解析记录。`url` 即主键：同一地址重复解析只刷新这一条，不堆重复项。 */
@@ -144,6 +139,8 @@ interface ProbePanelProps {
 }
 
 export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy }: ProbePanelProps) {
+  const { t } = useTranslation("panel");
+  const { t: tc } = useTranslation();
   const { entries, expanded } = useSyncExternalStore(subscribeProbe, getProbeStore, getProbeStore);
   const [input, setInput] = useState("");
   /** 操作级提示（拖进来的不是链接、剪贴板为空）；单条解析的失败记在条目上。 */
@@ -202,7 +199,11 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
             return item;
           }
           if (!reply.ok) {
-            return { ...item, state: "error", error: describeError(reply) };
+            const error =
+              reply.code === "OFFLINE"
+                ? t("probe.offline")
+                : t("probe.errorWithCode", { message: reply.message, code: reply.code });
+            return { ...item, state: "error", error };
           }
           return {
             ...item,
@@ -213,7 +214,7 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
         }),
       }));
     },
-    [pageUrl],
+    [pageUrl, t],
   );
 
   const onDrop = useCallback(
@@ -223,13 +224,13 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
       setDragging(false);
       const url = readDroppedUrl(event.dataTransfer);
       if (url === null) {
-        setNotice("拖进来的不是 http(s) 链接");
+        setNotice(t("probe.notLink"));
         return;
       }
       setInput(url);
       void parse(url);
     },
-    [parse],
+    [parse, t],
   );
 
   /** 从剪贴板读一次（侧栏里 `navigator.clipboard.readText` 需要用户手势，这里就是手势）。 */
@@ -237,16 +238,16 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
     try {
       const text = (await navigator.clipboard.readText()).trim();
       if (text === "") {
-        setNotice("剪贴板是空的");
+        setNotice(t("probe.clipboardEmpty"));
         return;
       }
       setInput(text);
       await parse(text);
     } catch {
       // 没授权 / 非安全上下文：不报错，让用户手动粘贴。
-      setNotice("读不到剪贴板，直接在输入框里粘贴（Ctrl+V）即可");
+      setNotice(t("probe.clipboardUnavailable"));
     }
-  }, [parse]);
+  }, [parse, t]);
 
   const toggleEntry = useCallback((url: string) => {
     updateProbeStore((prev) => ({
@@ -323,7 +324,7 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
         <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center bg-primary/10 backdrop-blur-[1px]">
           <div className="rounded-lg border-2 border-dashed border-primary px-4 py-6 text-center">
             <Link2 className="mx-auto size-5 text-primary" />
-            <p className="mt-1 text-xs font-medium text-primary">松开即解析这个链接</p>
+            <p className="mt-1 text-xs font-medium text-primary">{t("probe.dropHint")}</p>
           </div>
         </div>
       )}
@@ -338,8 +339,8 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                 void parse(input);
               }
             }}
-            placeholder="粘贴视频页 / 图片直链，或直接把链接拖进侧栏"
-            aria-label="要解析的链接"
+            placeholder={t("probe.inputPlaceholder")}
+            aria-label={t("probe.inputAria")}
             spellCheck={false}
             className="min-w-0 flex-1 rounded-md border bg-background px-2 py-1 text-[11px] outline-none focus:border-primary"
           />
@@ -347,10 +348,10 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
             size="xs"
             onClick={() => void parse(input)}
             disabled={inputBusy || input.trim() === ""}
-            aria-label="解析链接"
+            aria-label={t("probe.parseAria")}
           >
             {inputBusy ? <Loader2 className="animate-spin" /> : null}
-            解析
+            {t("probe.parse")}
           </Button>
         </div>
 
@@ -367,15 +368,19 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
               void parse(pageUrl);
             }}
             disabled={pageUrl === "" || pageBusy}
-            title={pageUrl === "" ? "读不到当前标签页地址" : `解析 ${pageTitle || pageUrl}`}
-            aria-label="解析当前页面"
+            title={
+              pageUrl === ""
+                ? t("probe.noPageUrl")
+                : t("probe.parsePageTitle", { title: pageTitle || pageUrl })
+            }
+            aria-label={t("probe.parsePageAria")}
           >
             {pageBusy ? <Loader2 className="animate-spin" /> : <Link2 />}
-            解析本页
+            {t("probe.parsePage")}
           </Button>
           <Button variant="ghost" size="xs" onClick={() => void pasteFromClipboard()}>
             <ClipboardPaste />
-            从剪贴板
+            {t("probe.pasteClipboard")}
           </Button>
           {entries.length > 0 && (
             <Button
@@ -383,20 +388,22 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
               size="xs"
               className="ml-auto"
               onClick={clearAll}
-              title="清空解析记录（不影响已建的任务）"
+              title={t("probe.clearTitle")}
             >
               <Trash2 />
-              清空
+              {t("probe.clear")}
             </Button>
           )}
           {entries.length === 0 && (
-            <span className="ml-auto text-[10px] text-muted-foreground">服务端 yt-dlp</span>
+            <span className="ml-auto text-[10px] text-muted-foreground">
+              {t("probe.serverYtdlp")}
+            </span>
           )}
         </div>
 
         {pageUrl === "" && (
           <p className="text-[10px] leading-snug text-muted-foreground">
-            读不到当前标签页地址：只能粘贴或拖入链接。
+            {t("probe.noPageUrlHint")}
           </p>
         )}
       </div>
@@ -412,10 +419,9 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
         {entries.length === 0 && (
           <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
             <Link2 className="size-6 text-muted-foreground" />
-            <p className="text-xs font-medium">把链接拖进来，或点「解析本页」</p>
+            <p className="text-xs font-medium">{t("probe.emptyTitle")}</p>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              B 站 / YouTube 这类页面交给服务端的 yt-dlp 处理，图片直链走同步导入。
-              解析结果会列出可选格式，挑一个再下载；结果会一直留着，接着解析下一个不会清掉它。
+              {t("probe.emptyDesc")}
             </p>
           </div>
         )}
@@ -471,9 +477,9 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                         title={failed ? (entry.error ?? "") : entry.url}
                       >
                         {entry.state === "pending"
-                          ? "解析中…（视频页要跑一次 yt-dlp，通常几秒）"
+                          ? t("probe.pending")
                           : failed
-                            ? (entry.error ?? "解析失败")
+                            ? (entry.error ?? t("probe.parseFailed"))
                             : [
                                 result?.provider ?? hostOf(entry.url),
                                 result?.uploader,
@@ -481,10 +487,10 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                                   ? formatDuration(result.duration_ms / 1000)
                                   : null,
                                 result?.route === "import"
-                                  ? "图片"
+                                  ? t("probe.image")
                                   : formats.length > 0
-                                    ? `${formats.length} 个格式`
-                                    : "直链",
+                                    ? t("probe.formatsCount", { count: formats.length })
+                                    : t("probe.directLink"),
                               ]
                                 .filter((part): part is string => Boolean(part))
                                 .join(" · ")}
@@ -501,22 +507,27 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                   {open && result !== null && (
                     <div className="space-y-2 border-t p-2">
                       <p className="truncate text-[10px] text-muted-foreground" title={entry.url}>
-                        {result.cached ? "命中缓存" : `解析耗时 ${(result.elapsed_ms / 1000).toFixed(1)}s`}
-                        {result.is_playlist ? ` · 播放列表（${result.entry_count} 个）` : ""}
+                        {result.cached
+                          ? t("probe.cached")
+                          : t("probe.parseTime", {
+                              seconds: (result.elapsed_ms / 1000).toFixed(1),
+                            })}
+                        {result.is_playlist
+                          ? t("probe.playlistSuffix", { count: result.entry_count })
+                          : ""}
                         {` · ${hostOf(entry.url)}`}
                       </p>
 
                       {result.is_playlist && (
                         <p className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] leading-snug text-amber-700">
-                          这是一个播放列表。本轮只下载解析出的第一个条目（`--no-playlist`），
-                          要整批下载请到素材库的采集页粘贴合集地址。
+                          {t("probe.playlistNotice")}
                         </p>
                       )}
 
                       {formats.length > 0 && (
                         <div className="space-y-1">
                           <p className="text-[10px] font-medium text-muted-foreground">
-                            可选格式（{formats.length}）
+                            {t("probe.formatsTitle", { count: formats.length })}
                           </p>
                           <ul className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5">
                             {formats.map((format) => {
@@ -556,7 +567,7 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
 
                       {noFormats && (
                         <p className="rounded border bg-muted/40 px-2 py-1 text-[10px] leading-snug text-muted-foreground">
-                          这个地址没有列出可选格式（多为直链）。直接下载会走 yt-dlp 的默认选择器。
+                          {t("probe.noFormats")}
                         </p>
                       )}
 
@@ -566,19 +577,21 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                           size="sm"
                           onClick={() => download(entry)}
                           disabled={busy}
-                          aria-label="下载这个链接"
+                          aria-label={t("probe.downloadAria")}
                         >
                           <Download />
                           {result.route === "import"
-                            ? "导入这张图片"
-                            : `下载${entry.selector !== "" ? "选中格式" : "（默认画质）"}`}
+                            ? t("probe.importImage")
+                            : entry.selector !== ""
+                              ? t("probe.downloadSelected")
+                              : t("probe.downloadDefault")}
                         </Button>
                         <Button
                           variant="outline"
                           size="sm"
                           onClick={() => void parse(entry.url)}
-                          title="重新解析（服务端缓存 5 分钟，想拿最新格式就点这个）"
-                          aria-label="重新解析"
+                          title={t("probe.reparseTitle")}
+                          aria-label={t("probe.reparseAria")}
                         >
                           <RefreshCw />
                         </Button>
@@ -595,10 +608,10 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                         variant="outline"
                         size="xs"
                         onClick={() => void parse(entry.url)}
-                        aria-label="重试解析"
+                        aria-label={t("probe.retryAria")}
                       >
                         <RefreshCw />
-                        重试
+                        {tc("action.retry")}
                       </Button>
                     </div>
                   )}

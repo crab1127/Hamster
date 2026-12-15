@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { NavLink, useLocation, useNavigate } from "react-router-dom"
@@ -155,8 +156,7 @@ export function LibrarySidebar() {
           {({ isActive }) => (
             <>
               <LayoutGrid className={iconClass(isActive)} aria-hidden />
-              全部
-              {isActive && <span className="sr-only">（当前）</span>}
+              {" "}{translate("全部")}{" "}{isActive && <span className="sr-only">{translate("（当前）")}</span>}
             </>
           )}
         </NavLink>
@@ -168,8 +168,7 @@ export function LibrarySidebar() {
           {({ isActive }) => (
             <>
               <FileSearch className={iconClass(isActive)} aria-hidden />
-              未分类
-              {isActive && <span className="sr-only">（当前）</span>}
+              {" "}{translate("未分类")}{" "}{isActive && <span className="sr-only">{translate("（当前）")}</span>}
             </>
           )}
         </NavLink>
@@ -181,8 +180,7 @@ export function LibrarySidebar() {
           {({ isActive }) => (
             <>
               <Tags className={iconClass(isActive)} aria-hidden />
-              标签管理
-              {isActive && <span className="sr-only">（当前）</span>}
+              {" "}{translate("标签管理")}{" "}{isActive && <span className="sr-only">{translate("（当前）")}</span>}
             </>
           )}
         </NavLink>
@@ -194,8 +192,7 @@ export function LibrarySidebar() {
           {({ isActive }) => (
             <>
               <Trash2 className={iconClass(isActive)} aria-hidden />
-              回收站
-              {isActive && <span className="sr-only">（当前）</span>}
+              {" "}{translate("回收站")}{" "}{isActive && <span className="sr-only">{translate("（当前）")}</span>}
             </>
           )}
         </NavLink>
@@ -211,8 +208,8 @@ export function LibrarySidebar() {
         action={
           <button
             type="button"
-            aria-label="新建画布"
-            title="新建画布"
+            aria-label={translate("新建画布")}
+            title={translate("新建画布")}
             onClick={() => {
               setCreateName("")
               setCreateOpen(true)
@@ -224,8 +221,7 @@ export function LibrarySidebar() {
           </button>
         }
       >
-        画布
-      </SectionLabel>
+        {" "}{translate("画布")}{" "}</SectionLabel>
 
       {error && (
         <p className="shrink-0 px-3 pb-1 text-[11px] text-destructive">
@@ -236,13 +232,11 @@ export function LibrarySidebar() {
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
         {boards.isLoading && (
           <p className="px-2 py-1 text-[11px] text-muted-foreground">
-            加载画布…
-          </p>
+            {" "}{translate("加载画布…")}{" "}</p>
         )}
         {!boards.isLoading && items.length === 0 && (
           <p className="px-2 py-1 text-[11px] leading-4 text-muted-foreground">
-            还没有画布。点「+」新建，把素材摆上来，双击空白写卡片、拖节点圆点连线。
-          </p>
+            {" "}{translate("还没有画布。点「+」新建，把素材摆上来，双击空白写卡片、拖节点圆点连线。")}{" "}</p>
         )}
 
         {items.map((board) => {
@@ -252,7 +246,7 @@ export function LibrarySidebar() {
                 <input
                   autoFocus
                   value={draftName}
-                  aria-label="画布新名称"
+                  aria-label={translate("画布新名称")}
                   onChange={(event) => setDraftName(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -266,7 +260,7 @@ export function LibrarySidebar() {
                 />
                 <button
                   type="button"
-                  aria-label="确认重命名"
+                  aria-label={translate("确认重命名")}
                   onClick={submitRename}
                   className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
                 >
@@ -274,7 +268,7 @@ export function LibrarySidebar() {
                 </button>
                 <button
                   type="button"
-                  aria-label="取消重命名"
+                  aria-label={translate("取消重命名")}
                   onClick={() => setEditingId(null)}
                   className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
                 >
@@ -306,7 +300,7 @@ export function LibrarySidebar() {
               </NavLink>
               <button
                 type="button"
-                aria-label={`重命名画布 ${board.name}`}
+                aria-label={translate("重命名画布 {{p0}}", { p0: board.name })}
                 onClick={() => {
                   setEditingId(board.id)
                   setDraftName(board.name)
@@ -318,7 +312,7 @@ export function LibrarySidebar() {
               </button>
               <button
                 type="button"
-                aria-label={`删除画布 ${board.name}`}
+                aria-label={translate("删除画布 {{p0}}", { p0: board.name })}
                 onClick={() => setPendingDelete(board)}
                 className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive"
               >
@@ -332,16 +326,15 @@ export function LibrarySidebar() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>新建画布</DialogTitle>
+            <DialogTitle>{translate("新建画布")}</DialogTitle>
             <DialogDescription>
-              画布是自由摆放的节点板：双击空白写卡片、把素材放上来、拖节点连线，让关系看得见。
-            </DialogDescription>
+              {" "}{translate("画布是自由摆放的节点板：双击空白写卡片、把素材放上来、拖节点连线，让关系看得见。")}{" "}</DialogDescription>
           </DialogHeader>
           <input
             autoFocus
             value={createName}
-            placeholder="画布名称"
-            aria-label="画布名称"
+            placeholder={translate("画布名称")}
+            aria-label={translate("画布名称")}
             onChange={(event) => setCreateName(event.target.value)}
             onKeyDown={(event) => {
               if (
@@ -361,15 +354,13 @@ export function LibrarySidebar() {
               size="sm"
               onClick={() => setCreateOpen(false)}
             >
-              取消
-            </Button>
+              {" "}{translate("取消")}{" "}</Button>
             <Button
               size="sm"
               disabled={!createName.trim() || createMutation.isPending}
               onClick={() => createMutation.mutate(createName.trim())}
             >
-              创建
-            </Button>
+              {" "}{translate("创建")}{" "}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -385,14 +376,13 @@ export function LibrarySidebar() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              删除画布「{pendingDelete?.name}」？
+              {translate("删除画布「{{p0}}」？", { p0: pendingDelete?.name ?? "" })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              只删除画布本身和上面的连线，画布里的素材不会从库里删除。
-            </AlertDialogDescription>
+              {" "}{translate("只删除画布本身和上面的连线，画布里的素材不会从库里删除。")}{" "}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{translate("取消")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={deleteMutation.isPending}
@@ -402,8 +392,7 @@ export function LibrarySidebar() {
                 }
               }}
             >
-              删除
-            </AlertDialogAction>
+              {" "}{translate("删除")}{" "}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -1,4 +1,5 @@
 import { fileNameOf, kindFromUrl } from "@/shared/media";
+import { t } from "@/i18n/core";
 import { MESSAGE } from "@/shared/messages";
 import type { ClipExtractReply, RecentItem } from "@/shared/messages";
 import { createClip, createCollect, createLink, createText, importUrl } from "./api";
@@ -117,7 +118,10 @@ async function saveLink(url: string, title: string): Promise<void> {
     await bumpBadge(true);
     return;
   }
-  await pushRecent({ ...entry, detail: reply.data.deduped ? "已在素材库" : "已收藏链接" });
+  await pushRecent({
+    ...entry,
+    detail: reply.data.deduped ? t("recent.linkExists") : t("recent.linkSaved"),
+  });
   await bumpBadge(false);
 }
 
@@ -134,7 +138,10 @@ async function saveText(url: string, title: string, content: string): Promise<vo
     await bumpBadge(true);
     return;
   }
-  await pushRecent({ ...entry, detail: reply.data.deduped ? "这段已在素材库" : "已保存摘录" });
+  await pushRecent({
+    ...entry,
+    detail: reply.data.deduped ? t("recent.textExists") : t("recent.textSaved"),
+  });
   await bumpBadge(false);
 }
 
@@ -190,10 +197,10 @@ async function clipPage(tab: chrome.tabs.Tab | undefined, url: string, title: st
     label: extracted.result.title || title.trim() || fileNameOf(url),
     detail:
       images > 0
-        ? `已剪藏正文 · ${images} 张图本地化`
+        ? t("recent.clipWithImages", { count: images })
         : reply.data.deduped
-          ? "已更新剪藏正文"
-          : "已剪藏正文",
+          ? t("recent.clipUpdated")
+          : t("recent.clipSaved"),
   });
   await bumpBadge(false);
 }
@@ -211,7 +218,7 @@ async function saveShot(
   url: string,
   title: string,
 ): Promise<void> {
-  const label = kind === "page" ? "整页截图" : "区域截图";
+  const label = kind === "page" ? t("recent.shotPage") : t("recent.shotRegion");
   const key = `${recentKey(url, "image")}:shot:${kind}`;
   const entry = (status: RecentItem["status"], detail: string): RecentItem => ({
     key,
@@ -224,7 +231,7 @@ async function saveShot(
   });
 
   if (!tab?.id) {
-    await pushRecent(entry("error", "找不到当前标签页"));
+    await pushRecent(entry("error", t("recent.noTab")));
     await bumpBadge(true);
     return;
   }
@@ -235,7 +242,10 @@ async function saveShot(
       : await captureRegionShot(tab, url || tab.url, title || tab.title);
 
   if (!outcome.ok) {
-    if (outcome.error.includes("已取消") || outcome.error.includes("选区太小")) {
+    if (
+      outcome.error.includes(t("capture.cancelled")) ||
+      outcome.error.includes(t("capture.regionTooSmall"))
+    ) {
       return;
     }
     await pushRecent(entry("error", outcome.error));
@@ -243,12 +253,19 @@ async function saveShot(
     return;
   }
 
-  const parts = [outcome.frames > 1 ? `${outcome.frames} 屏拼接` : "已存入素材库"];
+  const parts = [
+    outcome.frames > 1
+      ? t("recent.framesJoined", { count: outcome.frames })
+      : t("recent.savedToLibrary"),
+  ];
   if (outcome.truncated) {
-    parts.push("页面过长，只截了前 30000px");
+    parts.push(t("recent.pageTooLong"));
   }
   await pushRecent(
-    entry(outcome.deduped ? "deduped" : "done", outcome.deduped ? "库里已有同一张截图" : parts.join(" · ")),
+    entry(
+      outcome.deduped ? "deduped" : "done",
+      outcome.deduped ? t("recent.shotExists") : parts.join(" · "),
+    ),
   );
   await bumpBadge(false);
 }
@@ -315,17 +332,17 @@ export async function performContextAction(
 export function registerContextMenus(): void {
   chrome.contextMenus.removeAll(() => {
     const entries: { id: string; title: string; contexts: MenuContexts }[] = [
-      { id: MENU.image, title: "收藏图片到 MediaForge", contexts: ["image"] },
+      { id: MENU.image, title: t("menu.saveImage"), contexts: ["image"] },
       // 网页上下文：剪藏是主入口（成功率高、能搜到正文），音视频下载只对特定站点有效，排后面。
-      { id: MENU.savePage, title: "剪藏本页内容到素材库", contexts: ["page"] },
+      { id: MENU.savePage, title: t("menu.savePage"), contexts: ["page"] },
       // 截图放在剪藏之后：整页截图要滚十几屏、约十秒，日常更常用的是存正文。
-      { id: MENU.shotPage, title: "整页截图存入素材库", contexts: ["page"] },
-      { id: MENU.shotRegion, title: "框选区域截图存入素材库", contexts: ["page"] },
-      { id: MENU.page, title: "下载本页音视频到 MediaForge", contexts: ["page"] },
-      { id: MENU.saveLink, title: "收藏此链接到素材库", contexts: ["link"] },
-      { id: MENU.link, title: "下载此链接的音视频到 MediaForge", contexts: ["link"] },
-      { id: MENU.media, title: "下载本页音视频到 MediaForge", contexts: ["video", "audio"] },
-      { id: MENU.saveText, title: "保存选中文本到素材库", contexts: ["selection"] },
+      { id: MENU.shotPage, title: t("menu.shotPage"), contexts: ["page"] },
+      { id: MENU.shotRegion, title: t("menu.shotRegion"), contexts: ["page"] },
+      { id: MENU.page, title: t("menu.collectPage"), contexts: ["page"] },
+      { id: MENU.saveLink, title: t("menu.saveLink"), contexts: ["link"] },
+      { id: MENU.link, title: t("menu.collectLink"), contexts: ["link"] },
+      { id: MENU.media, title: t("menu.collectMedia"), contexts: ["video", "audio"] },
+      { id: MENU.saveText, title: t("menu.saveText"), contexts: ["selection"] },
     ];
     for (const entry of entries) {
       chrome.contextMenus.create({ id: entry.id, title: entry.title, contexts: entry.contexts });

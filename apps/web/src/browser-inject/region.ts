@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 区域框选（视口 CSS 像素）。确认后 resolve，Esc/取消 reject。 */
 
 export interface CaptureRegion {
@@ -72,20 +73,20 @@ export function selectRegion(): Promise<CaptureRegion> {
 
     const confirmButton = document.createElement("button");
     confirmButton.type = "button";
-    confirmButton.textContent = "确认";
+    confirmButton.textContent = translate("确认");
     confirmButton.style.cssText =
       "padding:3px 12px;border:0;border-radius:9999px;background:#3b82f6;color:#fff;font:inherit;cursor:pointer;";
 
     const cancelButton = document.createElement("button");
     cancelButton.type = "button";
-    cancelButton.textContent = "取消";
+    cancelButton.textContent = translate("取消");
     cancelButton.style.cssText =
       "padding:3px 12px;border:0;border-radius:9999px;background:rgba(255,255,255,.14);color:#fff;font:inherit;cursor:pointer;";
 
     bar.append(sizeLabel, confirmButton, cancelButton);
 
     const hint = document.createElement("div");
-    hint.textContent = "拖框选择区域，松开后可调整 · Esc 取消";
+    hint.textContent = translate("拖框选择区域，松开后可调整 · Esc 取消");
     hint.style.cssText =
       "position:fixed;left:50%;top:16px;transform:translateX(-50%);padding:4px 10px;border-radius:9999px;background:rgba(15,23,42,0.85);color:#fff;font:12px/1.5 system-ui,sans-serif;pointer-events:none;";
 
@@ -115,7 +116,7 @@ export function selectRegion(): Promise<CaptureRegion> {
       overlay.style.background = "transparent";
       sizeLabel.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
       bar.style.display = "flex";
-      hint.textContent = "拖动框移动 · 把手改大小 · Enter 确认";
+      hint.textContent = translate("拖动框移动 · 把手改大小 · Enter 确认");
 
       const anchor: Record<string, [number, number]> = {
         nw: [rect.x, rect.y],
@@ -197,7 +198,7 @@ export function selectRegion(): Promise<CaptureRegion> {
 
     const confirm = () => {
       if (!rect || rect.width < 4 || rect.height < 4) {
-        hint.textContent = "选区太小，拖一个大一点的框";
+        hint.textContent = translate("选区太小，拖一个大一点的框");
         return;
       }
       const region: CaptureRegion = {
@@ -213,7 +214,7 @@ export function selectRegion(): Promise<CaptureRegion> {
 
     const cancel = () => {
       cleanup();
-      reject(new Error("已取消"));
+      reject(new Error(translate("已取消")));
     };
 
     function blockScroll(event: Event) {

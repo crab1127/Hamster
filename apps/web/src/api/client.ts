@@ -1,3 +1,4 @@
+import { i18n, translate } from "@/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/lib/env";
 import { libraryPrefix } from "@/store/libraryStore";
@@ -110,22 +111,28 @@ function buildQueryString(query?: Record<string, QueryValue>): string {
   return rendered ? `?${rendered}` : "";
 }
 
+/** 已知错误码优先用本地化文案；未知码保留服务端原始 message，避免丢掉排查信息。 */
+function localizedErrorMessage(code: string, fallback: string): string {
+  const key = `errors.${code}`;
+  return i18n.exists(key, { ns: "app" }) ? i18n.t(key, { ns: "app" }) : fallback;
+}
+
 async function toApiError(response: Response): Promise<ApiError> {
   let code = `HTTP_${response.status}`;
-  let message = `请求失败（${response.status}）`;
+  let message = translate("请求失败（{{p0}}）", { p0: response.status });
+  let serverMessage: string | undefined;
   let details: string | undefined;
   try {
     const payload = (await response.json()) as ErrorResponse;
     if (payload.error?.code) {
       code = payload.error.code;
     }
-    if (payload.error?.message) {
-      message = payload.error.message;
-    }
+    serverMessage = payload.error?.message;
     details = payload.error?.details;
   } catch {
     // 非 JSON 错误体（例如代理层 502），保留默认文案。
   }
+  message = localizedErrorMessage(code, serverMessage ?? message);
   return new ApiError(response.status, code, message, details);
 }
 

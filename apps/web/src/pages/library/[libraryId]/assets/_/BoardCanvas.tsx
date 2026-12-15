@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import {
   forwardRef,
   useCallback,
@@ -153,8 +154,8 @@ function TextCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
           <textarea
             autoFocus
             value={draft}
-            placeholder="写点什么…"
-            aria-label="节点内容"
+            placeholder={translate("写点什么…")}
+            aria-label={translate("节点内容")}
             onChange={(event) => setDraft(event.target.value)}
             onBlur={commit}
             onKeyDown={(event) => {
@@ -176,7 +177,7 @@ function TextCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
             }}
             className="h-full w-full cursor-text overflow-hidden whitespace-pre-wrap break-words px-2.5 py-2 text-[12px] leading-5"
           >
-            {text || <span className="text-muted-foreground/70">双击编辑…</span>}
+            {text || <span className="text-muted-foreground/70">{translate("双击编辑…")}</span>}
           </div>
         )}
       </NodeShell>
@@ -222,7 +223,7 @@ function FileCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
           className="shrink-0 truncate border-t border-border/60 px-2.5 py-1.5 text-[11px] leading-4"
           title={asset?.file_name}
         >
-          {asset?.file_name ?? "素材已删除"}
+          {asset?.file_name ?? translate("素材已删除")}
         </div>
       </NodeShell>
     </>
@@ -247,7 +248,7 @@ function LinkCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
           <div className="flex items-center gap-1.5">
             <Globe2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <span className="truncate text-[11px] font-medium" title={asset?.file_name}>
-              {asset?.file_name ?? "链接已删除"}
+              {asset?.file_name ?? translate("链接已删除")}
             </span>
           </div>
           <span className="truncate text-[10px] text-muted-foreground" title={asset?.source_url}>

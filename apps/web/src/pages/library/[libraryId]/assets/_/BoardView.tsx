@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -43,19 +44,19 @@ function nodeIcon(node: BoardNodeDTO) {
 function nodeTitle(node: BoardNodeDTO): string {
   if (node.type === "text") {
     const text = (node.text ?? "").trim();
-    return text.length > 0 ? text : "空白卡片";
+    return text.length > 0 ? text : translate("空白卡片");
   }
   if (node.type === "group") {
-    return node.text?.trim() || "分组";
+    return node.text?.trim() || translate("分组");
   }
-  return node.asset?.file_name ?? "素材已删除";
+  return node.asset?.file_name ?? translate("素材已删除");
 }
 
 function nodeSubtitle(node: BoardNodeDTO): string {
-  if (node.type === "text") return "文本卡片";
-  if (node.type === "group") return "分组";
-  if (node.type === "link") return "链接";
-  return node.asset?.extension ?? "文件";
+  if (node.type === "text") return translate("文本卡片");
+  if (node.type === "group") return translate("分组");
+  if (node.type === "link") return translate("链接");
+  return node.asset?.extension ?? translate("文件");
 }
 
 /** 列表视图：画布的「目录」，快速定位与删除，不承担排序编辑。 */
@@ -71,7 +72,7 @@ function BoardListView({
   if (nodes.length === 0) {
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-xs text-muted-foreground">画布还是空的。</p>
+        <p className="text-xs text-muted-foreground">{translate("画布还是空的。")}</p>
       </div>
     );
   }
@@ -106,7 +107,7 @@ function BoardListView({
             </div>
             <button
               type="button"
-              aria-label={`删除节点 ${nodeTitle(node)}`}
+              aria-label={translate("删除节点 {{p0}}", { p0: nodeTitle(node) })}
               onClick={() => onRemove(node.id)}
               className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
             >
@@ -228,8 +229,7 @@ export function BoardView({ boardId }: BoardViewProps) {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden />
-        加载画布…
-      </div>
+        {" "}{translate("加载画布…")}{" "}</div>
     );
   }
 
@@ -237,11 +237,10 @@ export function BoardView({ boardId }: BoardViewProps) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3">
         <p className="text-xs text-destructive">
-          {describeError(detailQuery.error) || "画布不存在"}
+          {describeError(detailQuery.error) || translate("画布不存在")}
         </p>
         <Button variant="outline" size="sm" onClick={() => navigate(paths.root)}>
-          返回素材库
-        </Button>
+          {" "}{translate("返回素材库")}{" "}</Button>
       </div>
     );
   }
@@ -254,8 +253,8 @@ export function BoardView({ boardId }: BoardViewProps) {
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="返回素材库"
-          title="返回素材库"
+          aria-label={translate("返回素材库")}
+          title={translate("返回素材库")}
           onClick={() => navigate(paths.root)}
         >
           <ArrowLeft className="size-4" aria-hidden />
@@ -266,7 +265,7 @@ export function BoardView({ boardId }: BoardViewProps) {
             <input
               autoFocus
               value={draftName}
-              aria-label="画布名称"
+              aria-label={translate("画布名称")}
               onChange={(event) => setDraftName(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && draftName.trim()) {
@@ -284,17 +283,15 @@ export function BoardView({ boardId }: BoardViewProps) {
               disabled={!draftName.trim() || renameMutation.isPending}
               onClick={() => renameMutation.mutate(draftName.trim())}
             >
-              保存
-            </Button>
+              {" "}{translate("保存")}{" "}</Button>
             <Button variant="ghost" size="sm" className="h-7" onClick={() => setRenaming(false)}>
-              取消
-            </Button>
+              {" "}{translate("取消")}{" "}</Button>
           </div>
         ) : (
           <button
             type="button"
             className="group flex min-w-0 items-center gap-1.5"
-            title="点击重命名"
+            title={translate("点击重命名")}
             onClick={() => {
               setDraftName(board.name);
               setRenaming(true);
@@ -308,19 +305,19 @@ export function BoardView({ boardId }: BoardViewProps) {
           </button>
         )}
 
-        <span className="text-[11px] text-muted-foreground">{board.item_count} 个节点</span>
+        <span className="text-[11px] text-muted-foreground">{board.item_count} {" "}{translate("个节点")}</span>
 
         <div className="ml-auto flex items-center gap-2">
           <div
             className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5"
             role="group"
-            aria-label="视图切换"
+            aria-label={translate("视图切换")}
           >
             <button
               type="button"
-              aria-label="画布视图"
+              aria-label={translate("画布视图")}
               aria-pressed={mode === "canvas"}
-              title="画布视图"
+              title={translate("画布视图")}
               onClick={() => setMode("canvas")}
               className={`flex size-7 items-center justify-center rounded-md transition-colors ${
                 mode === "canvas"
@@ -332,9 +329,9 @@ export function BoardView({ boardId }: BoardViewProps) {
             </button>
             <button
               type="button"
-              aria-label="列表视图"
+              aria-label={translate("列表视图")}
               aria-pressed={mode === "list"}
-              title="列表视图"
+              title={translate("列表视图")}
               onClick={() => setMode("list")}
               className={`flex size-7 items-center justify-center rounded-md transition-colors ${
                 mode === "list"
@@ -349,7 +346,7 @@ export function BoardView({ boardId }: BoardViewProps) {
           <Button
             variant="outline"
             size="sm"
-            title="在视口中央新建一张文本卡片"
+            title={translate("在视口中央新建一张文本卡片")}
             disabled={createTextMutation.isPending}
             onClick={() => {
               const position = canvasRef.current?.textPosition() ?? { x: 80, y: 80 };
@@ -357,12 +354,10 @@ export function BoardView({ boardId }: BoardViewProps) {
             }}
           >
             <Plus className="size-3.5" aria-hidden />
-            卡片
-          </Button>
+            {" "}{translate("卡片")}{" "}</Button>
 
           <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>
-            添加素材
-          </Button>
+            {" "}{translate("添加素材")}{" "}</Button>
         </div>
       </header>
 
@@ -371,7 +366,7 @@ export function BoardView({ boardId }: BoardViewProps) {
           <span className="min-w-0 flex-1">{error}</span>
           <button
             type="button"
-            aria-label="关闭提示"
+            aria-label={translate("关闭提示")}
             onClick={() => setError(null)}
             className="shrink-0 opacity-70 hover:opacity-100"
           >
@@ -407,10 +402,9 @@ export function BoardView({ boardId }: BoardViewProps) {
             {detail.nodes.length === 0 && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div className="rounded-lg border border-dashed border-border/80 bg-background/70 px-4 py-3 text-center">
-                  <p className="text-xs font-medium">双击空白处写一张卡片</p>
+                  <p className="text-xs font-medium">{translate("双击空白处写一张卡片")}</p>
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    也可以点「添加素材」把已有素材放上来，再拖节点边缘的圆点连线。
-                  </p>
+                    {" "}{translate("也可以点「添加素材」把已有素材放上来，再拖节点边缘的圆点连线。")}{" "}</p>
                 </div>
               </div>
             )}

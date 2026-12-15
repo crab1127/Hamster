@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { emit } from "./bridge";
 import { extractClip } from "./clip";
 import {
@@ -42,7 +43,7 @@ async function handleRpc(msg: RpcMsg): Promise<unknown> {
     case "extractClip":
       return extractClip();
     default:
-      throw new Error(`未知操作：${msg.op}`);
+      throw new Error(translate("未知操作：{{p0}}", { p0: msg.op }));
   }
 }
 

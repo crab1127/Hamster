@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { toast } from "@hdm/ui/components/toast";
@@ -29,7 +30,7 @@ function describePaths(paths: string[]): string {
     return "";
   }
   const listed = paths.slice(0, MAX_LISTED).map(baseName).join("、");
-  return paths.length > MAX_LISTED ? `${listed} 等 ${paths.length} 项` : listed;
+  return paths.length > MAX_LISTED ? translate("{{p0}} 等 {{p1}} 项", { p0: listed, p1: paths.length }) : listed;
 }
 
 /**
@@ -79,8 +80,8 @@ export function useFileDrop(): UseFileDropResult {
       lastDropRef.current = now;
       if (scanningRef.current) {
         toast.add({
-          title: "已有扫描在进行中",
-          description: "等当前扫描结束后再拖入",
+          title: translate("已有扫描在进行中"),
+          description: translate("等当前扫描结束后再拖入"),
           type: "error",
         });
         return;
@@ -126,7 +127,7 @@ export function useFileDrop(): UseFileDropResult {
         }
       })
       .catch((error: unknown) => {
-        console.warn("订阅文件拖拽失败", error);
+        console.warn(translate("订阅文件拖拽失败"), error);
       });
 
     return () => {
@@ -182,8 +183,8 @@ export function useFileDrop(): UseFileDropResult {
       event.preventDefault();
       reset();
       toast.add({
-        title: "浏览器预览读不到本地文件路径",
-        description: "拖拽添加需要桌面端运行；网页里请在左侧边栏添加监控文件夹",
+        title: translate("浏览器预览读不到本地文件路径"),
+        description: translate("拖拽添加需要桌面端运行；网页里请在左侧边栏添加监控文件夹"),
         type: "error",
       });
     };

@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -83,8 +84,8 @@ export function WatchRootsSettings() {
       setPathInput("");
       await refresh();
       toast.add({
-        title: added > 0 ? `已登记 ${added} 个监控目录` : "这些目录已在监控中",
-        description: added > 0 ? "watcher 会持续跟踪；存量文件请到库内扫描一次" : undefined,
+        title: added > 0 ? translate("已登记 {{p0}} 个监控目录", { p0: added }) : translate("这些目录已在监控中"),
+        description: added > 0 ? translate("watcher 会持续跟踪；存量文件请到库内扫描一次") : undefined,
         type: "success",
       });
     } catch (cause) {
@@ -98,7 +99,7 @@ export function WatchRootsSettings() {
     if (!selectedId) {
       return;
     }
-    if (!window.confirm(`移除监控目录「${root.path}」？\n只停止跟踪，不会删除已入库的素材或磁盘文件。`)) {
+    if (!window.confirm(translate("移除监控目录「{{p0}}」？\n只停止跟踪，不会删除已入库的素材或磁盘文件。", { p0: root.path }))) {
       return;
     }
     setBusy(true);
@@ -106,7 +107,7 @@ export function WatchRootsSettings() {
     try {
       await watchRootsApi.forLibrary(selectedId).remove(root.id);
       await refresh();
-      toast.add({ title: "已移除监控目录", type: "success" });
+      toast.add({ title: translate("已移除监控目录"), type: "success" });
     } catch (cause) {
       setError(describeError(cause));
     } finally {
@@ -118,16 +119,13 @@ export function WatchRootsSettings() {
     <div className="space-y-6 px-5 py-5">
       <section className="space-y-3">
         <div>
-          <p className="text-xs font-medium text-foreground">监控目录</p>
+          <p className="text-xs font-medium text-foreground">{translate("监控目录")}</p>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            登记后 watcher 会持续跟踪目录里的新增与改动并自动入库。不能监控库根目录本身；
-            存量文件的首次扫描仍需到库内触发一次。
-          </p>
+            {" "}{translate("登记后 watcher 会持续跟踪目录里的新增与改动并自动入库。不能监控库根目录本身； 存量文件的首次扫描仍需到库内触发一次。")}{" "}</p>
         </div>
 
         <label className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-          要管理的库
-          <select
+          {" "}{translate("要管理的库")}{" "}<select
             value={selectedId}
             onChange={(event) => {
               setSelectedId(event.target.value);
@@ -135,11 +133,11 @@ export function WatchRootsSettings() {
             }}
             className="h-8 max-w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:border-ring"
           >
-            {libraries.length === 0 && <option value="">暂无资源库</option>}
+            {libraries.length === 0 && <option value="">{translate("暂无资源库")}</option>}
             {libraries.map((library) => (
               <option key={library.id} value={library.id}>
                 {library.name}
-                {library.current ? "（默认）" : ""}
+                {library.current ? translate("（默认）") : ""}
               </option>
             ))}
           </select>
@@ -151,7 +149,7 @@ export function WatchRootsSettings() {
         </label>
 
         {librariesQuery.isError && (
-          <p className="text-[11px] text-destructive">读取资源库失败：{describeError(librariesQuery.error)}</p>
+          <p className="text-[11px] text-destructive">{translate("读取资源库失败：")}{describeError(librariesQuery.error)}</p>
         )}
 
         <div className="space-y-2 rounded-xl border border-border/70 bg-card px-3.5 py-3 shadow-sm">
@@ -159,7 +157,7 @@ export function WatchRootsSettings() {
             <input
               value={pathInput}
               onChange={(event) => setPathInput(event.target.value)}
-              placeholder="目录绝对路径，或用右侧按钮选择"
+              placeholder={translate("目录绝对路径，或用右侧按钮选择")}
               spellCheck={false}
               className="h-8 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 font-mono text-[11px] outline-none focus-visible:border-ring"
             />
@@ -167,7 +165,7 @@ export function WatchRootsSettings() {
               size="sm"
               variant="outline"
               disabled={!desktop || busy}
-              title={desktop ? "选择文件夹" : "浏览器模式没有目录选择框"}
+              title={desktop ? translate("选择文件夹") : translate("浏览器模式没有目录选择框")}
               onClick={async () => {
                 const picked = await pickAssets("folders");
                 if (picked.length > 0) {
@@ -176,16 +174,14 @@ export function WatchRootsSettings() {
               }}
             >
               <FolderPlus className="size-3.5" aria-hidden />
-              选择
-            </Button>
+              {" "}{translate("选择")}{" "}</Button>
             <Button
               size="sm"
               disabled={!selectedId || busy || !pathInput.trim()}
               onClick={() => void addRoots([pathInput.trim()])}
             >
               {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
-              添加
-            </Button>
+              {" "}{translate("添加")}{" "}</Button>
           </div>
           <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
             <input
@@ -194,17 +190,16 @@ export function WatchRootsSettings() {
               onChange={(event) => setRecursive(event.target.checked)}
               className="size-3.5"
             />
-            包含子目录（递归监控）
-          </label>
+            {" "}{translate("包含子目录（递归监控）")}{" "}</label>
         </div>
 
         {error && <p className="text-[11px] text-destructive">{error}</p>}
 
         {rootsQuery.isError && (
-          <p className="text-[11px] text-destructive">读取监控目录失败：{describeError(rootsQuery.error)}</p>
+          <p className="text-[11px] text-destructive">{translate("读取监控目录失败：")}{describeError(rootsQuery.error)}</p>
         )}
         {rootsQuery.isPending && selectedId && (
-          <p className="text-[11px] text-muted-foreground">正在读取监控目录…</p>
+          <p className="text-[11px] text-muted-foreground">{translate("正在读取监控目录…")}</p>
         )}
 
         {selectedId && roots.length > 0 && (
@@ -220,13 +215,13 @@ export function WatchRootsSettings() {
                     {root.path}
                   </p>
                   <p className="mt-0.5 text-[10px] text-muted-foreground">
-                    {root.recursive ? "含子目录" : "仅本层"}
+                    {root.recursive ? translate("含子目录") : translate("仅本层")}
                   </p>
                 </div>
                 <Button
                   size="sm"
                   variant="ghost"
-                  title="移除监控"
+                  title={translate("移除监控")}
                   disabled={busy}
                   onClick={() => void removeRoot(root)}
                 >
@@ -237,7 +232,7 @@ export function WatchRootsSettings() {
           </ul>
         )}
         {selectedId && !rootsQuery.isPending && roots.length === 0 && !rootsQuery.isError && (
-          <p className="text-[11px] text-muted-foreground">这个库还没有监控目录。</p>
+          <p className="text-[11px] text-muted-foreground">{translate("这个库还没有监控目录。")}</p>
         )}
       </section>
 
@@ -246,8 +241,7 @@ export function WatchRootsSettings() {
           to={`/library/${encodeURIComponent(selected.id)}/assets`}
           className="inline-block text-[11px] text-primary hover:underline"
         >
-          打开「{selected.name}」触发首次扫描 →
-        </Link>
+          {" "}{translate("打开「")}{selected.name}{translate("」触发首次扫描 →")}{" "}</Link>
       )}
     </div>
   );

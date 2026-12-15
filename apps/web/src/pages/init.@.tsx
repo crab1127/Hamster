@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState, type ReactNode } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import {
@@ -62,7 +63,7 @@ export default function Init() {
   if (query.isPending) {
     return (
       <Shell>
-        <LibrarySplash message="正在检查资源库…" />
+        <LibrarySplash message={translate("正在检查资源库…")} />
       </Shell>
     );
   }
@@ -72,13 +73,12 @@ export default function Init() {
     return (
       <Shell>
         <div className="w-full max-w-sm text-center">
-          <p className="text-[13px] font-medium text-foreground">读不到资源库列表</p>
+          <p className="text-[13px] font-medium text-foreground">{translate("读不到资源库列表")}</p>
           <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
             {describeError(query.error)}
           </p>
           <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-            桌面端会自动拉起服务；浏览器模式请确认 API 地址是否正确。
-          </p>
+            {" "}{translate("桌面端会自动拉起服务；浏览器模式请确认 API 地址是否正确。")}{" "}</p>
           <Button
             variant="outline"
             size="sm"
@@ -86,8 +86,7 @@ export default function Init() {
             onClick={() => void rootQueryClient.invalidateQueries({ queryKey: ["libraries"] })}
           >
             <RefreshCw className="mr-1.5 size-3.5" aria-hidden />
-            重试
-          </Button>
+            {" "}{translate("重试")}{" "}</Button>
         </div>
       </Shell>
     );
@@ -105,25 +104,23 @@ export default function Init() {
           <Database className="size-5" aria-hidden />
         </div>
 
-        <h1 className="mt-4 text-[17px] font-semibold text-foreground">添加你的第一个资源库</h1>
+        <h1 className="mt-4 text-[17px] font-semibold text-foreground">{translate("添加你的第一个资源库")}</h1>
         <p className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
-          资源库就是一个目录：数据库、缩略图与托管素材都在里面。整个目录拷走或同步到别的机器，库就能跟着走。
-        </p>
+          {" "}{translate("资源库就是一个目录：数据库、缩略图与托管素材都在里面。整个目录拷走或同步到别的机器，库就能跟着走。")}{" "}</p>
 
         <label
           className="mt-5 block text-[11px] font-medium text-muted-foreground"
           htmlFor="library-name"
         >
-          库名称
-        </label>
+          {" "}{translate("库名称")}{" "}</label>
         <input
           id="library-name"
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder="例如 工作素材"
+          placeholder={translate("例如 工作素材")}
           className="mt-1.5 h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-[13px] text-foreground outline-none focus-visible:border-ring"
         />
-        <p className="mt-1 text-[11px] text-muted-foreground">留空就用目录名。</p>
+        <p className="mt-1 text-[11px] text-muted-foreground">{translate("留空就用目录名。")}</p>
 
         {error && <p className="mt-3 text-[11px] text-destructive">{error}</p>}
 
@@ -137,17 +134,15 @@ export default function Init() {
           ) : (
             <FolderPlus className="mr-1.5 size-3.5" aria-hidden />
           )}
-          选择目录并创建
-        </Button>
+          {" "}{translate("选择目录并创建")}{" "}</Button>
 
         <div className="my-4 h-px bg-border" aria-hidden />
 
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[12px] font-medium text-foreground">已经有一个资源库目录？</p>
+            <p className="text-[12px] font-medium text-foreground">{translate("已经有一个资源库目录？")}</p>
             <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-              直接选它即可：会读回原本的库名与内容，不会覆盖。这里不用填名称。
-            </p>
+              {" "}{translate("直接选它即可：会读回原本的库名与内容，不会覆盖。这里不用填名称。")}{" "}</p>
           </div>
           <Button
             variant="outline"
@@ -161,14 +156,12 @@ export default function Init() {
             ) : (
               <FolderInput className="mr-1.5 size-3.5" aria-hidden />
             )}
-            导入
-          </Button>
+            {" "}{translate("导入")}{" "}</Button>
         </div>
 
         {!desktop && (
           <p className="mt-4 rounded-lg bg-muted/50 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
-            浏览器模式没有目录选择框。请在桌面端建库，建好后这里会自动列出来。
-          </p>
+            {" "}{translate("浏览器模式没有目录选择框。请在桌面端建库，建好后这里会自动列出来。")}{" "}</p>
         )}
       </div>
     </Shell>

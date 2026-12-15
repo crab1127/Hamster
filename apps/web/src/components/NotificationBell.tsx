@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { Bell } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import { useNotificationBadge } from "@/pages/notifications/_/useNotifications";
@@ -13,8 +14,8 @@ export function NotificationBell() {
   return (
     <NavLink
       to="/notifications"
-      title="通知"
-      aria-label={badge ? `通知，${badge} 条未读` : "通知"}
+      title={translate("通知")}
+      aria-label={badge ? translate("通知，{{p0}} 条未读", { p0: badge }) : translate("通知")}
       className={({ isActive }) =>
         "relative flex h-9 w-9 items-center justify-center text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground " +
         (isActive ? "text-primary" : "")

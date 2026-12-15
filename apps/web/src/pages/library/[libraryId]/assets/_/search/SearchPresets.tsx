@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useMemo, useState } from "react";
 import { Bookmark, Pencil, Plus, Settings2, Trash2, X } from "lucide-react";
 import {
@@ -67,8 +68,8 @@ export function SearchPresets({
   const beginSave = () => {
     if (!canSave) {
       toast.add({
-        title: "当前没有可保存的搜索条件",
-        description: "先输入关键词或设置筛选，再保存为预设。",
+        title: translate("当前没有可保存的搜索条件"),
+        description: translate("先输入关键词或设置筛选，再保存为预设。"),
         type: "info",
       });
       return;
@@ -76,7 +77,7 @@ export function SearchPresets({
     const hint =
       filter.query.trim() ||
       (filter.tags.length > 0 ? filter.tags.join(" · ") : "") ||
-      (filter.searchMode === "subtitle" ? "字幕搜索" : "组合搜索");
+      (filter.searchMode === "subtitle" ? translate("字幕搜索") : translate("组合搜索"));
     setDraftName(hint.slice(0, 32));
     setNaming(true);
     setManaging(false);
@@ -84,16 +85,16 @@ export function SearchPresets({
 
   const confirmSave = () => {
     const preset = save(libraryId, {
-      name: draftName.trim() || "未命名预设",
+      name: draftName.trim() || translate("未命名预设"),
       filter,
       sort,
       order,
     });
     if (!preset) {
-      toast.add({ title: "保存失败", type: "error" });
+      toast.add({ title: translate("保存失败"), type: "error" });
       return;
     }
-    toast.add({ title: "已保存搜索预设", description: preset.name, type: "success" });
+    toast.add({ title: translate("已保存搜索预设"), description: preset.name, type: "success" });
     setNaming(false);
     setDraftName("");
   };
@@ -118,8 +119,8 @@ export function SearchPresets({
       }}
     >
       <PopoverTrigger
-        aria-label="搜索预设"
-        title="搜索预设"
+        aria-label={translate("搜索预设")}
+        title={translate("搜索预设")}
         className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       >
         <Bookmark className="size-3.5" aria-hidden />
@@ -127,11 +128,11 @@ export function SearchPresets({
       <PopoverContent align="end" className="w-72 gap-0 p-0">
         <PopoverHeader className="flex flex-row items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <PopoverTitle className="text-[13px]">
-            {managing ? "管理搜索预设" : naming ? "保存当前搜索" : "搜索预设"}
+            {managing ? translate("管理搜索预设") : naming ? translate("保存当前搜索") : translate("搜索预设")}
           </PopoverTitle>
           <button
             type="button"
-            aria-label="关闭"
+            aria-label={translate("关闭")}
             onClick={() => setOpen(false)}
             className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
           >
@@ -144,8 +145,8 @@ export function SearchPresets({
             <Input
               autoFocus
               value={draftName}
-              placeholder="预设名称"
-              aria-label="预设名称"
+              placeholder={translate("预设名称")}
+              aria-label={translate("预设名称")}
               onChange={(event) => setDraftName(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
@@ -157,17 +158,15 @@ export function SearchPresets({
             />
             <div className="flex justify-end gap-1.5">
               <Button variant="ghost" size="sm" onClick={() => setNaming(false)}>
-                取消
-              </Button>
+                {" "}{translate("取消")}{" "}</Button>
               <Button size="sm" onClick={confirmSave}>
-                保存
-              </Button>
+                {" "}{translate("保存")}{" "}</Button>
             </div>
           </div>
         ) : managing ? (
           <div className="flex max-h-64 flex-col">
             {presets.length === 0 ? (
-              <p className="px-3 py-8 text-center text-[12px] text-muted-foreground">暂无预设</p>
+              <p className="px-3 py-8 text-center text-[12px] text-muted-foreground">{translate("暂无预设")}</p>
             ) : (
               <ul className="overflow-y-auto py-1">
                 {presets.map((preset) => (
@@ -179,7 +178,7 @@ export function SearchPresets({
                       <Input
                         autoFocus
                         value={editName}
-                        aria-label="重命名预设"
+                        aria-label={translate("重命名预设")}
                         onChange={(event) => setEditName(event.target.value)}
                         onKeyDown={(event) => {
                           if (event.key === "Enter") {
@@ -198,8 +197,8 @@ export function SearchPresets({
                     )}
                     <button
                       type="button"
-                      aria-label={`重命名 ${preset.name}`}
-                      title="重命名"
+                      aria-label={translate("重命名 {{p0}}", { p0: preset.name })}
+                      title={translate("重命名")}
                       onClick={() => startRename(preset)}
                       className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
                     >
@@ -207,8 +206,8 @@ export function SearchPresets({
                     </button>
                     <button
                       type="button"
-                      aria-label={`删除 ${preset.name}`}
-                      title="删除"
+                      aria-label={translate("删除 {{p0}}", { p0: preset.name })}
+                      title={translate("删除")}
                       onClick={() => remove(libraryId, preset.id)}
                       className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                     >
@@ -220,15 +219,14 @@ export function SearchPresets({
             )}
             <div className="border-t border-border p-2">
               <Button variant="ghost" size="sm" className="w-full" onClick={() => setManaging(false)}>
-                返回
-              </Button>
+                {" "}{translate("返回")}{" "}</Button>
             </div>
           </div>
         ) : (
           <>
             <div className="max-h-56 overflow-y-auto">
               {presets.length === 0 ? (
-                <p className="px-3 py-8 text-center text-[12px] text-muted-foreground">暂无预设</p>
+                <p className="px-3 py-8 text-center text-[12px] text-muted-foreground">{translate("暂无预设")}</p>
               ) : (
                 <ul className="py-1">
                   {presets.map((preset) => (
@@ -255,16 +253,14 @@ export function SearchPresets({
                 className="flex items-center gap-2 px-3 py-2.5 text-left text-[12px] transition-colors hover:bg-muted/70"
               >
                 <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                保存当前搜索
-              </button>
+                {" "}{translate("保存当前搜索")}{" "}</button>
               <button
                 type="button"
                 onClick={() => setManaging(true)}
                 className="flex items-center gap-2 px-3 py-2.5 text-left text-[12px] transition-colors hover:bg-muted/70"
               >
                 <Settings2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                管理搜索预设
-              </button>
+                {" "}{translate("管理搜索预设")}{" "}</button>
             </div>
           </>
         )}

@@ -1,4 +1,5 @@
 import { MESSAGE } from "./messages";
+import { t } from "@/i18n/core";
 import type {
   ApiReply,
   CollectCreateReply,
@@ -42,7 +43,7 @@ export async function requestHealth(force = false): Promise<HealthReply> {
   try {
     const reply = await chrome.runtime.sendMessage({ type: MESSAGE.health, force });
     if (!isReply(reply)) {
-      return { ok: false, error: "后台没有回包（service worker 可能正在启动）", tried: [] };
+      return { ok: false, error: t("client.noBackgroundReply"), tried: [] };
     }
     return reply as HealthReply;
   } catch (error) {
@@ -79,10 +80,10 @@ function errorText(error: unknown): string {
 function describeSendError(error: unknown): string {
   const message = errorText(error);
   if (NO_RECEIVER.test(message)) {
-    return "当前页面没有可用的内容脚本（浏览器内部页、扩展商店或 PDF 预览不支持嗅探）";
+    return t("client.noReceiver");
   }
   if (PORT_CLOSED.test(message)) {
-    return "页面脚本没有响应（可能正在跳转），点刷新重试";
+    return t("client.portClosed");
   }
   return message;
 }
@@ -129,7 +130,8 @@ export async function requestSniff(tabId: number): Promise<SniffReply> {
           return reply as SniffReply;
         }
         // 监听器在但没人回包：等于这一页的脚本已经死了，刷新页面才能恢复。
-        lastError = new Error("页面脚本没有回包");
+        const NO_REPLY = "__MEDIAFORGE_NO_REPLY__";
+        lastError = new Error(NO_REPLY);
         if (attempt === 0) {
           await new Promise((resolve) => setTimeout(resolve, 400));
           continue;
@@ -146,10 +148,10 @@ export async function requestSniff(tabId: number): Promise<SniffReply> {
     }
 
     const message = errorText(lastError);
-    if (message === "页面脚本没有回包") {
+    if (message === "__MEDIAFORGE_NO_REPLY__") {
       return {
         ok: false,
-        error: "页面脚本没有回包：扩展更新后这一页的旧脚本会失效，点「刷新页面」即可恢复",
+        error: t("client.noScriptReply"),
       };
     }
     return { ok: false, error: describeSendError(lastError) };
@@ -157,7 +159,7 @@ export async function requestSniff(tabId: number): Promise<SniffReply> {
 
   return withTimeout(task, SNIFF_TIMEOUT_MS, () => ({
     ok: false,
-    error: "页面脚本没有响应：扩展更新后这一页的旧脚本会失效，刷新页面即可恢复",
+    error: t("client.noScriptResponse"),
   }));
 }
 
@@ -175,7 +177,7 @@ export async function requestNetwork(tabId: number): Promise<NetworkReply> {
         tabId,
       });
       if (!isReply(reply)) {
-        return { ok: false, error: "后台没有回包（service worker 可能正在启动）" };
+        return { ok: false, error: t("client.noBackgroundReply") };
       }
       return reply as NetworkReply;
     } catch (error) {
@@ -185,7 +187,7 @@ export async function requestNetwork(tabId: number): Promise<NetworkReply> {
 
   return withTimeout(task, NETWORK_TIMEOUT_MS, () => ({
     ok: false,
-    error: "后台没有响应（service worker 可能正在启动），稍后点刷新重试",
+    error: t("client.noBackgroundResponse"),
   }));
 }
 
@@ -200,7 +202,7 @@ async function callBackend<T>(message: Record<string, unknown>): Promise<ApiRepl
     const reply = await chrome.runtime.sendMessage(message);
     // 同上：没有回包时 `sendMessage` 给的是 `undefined`，不能直接当 `ApiReply` 用。
     if (!isReply(reply)) {
-      return { ok: false, code: "NETWORK", message: "后台没有回包", status: null };
+      return { ok: false, code: "NETWORK", message: t("client.emptyBackendReply"), status: null };
     }
     return reply as ApiReply<T>;
   } catch (error) {

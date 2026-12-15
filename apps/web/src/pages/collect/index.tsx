@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { ModuleHeader } from "@/components";
 import { CollectView } from "./_/CollectView";
 
@@ -5,7 +6,7 @@ import { CollectView } from "./_/CollectView";
 export default function CollectPage() {
   return (
     <>
-      <ModuleHeader title="采集器" />
+      <ModuleHeader title={translate("采集器")} />
       <CollectView />
     </>
   );

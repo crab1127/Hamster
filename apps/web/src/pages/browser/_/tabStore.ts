@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 浏览器模块内 Tab 状态（首页 / 网页）。 */
 
 import { create } from "zustand";
@@ -56,7 +57,7 @@ function titleFromUrl(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, "") || url;
   } catch {
-    return url.slice(0, 40) || "新标签页";
+    return url.slice(0, 40) || translate("新标签页");
   }
 }
 
@@ -73,7 +74,7 @@ function makeHomeTab(): BrowserTab {
   return {
     id: newId("home"),
     kind: "home",
-    title: "首页",
+    title: translate("首页"),
     closable: true,
   };
 }
@@ -205,7 +206,7 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
                   ...t,
                   url,
                   faviconUrl: faviconForUrl(url) ?? t.faviconUrl,
-                  title: t.title === "新标签页" || !t.title ? titleFromUrl(url) : t.title,
+                  title: t.title === "新标签页" || t.title === translate("新标签页") || !t.title ? titleFromUrl(url) : t.title,
                 }
               : t,
           ),

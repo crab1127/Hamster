@@ -27,6 +27,7 @@ import type {
   ScreenshotResult,
 } from "@/shared/messages";
 import { connectServer } from "@/shared/server";
+import { t } from "@/i18n/core";
 import { getRequestHeaders } from "./network";
 
 /**
@@ -69,7 +70,7 @@ async function call<T>(path: string, init: FetchInit): Promise<ApiReply<T>> {
     const server = await connectServer();
     if (!server.ok) {
       // OFFLINE 是扩展侧自造的码：侧栏据此显示「先启动桌面版」而不是一长串端口。
-      return failure("OFFLINE", "未连接 MediaForge 服务端", null);
+      return failure("OFFLINE", t("api.offline"), null);
     }
     baseUrl = server.baseUrl;
   } catch (error) {
@@ -112,13 +113,13 @@ async function call<T>(path: string, init: FetchInit): Promise<ApiReply<T>> {
     const errorBody = (payload as { error?: { code?: string; message?: string } } | null)?.error;
     return failure(
       errorBody?.code ?? `HTTP_${response.status}`,
-      errorBody?.message ?? `服务端返回 HTTP ${response.status}`,
+      errorBody?.message ?? t("api.httpError", { status: response.status }),
       response.status,
     );
   }
 
   if (payload === null) {
-    return failure("BAD_RESPONSE", "服务端返回的不是 JSON", response.status);
+    return failure("BAD_RESPONSE", t("api.badResponse"), response.status);
   }
   return { ok: true, data: payload as T };
 }

@@ -12,14 +12,13 @@
     "lint": "oxlint"
   },
   "dependencies": {
+    "@hdm/i18n": "workspace:*",
     "@hdm/shared": "workspace:*",
     "@hdm/ui": "workspace:*",
     "@mozilla/readability": "^0.6.0",
-    "i18next": "^27.2.10",
     "lucide-react": "^1.86.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-i18next": "^18.0.3",
     "react-router-dom": "^7.18.7",
     "react-use": "^17.6.1",
     "tailwindcss": "^4.3.5",

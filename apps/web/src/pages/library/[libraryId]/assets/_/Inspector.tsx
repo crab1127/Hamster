@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useMemo, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -107,15 +108,14 @@ function MultiSelectInspector({ ids }: { ids: string[] }) {
     <aside className="flex h-full min-h-0 w-full flex-col bg-card">
       <header className="flex h-[60px] shrink-0 items-center gap-2 border-b border-border px-3">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] font-semibold leading-tight">已选 {ids.length} 项</p>
+          <p className="truncate text-[13px] font-semibold leading-tight">{translate("已选 {{p0}} 项", { p0: ids.length })}</p>
           <p className="mt-0.5 text-[10px] leading-tight text-muted-foreground">
-            多选 · 批量操作在底部选择条
-          </p>
+            {" "}{translate("多选 · 批量操作在底部选择条")}{" "}</p>
         </div>
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="取消选择"
+          aria-label={translate("取消选择")}
           onClick={() => setTarget({ kind: "none" })}
         >
           <MousePointerClick className="size-4" aria-hidden />
@@ -126,8 +126,7 @@ function MultiSelectInspector({ ids }: { ids: string[] }) {
           <LayoutGrid className="size-5" aria-hidden />
         </div>
         <p className="text-[11px] leading-4 text-muted-foreground">
-          已选中 {ids.length} 项素材。用底部选择条批量打标、移动或删除；想查看详情请单击单条素材。
-        </p>
+          {" "}{translate("已选中")}{" "}{ids.length} {" "}{translate("项素材。用底部选择条批量打标、移动或删除；想查看详情请单击单条素材。")}{" "}</p>
       </div>
     </aside>
   );
@@ -145,8 +144,8 @@ function TagInspector({ tagId }: { tagId: string }) {
     return (
       <InspectorEmpty
         icon={<Tags className="size-5" aria-hidden />}
-        title="标签不存在"
-        description="该标签可能已被删除。"
+        title={translate("标签不存在")}
+        description={translate("该标签可能已被删除。")}
         onClose={() => setTarget({ kind: "none" })}
       />
     );
@@ -157,12 +156,12 @@ function TagInspector({ tagId }: { tagId: string }) {
       <header className="flex h-[60px] shrink-0 items-center gap-2 border-b border-border px-3">
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13px] font-semibold leading-tight">{tag.name}</p>
-          <p className="mt-0.5 text-[10px] leading-tight text-muted-foreground">标签详情</p>
+          <p className="mt-0.5 text-[10px] leading-tight text-muted-foreground">{translate("标签详情")}</p>
         </div>
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="关闭详情"
+          aria-label={translate("关闭详情")}
           onClick={() => setTarget({ kind: "none" })}
         >
           <MousePointerClick className="size-4" aria-hidden />
@@ -180,11 +179,11 @@ function TagInspector({ tagId }: { tagId: string }) {
         </div>
         <dl className="mt-3 space-y-1 text-[11px] leading-5">
           <div className="flex gap-3">
-            <dt className="w-[68px] shrink-0 text-muted-foreground/80">关联素材</dt>
-            <dd className="min-w-0 flex-1">{tag.asset_count ?? 0} 个</dd>
+            <dt className="w-[68px] shrink-0 text-muted-foreground/80">{translate("关联素材")}</dt>
+            <dd className="min-w-0 flex-1">{translate("{{p0}} 个", { p0: tag.asset_count ?? 0 })}</dd>
           </div>
           <div className="flex gap-3">
-            <dt className="w-[68px] shrink-0 text-muted-foreground/80">颜色</dt>
+            <dt className="w-[68px] shrink-0 text-muted-foreground/80">{translate("颜色")}</dt>
             <dd className="min-w-0 flex-1 break-all">{tag.color}</dd>
           </div>
         </dl>
@@ -200,8 +199,7 @@ function TagInspector({ tagId }: { tagId: string }) {
               navigate(`${paths.root}?${params.toString()}`);
             }}
           >
-            查看该标签下的素材
-          </Button>
+            {" "}{translate("查看该标签下的素材")}{" "}</Button>
         </div>
       </div>
     </aside>
@@ -218,12 +216,12 @@ function TrashInspector({ asset }: { asset: AssetDTO }) {
       <header className="flex h-[60px] shrink-0 items-center gap-2 border-b border-border px-3">
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13px] font-semibold leading-tight">{asset.file_name}</p>
-          <p className="mt-0.5 text-[10px] leading-tight text-muted-foreground">回收站 · 可还原</p>
+          <p className="mt-0.5 text-[10px] leading-tight text-muted-foreground">{translate("回收站 · 可还原")}</p>
         </div>
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="关闭详情"
+          aria-label={translate("关闭详情")}
           onClick={() => setTarget({ kind: "none" })}
         >
           <MousePointerClick className="size-4" aria-hidden />
@@ -245,15 +243,15 @@ function TrashInspector({ asset }: { asset: AssetDTO }) {
 
         <dl className="mt-4 space-y-1 text-[11px] leading-5">
           <div className="flex gap-3">
-            <dt className="w-[68px] shrink-0 text-muted-foreground/80">路径</dt>
+            <dt className="w-[68px] shrink-0 text-muted-foreground/80">{translate("路径")}</dt>
             <dd className="min-w-0 flex-1 break-all">{asset.file_path || "—"}</dd>
           </div>
           <div className="flex gap-3">
-            <dt className="w-[68px] shrink-0 text-muted-foreground/80">大小</dt>
+            <dt className="w-[68px] shrink-0 text-muted-foreground/80">{translate("大小")}</dt>
             <dd className="min-w-0 flex-1">{formatBytes(asset.file_size)}</dd>
           </div>
           <div className="flex gap-3">
-            <dt className="w-[68px] shrink-0 text-muted-foreground/80">删除于</dt>
+            <dt className="w-[68px] shrink-0 text-muted-foreground/80">{translate("删除于")}</dt>
             <dd className="min-w-0 flex-1">
               {asset.deleted_at ? formatDate(asset.deleted_at) : "—"}
             </dd>
@@ -261,8 +259,7 @@ function TrashInspector({ asset }: { asset: AssetDTO }) {
         </dl>
 
         <p className="mt-4 text-[11px] leading-4 text-muted-foreground">
-          还原与彻底删除请回到回收站列表操作；彻底删除默认只清库记录，勾选后才删磁盘文件。
-        </p>
+          {" "}{translate("还原与彻底删除请回到回收站列表操作；彻底删除默认只清库记录，勾选后才删磁盘文件。")}{" "}</p>
       </div>
     </aside>
   );
@@ -282,7 +279,7 @@ function InspectorEmpty({
   return (
     <aside className="flex h-full min-h-0 w-full flex-col bg-card">
       <header className="flex h-[60px] shrink-0 items-center justify-end border-b border-border px-3">
-        <Button variant="ghost" size="icon-sm" aria-label="关闭详情" onClick={onClose}>
+        <Button variant="ghost" size="icon-sm" aria-label={translate("关闭详情")} onClick={onClose}>
           <MousePointerClick className="size-4" aria-hidden />
         </Button>
       </header>
@@ -315,13 +312,13 @@ function ViewSummaryInspector() {
     return (
       <SummaryShell
         icon={<Frame className="size-5" aria-hidden />}
-        title={board?.name ?? "画布"}
-        subtitle="画布"
+        title={board?.name ?? translate("画布")}
+        subtitle={translate("画布")}
         rows={[
-          ["节点数", board ? `${board.item_count} 个` : "—"],
-          ["更新", board ? formatDate(board.updated_at) : "—"],
+          [translate("节点数"), board ? translate("{{p0}} 个", { p0: board.item_count }) : "—"],
+          [translate("更新"), board ? formatDate(board.updated_at) : "—"],
         ]}
-        hint="画布是自由摆放的节点板：双击空白写卡片、把素材放上来、拖节点连线。"
+        hint={translate("画布是自由摆放的节点板：双击空白写卡片、把素材放上来、拖节点连线。")}
       />
     );
   }
@@ -332,13 +329,13 @@ function ViewSummaryInspector() {
     return (
       <SummaryShell
         icon={<LayoutGrid className="size-5" aria-hidden />}
-        title={node?.name ?? "虚拟文件夹"}
-        subtitle="虚拟文件夹 · 不改磁盘路径"
+        title={node?.name ?? translate("虚拟文件夹")}
+        subtitle={translate("虚拟文件夹 · 不改磁盘路径")}
         rows={[
-          ["素材", node ? `${node.asset_count} 个` : "—"],
-          ["子夹", node ? `${node.children.length} 个` : "—"],
+          [translate("素材"), node ? translate("{{p0}} 个", { p0: node.asset_count }) : "—"],
+          [translate("子夹"), node ? translate("{{p0}} 个", { p0: node.children.length }) : "—"],
         ]}
-        hint="虚拟夹只做归类映射；把素材拖进侧栏的虚拟夹即可加入。"
+        hint={translate("虚拟夹只做归类映射；把素材拖进侧栏的虚拟夹即可加入。")}
       />
     );
   }
@@ -349,10 +346,10 @@ function ViewSummaryInspector() {
     return (
       <SummaryShell
         icon={<LayoutGrid className="size-5" aria-hidden />}
-        title={root ? lastSegment(root.path) : "文件夹"}
-        subtitle="物理文件夹 · 监控中"
-        rows={[["路径", root?.path ?? "—"]]}
-        hint="物理目录会被监控并自动扫描入库；侧栏可停止监控或重新扫描。"
+        title={root ? lastSegment(root.path) : translate("文件夹")}
+        subtitle={translate("物理文件夹 · 监控中")}
+        rows={[[translate("路径"), root?.path ?? "—"]]}
+        hint={translate("物理目录会被监控并自动扫描入库；侧栏可停止监控或重新扫描。")}
       />
     );
   }
@@ -362,10 +359,10 @@ function ViewSummaryInspector() {
     return (
       <SummaryShell
         icon={<Tags className="size-5" aria-hidden />}
-        title="标签管理"
-        subtitle="全部标签"
-        rows={[["标签数", `${(tagsQuery.data ?? []).length} 个`]]}
-        hint="单击标签看详情/改名，双击跳转到该标签下的素材。"
+        title={translate("标签管理")}
+        subtitle={translate("全部标签")}
+        rows={[[translate("标签数"), translate("{{p0}} 个", { p0: (tagsQuery.data ?? []).length })]]}
+        hint={translate("单击标签看详情/改名，双击跳转到该标签下的素材。")}
       />
     );
   }
@@ -375,10 +372,10 @@ function ViewSummaryInspector() {
     return (
       <SummaryShell
         icon={<Trash2 className="size-5" aria-hidden />}
-        title="回收站"
-        subtitle="软删除素材"
+        title={translate("回收站")}
+        subtitle={translate("软删除素材")}
         rows={[]}
-        hint="软删除可还原；彻底删除默认只清库记录，勾选后才删磁盘文件。"
+        hint={translate("软删除可还原；彻底删除默认只清库记录，勾选后才删磁盘文件。")}
       />
     );
   }
@@ -386,22 +383,22 @@ function ViewSummaryInspector() {
   // .../assets、.../unclassified、.../folders
   const title =
     assetSeg[0] === "unclassified"
-      ? "未分类"
+      ? translate("未分类")
       : assetSeg[0] === "folders"
-        ? "文件夹"
-        : "素材库";
+        ? translate("文件夹")
+        : translate("素材库");
   return (
     <SummaryShell
       icon={assetSeg[0] === "unclassified" ? <Globe2 className="size-5" aria-hidden /> : <Inbox className="size-5" aria-hidden />}
       title={title}
-      subtitle="概览"
+      subtitle={translate("概览")}
       rows={[
-        ["物理文件夹", `${(rootsQuery.data ?? []).length} 个`],
-        ["虚拟文件夹", `${(virtualQuery.data ?? []).length} 个`],
-        ["标签", `${(tagsQuery.data ?? []).length} 个`],
-        ["画布", `${(boardsQuery.data ?? []).length} 个`],
+        [translate("物理文件夹"), translate("{{p0}} 个", { p0: (rootsQuery.data ?? []).length })],
+        [translate("虚拟文件夹"), translate("{{p0}} 个", { p0: (virtualQuery.data ?? []).length })],
+        [translate("标签"), translate("{{p0}} 个", { p0: (tagsQuery.data ?? []).length })],
+        [translate("画布"), translate("{{p0}} 个", { p0: (boardsQuery.data ?? []).length })],
       ]}
-      hint="单击素材查看大图与元数据；选中后可用 ← → 连续切换。"
+      hint={translate("单击素材查看大图与元数据；选中后可用 ← → 连续切换。")}
     />
   );
 }

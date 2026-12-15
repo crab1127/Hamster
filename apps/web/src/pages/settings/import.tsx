@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "@hdm/i18n/react";
 import { Button } from "@hdm/ui/components/button";
 import { toast } from "@hdm/ui/components/toast";
 import { assetsApi } from "@/api/assets";
@@ -23,6 +24,7 @@ const QUERY_KEY = ["scan-filter"] as const;
  * - 「重新扫描」用当前监控目录，规则改完能当场验证。
  */
 export function ScanFilterSettings() {
+  const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
   const filterQuery = useQuery<ScanFilterResponse>({
     queryKey: QUERY_KEY,
@@ -47,16 +49,16 @@ export function ScanFilterSettings() {
       queryClient.setQueryData(QUERY_KEY, response);
       setDraft(null);
       toast.add({
-        title: "已保存过滤规则",
+        title: t("importFilter.savedTitle"),
         description:
           response.warnings.length > 0
-            ? `${response.warnings.length} 行语法错误已跳过，其余规则照常生效`
-            : "之后的扫描与文件监控会按新规则跳过路径",
+            ? t("importFilter.savedWarnings", { count: response.warnings.length })
+            : t("importFilter.savedDesc"),
         type: response.warnings.length > 0 ? "warning" : "success",
       });
     },
     onError: (cause) => {
-      toast.add({ title: "保存失败", description: describeError(cause), type: "error" });
+      toast.add({ title: t("importFilter.saveFailed"), description: describeError(cause), type: "error" });
     },
   });
 
@@ -64,13 +66,13 @@ export function ScanFilterSettings() {
     mutationFn: (paths: string[]) => assetsApi.scan(paths),
     onSuccess: () => {
       toast.add({
-        title: "已开始重新扫描",
-        description: "扫描在后台进行；已入库的素材不会因规则变化被删除",
+        title: t("importFilter.rescanStarted"),
+        description: t("importFilter.rescanStartedDesc"),
         type: "success",
       });
     },
     onError: (cause) => {
-      toast.add({ title: "重新扫描失败", description: describeError(cause), type: "error" });
+      toast.add({ title: t("importFilter.rescanFailed"), description: describeError(cause), type: "error" });
     },
   });
 
@@ -87,41 +89,21 @@ export function ScanFilterSettings() {
       const text = await file.text();
       setDraft(text);
       toast.add({
-        title: `已载入 ${file.name}`,
-        description: "内容还在草稿里，确认无误后点「保存」",
+        title: t("importFilter.fileLoaded", { name: file.name }),
+        description: t("importFilter.fileLoadedDesc"),
         type: "success",
       });
     } catch (cause) {
-      toast.add({ title: "读取文件失败", description: describeError(cause), type: "error" });
+      toast.add({ title: t("importFilter.readFailed"), description: describeError(cause), type: "error" });
     }
   };
 
   return (
     <div className="space-y-4 px-5 py-5">
       <div className="space-y-1.5">
-        <p className="text-[11px] text-muted-foreground">
-          <span className="text-foreground">这是唯一的导入准入控制</span>
-          ：没有扩展名白名单，只要不在这里排除就会被收录（图片、视频、音频、文档、
-          <code className="font-mono">.sql</code> 之类都算）。按{" "}
-          <code className="font-mono">.gitignore</code>{" "}
-          语法写，命中的目录整棵子树跳过，既不进入遍历也不入库。规则相对每个扫描根解释，
-          所以同一条 <code className="font-mono">node_modules/</code> 对{" "}
-          <code className="font-mono">D:\</code> 与{" "}
-          <code className="font-mono">D:\media</code> 都生效。
-        </p>
-        <p className="text-[11px] text-muted-foreground">
-          <code className="font-mono">!</code> 取反只能救回同级路径，
-          <span className="text-foreground">救不回被排除目录里的文件</span>（与 git 一致）。
-          以 <code className="font-mono">.</code> 或 <code className="font-mono">~</code> 开头的文件、
-          <code className="font-mono">Thumbs.db</code>{" "}
-          等系统文件属于内置规则，始终跳过。没有扩展名的文件也会跳过（规则表达不了）。
-          <span className="text-foreground"> 已入库的素材不受影响</span>，需要清理请到回收站。
-        </p>
-        <p className="text-[11px] text-muted-foreground">
-          <span className="text-foreground">扫描系统盘前先看一眼默认规则</span>
-          ：「插入默认规则」覆盖了 Windows 目录、程序文件、编译产物、日志与库文件；
-          清空规则等于全盘全收。
-        </p>
+        <p className="text-[11px] text-muted-foreground">{t("importFilter.p1")}</p>
+        <p className="text-[11px] text-muted-foreground">{t("importFilter.p2")}</p>
+        <p className="text-[11px] text-muted-foreground">{t("importFilter.p3")}</p>
       </div>
 
       <div className="space-y-2">
@@ -132,14 +114,14 @@ export function ScanFilterSettings() {
           onChange={(event) => setDraft(event.target.value)}
           disabled={filterQuery.isLoading}
           className="h-64 w-full resize-y rounded-md border border-border bg-background px-3 py-2 font-mono text-[11px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-          aria-label="导入过滤规则"
+          aria-label={t("importFilter.aria")}
         />
 
         {warnings.length > 0 && (
           <ul className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px]">
             {warnings.map((warning) => (
               <li key={`${warning.line}-${warning.message}`} className="text-amber-700 dark:text-amber-300">
-                第 {warning.line} 行：{warning.message}（该行已跳过）
+                {t("importFilter.warningLine", { line: warning.line, message: warning.message })}
               </li>
             ))}
           </ul>
@@ -147,7 +129,7 @@ export function ScanFilterSettings() {
 
         {filterQuery.isError && (
           <p className="text-[11px] text-destructive">
-            读取规则失败：{describeError(filterQuery.error)}
+            {t("importFilter.loadFailed", { error: describeError(filterQuery.error) })}
           </p>
         )}
 
@@ -157,7 +139,7 @@ export function ScanFilterSettings() {
             disabled={!dirty || save.isPending}
             onClick={() => save.mutate(value)}
           >
-            {save.isPending ? "保存中…" : "保存"}
+            {save.isPending ? t("importFilter.saving") : t("importFilter.save")}
           </Button>
           <Button
             size="sm"
@@ -165,24 +147,24 @@ export function ScanFilterSettings() {
             disabled={draft === null}
             onClick={() => setDraft(null)}
           >
-            撤销修改
+            {t("importFilter.undo")}
           </Button>
           <Button size="sm" variant="outline" onClick={applyDefaults} disabled={!defaults}>
-            插入默认规则
+            {t("importFilter.insertDefaults")}
           </Button>
           <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()}>
-            导入 .gitignore
+            {t("importFilter.importGitignore")}
           </Button>
           <Button
             size="sm"
             variant="outline"
             disabled={roots.length === 0 || rescan.isPending}
-            title={roots.length === 0 ? "先添加监控目录" : "按当前规则重扫监控目录"}
+            title={roots.length === 0 ? t("importFilter.rescanTitleNoRoots") : t("importFilter.rescanTitle")}
             onClick={() => rescan.mutate(roots.map((root) => root.path))}
           >
-            {rescan.isPending ? "已提交…" : "重新扫描监控目录"}
+            {rescan.isPending ? t("importFilter.rescanning") : t("importFilter.rescan")}
           </Button>
-          {dirty && <span className="text-[11px] text-muted-foreground">有未保存的修改</span>}
+          {dirty && <span className="text-[11px] text-muted-foreground">{t("importFilter.dirty")}</span>}
         </div>
 
         <input

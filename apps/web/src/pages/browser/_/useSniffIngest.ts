@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 页内嗅探/解析浮层 ↔ 主窗 API 桥接。 */
 
 import { useEffect } from "react";
@@ -37,7 +38,7 @@ async function ingest(req: SniffIngestRequest): Promise<{ ok: boolean; message: 
       });
       return {
         ok: true,
-        message: res.deduped ? "已在库中" : "已入库",
+        message: res.deduped ? translate("已在库中") : translate("已入库"),
       };
     }
 
@@ -55,7 +56,7 @@ async function ingest(req: SniffIngestRequest): Promise<{ ok: boolean; message: 
     });
     return {
       ok: true,
-      message: hasFormat ? "已加入 yt-dlp 下载" : "已加入下载队列",
+      message: hasFormat ? translate("已加入 yt-dlp 下载") : translate("已加入下载队列"),
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

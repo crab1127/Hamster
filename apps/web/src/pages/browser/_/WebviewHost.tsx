@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 嵌入式 WebView 宿主：create / resize / show / hide / destroy。 */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -105,7 +106,7 @@ export function WebviewHost({
       try {
         const rect = await waitForBounds();
         if (cancelled || !rect || rect.width < 1 || rect.height < 1) {
-          throw new Error("容器尺寸未就绪");
+          throw new Error(translate("容器尺寸未就绪"));
         }
         const b = embeddedBounds(rect);
         await invoke("create_embedded_webview", { label, url, ...b });
@@ -132,7 +133,7 @@ export function WebviewHost({
           setRestoring(false);
           setNativeReady(false);
           setError(
-            `创建 webview 失败：${err instanceof Error ? err.message : String(err)}`,
+            translate("创建 webview 失败：{{p0}}", { p0: err instanceof Error ? err.message : String(err) }),
           );
         }
       } finally {
@@ -209,8 +210,7 @@ export function WebviewHost({
     return (
       <div className="flex h-full items-center justify-center bg-muted/30 p-8 text-center">
         <p className="max-w-sm text-sm text-muted-foreground">
-          应用内浏览需要桌面端。请使用桌面客户端打开网页。
-        </p>
+          {" "}{translate("应用内浏览需要桌面端。请使用桌面客户端打开网页。")}{" "}</p>
       </div>
     );
   }
@@ -233,7 +233,7 @@ export function WebviewHost({
 
       {restoring && isActiveTab && !error ? (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/80">
-          <p className="text-sm text-muted-foreground">正在加载页面…</p>
+          <p className="text-sm text-muted-foreground">{translate("正在加载页面…")}</p>
         </div>
       ) : null}
 
@@ -251,8 +251,7 @@ export function WebviewHost({
               });
             }}
           >
-            重试
-          </button>
+            {" "}{translate("重试")}{" "}</button>
         </div>
       ) : null}
     </div>

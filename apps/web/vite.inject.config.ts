@@ -6,6 +6,11 @@ import path from "path";
 export default defineConfig({
   publicDir: false,
   plugins: [react()],
+  resolve: {
+    alias: {
+      "@": path.resolve(import.meta.dirname, "./src"),
+    },
+  },
   define: {
     "process.env.NODE_ENV": JSON.stringify("production"),
   },

@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import {
   useCallback,
   useEffect,
@@ -256,11 +257,11 @@ export function App({ label }: AppProps) {
         ...prev,
         [payload.url]: payload.ok
           ? { phase: "done", message }
-          : { phase: "error", message: message || "入库失败" },
+          : { phase: "error", message: message || translate("入库失败") },
       }));
       if (!payload.ok) {
         setBatchBusy(false);
-        showToast(false, message || "入库失败");
+        showToast(false, message || translate("入库失败"));
       } else if (message) {
         showToast(true, message);
       }
@@ -273,7 +274,7 @@ export function App({ label }: AppProps) {
       setToolBusy(false);
       showToast(
         Boolean(payload?.ok),
-        payload?.message || (payload?.ok ? "完成" : "失败"),
+        payload?.message || (payload?.ok ? translate("完成") : translate("失败")),
       );
     };
     return () => {
@@ -328,7 +329,7 @@ export function App({ label }: AppProps) {
     (text: string) => {
       const content = text.trim();
       if (!content) {
-        showToast(false, "请先选中一段文字");
+        showToast(false, translate("请先选中一段文字"));
         return;
       }
       setSelBubble(null);
@@ -427,8 +428,8 @@ export function App({ label }: AppProps) {
               showToast(
                 false,
                 kind === "stream"
-                  ? "流媒体分片请拖入页面链接到「解析」"
-                  : "种子/磁力下载尚未开启",
+                  ? translate("流媒体分片请拖入页面链接到「解析」")
+                  : translate("种子/磁力下载尚未开启"),
               );
               return;
             }
@@ -529,7 +530,7 @@ export function App({ label }: AppProps) {
   const ingestOne = useCallback(
     (item: SniffedItem) => {
       if (classifyDropUrl(item.url) === "stream") {
-        showToast(false, "流媒体分片无法直下，请用页面链接在「解析」下载");
+        showToast(false, translate("流媒体分片无法直下，请用页面链接在「解析」下载"));
         return;
       }
       setStatus((prev) => ({
@@ -613,14 +614,14 @@ export function App({ label }: AppProps) {
               <h1>MediaForge</h1>
             </div>
             <p className="page" title={pageUrl}>
-              {pageTitle || pageUrl || "当前页"}
+              {pageTitle || pageUrl || translate("当前页")}
             </p>
           </div>
           <div className="head-actions">
             {sniffing && (
               <button
                 type="button"
-                title="重新嗅探"
+                title={translate("重新嗅探")}
                 onClick={() => restartSniff()}
               >
                 ↻
@@ -628,14 +629,14 @@ export function App({ label }: AppProps) {
             )}
             <button
               type="button"
-              title="复位位置与大小"
+              title={translate("复位位置与大小")}
               onClick={resetGeom}
             >
               ⌂
             </button>
             <button
               type="button"
-              title="关闭"
+              title={translate("关闭")}
               onClick={() => {
                 setOpen(false);
                 setToolsOpen(false);
@@ -657,8 +658,7 @@ export function App({ label }: AppProps) {
               setToolsOpen(false);
             }}
           >
-            嗅探
-          </button>
+            {" "}{translate("嗅探")}{" "}</button>
           <button
             type="button"
             className={mode === "probe" ? "active" : undefined}
@@ -669,8 +669,7 @@ export function App({ label }: AppProps) {
               setToolsOpen(false);
             }}
           >
-            解析
-          </button>
+            {" "}{translate("解析")}{" "}</button>
         </div>
 
         {sniffing && items.length > 0 && (
@@ -706,10 +705,9 @@ export function App({ label }: AppProps) {
           <div className="body">
             {items.length === 0 && (
               <div className="empty">
-                <div className="title">这一页还没有嗅探到素材</div>
+                <div className="title">{translate("这一页还没有嗅探到素材")}</div>
                 <p className="desc">
-                  稍等或点刷新；播放器内联流请切到「解析」点「解析本页」。
-                </p>
+                  {" "}{translate("稍等或点刷新；播放器内联流请切到「解析」点「解析本页」。")}{" "}</p>
               </div>
             )}
 
@@ -743,12 +741,12 @@ export function App({ label }: AppProps) {
         <footer className="foot">
           <div className="foot-stats">
             {sniffing
-              ? `共 ${items.length}${
+              ? `${translate("共 {{p0}} 条", { p0: items.length })}${
                   visible.length !== items.length
-                    ? ` · 显示 ${visible.length}`
+                    ? translate(" · 显示 {{p0}}", { p0: visible.length })
                     : ""
-                }${doneCount > 0 ? ` · 已入库 ${doneCount}` : ""}`
-              : `解析 ${probeCount}`}
+                }${doneCount > 0 ? translate(" · 已入库 {{p0}}", { p0: doneCount }) : ""}`
+              : translate("解析 {{p0}}", { p0: probeCount })}
           </div>
           <div className="foot-right">
             <button
@@ -757,8 +755,7 @@ export function App({ label }: AppProps) {
               aria-expanded={toolsOpen}
               onClick={() => setToolsOpen((v) => !v)}
             >
-              工具 ▾
-            </button>
+              {" "}{translate("工具 ▾")}{" "}</button>
             {toolsOpen && (
               <div className="tools-menu" role="menu">
                 <button
@@ -766,25 +763,21 @@ export function App({ label }: AppProps) {
                   disabled={toolBusy}
                   onClick={runPageCapture}
                 >
-                  整页截图
-                </button>
+                  {" "}{translate("整页截图")}{" "}</button>
                 <button
                   type="button"
                   disabled={toolBusy}
                   onClick={runRegionCapture}
                 >
-                  区域截图
-                </button>
+                  {" "}{translate("区域截图")}{" "}</button>
                 <button type="button" disabled={toolBusy} onClick={runClip}>
-                  保存页面
-                </button>
+                  {" "}{translate("保存页面")}{" "}</button>
                 <button
                   type="button"
                   disabled={toolBusy}
                   onClick={runSaveSelection}
                 >
-                  保存选中
-                </button>
+                  {" "}{translate("保存选中")}{" "}</button>
               </div>
             )}
           </div>
@@ -792,7 +785,7 @@ export function App({ label }: AppProps) {
 
         <div
           className="resize-handle"
-          title="拖动调整大小"
+          title={translate("拖动调整大小")}
           onPointerDown={onResizePointerDown}
           onPointerMove={onMovePointerMove}
           onPointerUp={onMovePointerUp}
@@ -803,14 +796,14 @@ export function App({ label }: AppProps) {
       <button
         type="button"
         className={`fab${fabDragOver ? " drag-over" : ""}`}
-        title="资源嗅探 / 拖入链接解析"
+        title={translate("资源嗅探 / 拖入链接解析")}
         onClick={() => {
           setOpen((v) => !v);
           setToolsOpen(false);
         }}
         {...fabDrop}
       >
-        <span>嗅</span>
+        <span>{translate("嗅")}</span>
         {(badgeCount > 0 || pendingProbe > 0) && (
           <span className="badge">
             {badgeCount > 99 ? "99+" : String(badgeCount || pendingProbe)}
@@ -827,8 +820,7 @@ export function App({ label }: AppProps) {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => saveSelectionText(selBubble.text)}
         >
-          摘录
-        </button>
+          {" "}{translate("摘录")}{" "}</button>
       ) : null}
 
       {toast ? (

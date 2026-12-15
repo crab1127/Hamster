@@ -1,4 +1,5 @@
 import { Link, Outlet, useLocation } from "react-router-dom";
+import { useTranslation } from "@hdm/i18n/react";
 import {
   Bell,
   Copy,
@@ -68,20 +69,20 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
  * `<Outlet />` 渲染；分组标题、说明与导航来自 _paths.ts（单一事实源）。
  */
 export default function SettingsLayout() {
+  const { t } = useTranslation("app");
   const { pathname } = useLocation();
   const active = resolveSettingsSection(pathname);
-  const section = SETTINGS_SECTIONS.find((item) => item.slug === active);
 
   return (
     <>
-      <ModuleHeader title="设置" />
+      <ModuleHeader title={t("settings.title")} />
       <Content className="flex min-h-0 flex-1">
         <nav
-          aria-label="设置分组"
+          aria-label={t("settings.navAria")}
           className="w-52 shrink-0 overflow-y-auto border-r border-border/70 bg-muted/20 px-2 py-3"
         >
           <p className="px-2 pb-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
-            偏好设置
+            {t("settings.navGroup")}
           </p>
           <ul className="space-y-0.5">
             {SETTINGS_SECTIONS.map((item) => {
@@ -100,7 +101,9 @@ export default function SettingsLayout() {
                     )}
                   >
                     <Icon className="size-4 shrink-0" aria-hidden />
-                    <span className="truncate">{item.label}</span>
+                    <span className="truncate">
+                      {t(`settings.sections.${item.slug}.label`)}
+                    </span>
                   </Link>
                 </li>
               );
@@ -112,10 +115,10 @@ export default function SettingsLayout() {
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="border-b border-border/70 px-5 py-4">
                 <h2 className="text-[13px] font-semibold tracking-tight">
-                  {section?.label ?? "设置"}
+                  {t(`settings.sections.${active}.label`)}
                 </h2>
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  {section?.description}
+                  {t(`settings.sections.${active}.description`)}
                 </p>
               </div>
               <Outlet />

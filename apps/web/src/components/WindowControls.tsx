@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { isTauri } from "@/lib/env";
@@ -89,17 +90,17 @@ export function WindowControls({className}: {className?: string}) {
 
   return (
     <div className={cn(`flex shrink-0 items-center`, className)}>
-      <WindowButton label="最小化" onClick={minimize}>
+      <WindowButton label={translate("最小化")} onClick={minimize}>
         <Minus className="size-4" aria-hidden />
       </WindowButton>
-      <WindowButton label={maximized ? "向下还原" : "最大化"} onClick={toggleMaximize}>
+      <WindowButton label={maximized ? translate("向下还原") : translate("最大化")} onClick={toggleMaximize}>
         {maximized ? (
           <Copy className="size-3.5 -scale-x-100" aria-hidden />
         ) : (
           <Square className="size-3" aria-hidden />
         )}
       </WindowButton>
-      <WindowButton label="关闭" danger onClick={close}>
+      <WindowButton label={translate("关闭")} danger onClick={close}>
         <X className="size-4" aria-hidden />
       </WindowButton>
     </div>

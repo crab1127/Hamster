@@ -2,6 +2,7 @@ import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
 
 import type { ClipExtractReply, ClipImageRef } from "@/shared/messages";
+import { t } from "@/i18n/core";
 
 /**
  * 网页正文提取（迭代 24）。
@@ -72,7 +73,7 @@ export function extractClip(): ClipExtractReply {
       charThreshold: MIN_BODY_CHARS,
     }).parse();
     if (!article?.content) {
-      return { ok: false, error: "没能提取出正文" };
+      return { ok: false, error: t("clip.noContent") };
     }
 
     const { html, images } = normalizeImages(article.content);
@@ -86,7 +87,7 @@ export function extractClip(): ClipExtractReply {
 
     const markdown = turndown.turndown(html).trim();
     if (markdown.length < MIN_BODY_CHARS) {
-      return { ok: false, error: "正文太短，不像一篇文章" };
+      return { ok: false, error: t("clip.tooShort") };
     }
 
     return {

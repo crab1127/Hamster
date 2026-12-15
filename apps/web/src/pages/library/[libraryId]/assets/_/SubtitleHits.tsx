@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useDeferredValue, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Captions, Film } from "lucide-react";
@@ -23,8 +24,8 @@ function formatClock(ms: number): string {
 }
 
 const SUBTITLE_MODES = [
-  { value: false, label: "字面" },
-  { value: true, label: "语义" },
+  { value: false, label: translate("字面") },
+  { value: true, label: translate("语义") },
 ] as const;
 
 /**
@@ -69,14 +70,14 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
       <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <Captions className="size-3.5 shrink-0" aria-hidden />
         <span>
-          台词{" "}
+          {" "}{translate("台词")}{" "}
           <span className="font-medium text-foreground">{hits.data?.total ?? items.length}</span>
-          {assetCount > 0 ? ` · ${assetCount} 个素材` : ""}
+          {assetCount > 0 ? translate(" · {{p0}} 个素材", { p0: assetCount }) : ""}
         </span>
         <div
           className="flex shrink-0 overflow-hidden rounded-md border border-border/70"
           role="group"
-          aria-label="字幕检索模式"
+          aria-label={translate("字幕检索模式")}
         >
           {SUBTITLE_MODES.map((option) => (
             <button
@@ -86,8 +87,8 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
               aria-pressed={semantic === option.value}
               title={
                 option.value
-                  ? "按意思搜：用字幕窗口向量匹配（需已启用 bge-small-zh）"
-                  : "按字面搜：trigram / 逐行匹配"
+                  ? translate("按意思搜：用字幕窗口向量匹配（需已启用 bge-small-zh）")
+                  : translate("按字面搜：trigram / 逐行匹配")
               }
               onClick={() => setSemantic(option.value)}
               className={`flex h-5 items-center px-2 text-[11px] transition-colors ${
@@ -100,18 +101,17 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
             </button>
           ))}
         </div>
-        {hits.isFetching && <span>查询中…</span>}
+        {hits.isFetching && <span>{translate("查询中…")}</span>}
         {errorText && (
           <span className="min-w-0 flex-1 truncate text-destructive">
-            {needsTextModel ? "语义检索需先启用 bge-small-zh 文本模型" : errorText}
+            {needsTextModel ? translate("语义检索需先启用 bge-small-zh 文本模型") : errorText}
             <Button
               variant="ghost"
               size="sm"
               className="ml-1 h-5 px-1 text-[11px]"
               onClick={() => void hits.refetch()}
             >
-              重试
-            </Button>
+              {" "}{translate("重试")}{" "}</Button>
           </span>
         )}
       </div>
@@ -147,7 +147,7 @@ export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
                     <span
                       data-testid={`subtitle-hit-score-${index}`}
                       className="tabular-nums"
-                      title="与查询的余弦相似度"
+                      title={translate("与查询的余弦相似度")}
                     >
                       {item.score.toFixed(3)}
                     </span>

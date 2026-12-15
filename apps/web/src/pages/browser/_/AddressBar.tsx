@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
@@ -59,21 +60,21 @@ export function AddressBar({
     <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border/50 px-2.5">
       <div className="flex items-center gap-0.5">
         <IconButton
-          label="后退"
+          label={translate("后退")}
           disabled={homeMode || !canGoBack}
           onClick={onBack}
         >
           <ArrowLeft className="size-3.5" />
         </IconButton>
         <IconButton
-          label="前进"
+          label={translate("前进")}
           disabled={homeMode || !canGoForward}
           onClick={onForward}
         >
           <ArrowRight className="size-3.5" />
         </IconButton>
         <IconButton
-          label="刷新"
+          label={translate("刷新")}
           disabled={homeMode}
           onClick={onReload}
         >
@@ -95,7 +96,7 @@ export function AddressBar({
               setDraft(e.target.value);
               onAddressChange(e.target.value);
             }}
-            placeholder="搜索或输入网址"
+            placeholder={translate("搜索或输入网址")}
             className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground/70"
             spellCheck={false}
             autoComplete="off"
@@ -103,8 +104,8 @@ export function AddressBar({
           {!homeMode && canBookmarkAddress(address) ? (
             <button
               type="button"
-              aria-label={bookmarked ? "取消收藏" : "收藏到快速访问"}
-              title={bookmarked ? "取消收藏" : "收藏到快速访问"}
+              aria-label={bookmarked ? translate("取消收藏") : translate("收藏到快速访问")}
+              title={bookmarked ? translate("取消收藏") : translate("收藏到快速访问")}
               className={
                 "flex size-6 items-center justify-center rounded-full transition-colors " +
                 (bookmarked

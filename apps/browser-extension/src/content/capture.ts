@@ -22,6 +22,7 @@ import type {
   CaptureRegion,
   CaptureScrollResult,
 } from "@/shared/messages";
+import { t } from "@/i18n/core";
 
 /** 隐藏固定元素的 class：只加 `visibility:hidden`，不碰布局（`display:none` 会让整页跳动）。 */
 const HIDE_CLASS = "mediaforge-capture-hidden";
@@ -223,7 +224,7 @@ export function selectRegion(): Promise<CaptureRegion> {
 
     const confirmButton = document.createElement("button");
     confirmButton.type = "button";
-    confirmButton.textContent = "确认";
+    confirmButton.textContent = t("capture.confirm");
     confirmButton.style.cssText = [
       "padding:3px 12px",
       "border:0",
@@ -236,7 +237,7 @@ export function selectRegion(): Promise<CaptureRegion> {
 
     const cancelButton = document.createElement("button");
     cancelButton.type = "button";
-    cancelButton.textContent = "取消";
+    cancelButton.textContent = t("capture.cancel");
     cancelButton.style.cssText = [
       "padding:3px 12px",
       "border:0",
@@ -250,7 +251,7 @@ export function selectRegion(): Promise<CaptureRegion> {
     bar.append(sizeLabel, confirmButton, cancelButton);
 
     const hint = document.createElement("div");
-    hint.textContent = "拖框选择区域，松开后可调整 · Esc 取消";
+    hint.textContent = t("capture.hintDraw");
     hint.style.cssText = [
       "position:fixed",
       "left:50%",
@@ -297,7 +298,7 @@ export function selectRegion(): Promise<CaptureRegion> {
 
       sizeLabel.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
       bar.style.display = "flex";
-      hint.textContent = "拖动框移动 · 八个把手改大小 · Enter 确认";
+      hint.textContent = t("capture.hintAdjust");
 
       const anchor: Record<string, [number, number]> = {
         nw: [rect.x, rect.y],
@@ -394,7 +395,7 @@ export function selectRegion(): Promise<CaptureRegion> {
 
     const confirm = () => {
       if (!rect || rect.width < 4 || rect.height < 4) {
-        hint.textContent = "选区太小，拖一个大一点的框";
+        hint.textContent = t("capture.tooSmall");
         return;
       }
       const region: CaptureRegion = {
@@ -410,7 +411,7 @@ export function selectRegion(): Promise<CaptureRegion> {
 
     const cancel = () => {
       cleanup();
-      reject(new Error("已取消"));
+      reject(new Error(t("capture.cancelled")));
     };
 
     function blockScroll(event: Event) {

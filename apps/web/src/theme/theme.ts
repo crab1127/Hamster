@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { createContext, useContext } from "react";
 import { getApiBaseUrl } from "@/api/client";
 
@@ -68,7 +69,7 @@ export async function persistThemeMode(mode: ThemeMode): Promise<void> {
 export function useTheme(): ThemeContextValue {
   const value = useContext(ThemeContext);
   if (!value) {
-    throw new Error("useTheme 必须在 ThemeProvider 内使用");
+    throw new Error(translate("useTheme 必须在 ThemeProvider 内使用"));
   }
   return value;
 }

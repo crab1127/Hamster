@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useCallback, type MouseEvent, type ReactNode } from "react";
 import { Skeleton } from "@hdm/ui/components/skeleton";
 import {
@@ -100,15 +101,14 @@ export function AssetFluidGrid({
 
   const empty = (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-5 py-5 text-center text-xs text-muted-foreground">
-      <span>{filtered ? "试试换关键词，或清掉部分筛选。" : "在左侧边栏添加监控文件夹开始扫描。"}</span>
+      <span>{filtered ? translate("试试换关键词，或清掉部分筛选。") : translate("在左侧边栏添加监控文件夹开始扫描。")}</span>
       {filtered && onClearFilter ? (
         <button
           type="button"
           className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-xs shadow-sm transition-colors hover:bg-muted"
           onClick={onClearFilter}
         >
-          清空筛选
-        </button>
+          {" "}{translate("清空筛选")}{" "}</button>
       ) : (
         emptyAction
       )}
@@ -118,10 +118,10 @@ export function AssetFluidGrid({
   const footer = (
     <div className="flex h-10 items-center justify-center text-[11px] text-muted-foreground/80">
       {isFetchingNextPage
-        ? "加载中…"
+        ? translate("加载中…")
         : hasNextPage
-          ? `已加载 ${assets.length} / ${total}`
-          : `已全部加载（${total}）`}
+          ? translate("已加载 {{p0}} / {{p1}}", { p0: assets.length, p1: total })
+          : translate("已全部加载（{{p0}}）", { p0: total })}
     </div>
   );
 

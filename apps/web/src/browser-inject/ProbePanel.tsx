@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import {
   useCallback,
   useEffect,
@@ -58,7 +59,7 @@ export function applyProbeResult(
         return {
           ...item,
           state: "error",
-          error: payload.message || "解析失败",
+          error: payload.message || translate("解析失败"),
           result: null,
         };
       }
@@ -151,12 +152,12 @@ export function ProbePanel({
       try {
         const parsed = new URL(url);
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          setNotice("只支持 http(s) 链接");
+          setNotice(translate("只支持 http(s) 链接"));
           return;
         }
         normalized = parsed.href;
       } catch {
-        setNotice("不是合法链接");
+        setNotice(translate("不是合法链接"));
         return;
       }
       setNotice(null);
@@ -173,7 +174,7 @@ export function ProbePanel({
       setDragging(false);
       const url = readDroppedUrl(event.dataTransfer);
       if (!url) {
-        setNotice("拖进来的不是 http(s) 链接");
+        setNotice(translate("拖进来的不是 http(s) 链接"));
         return;
       }
       parse(url);
@@ -185,12 +186,12 @@ export function ProbePanel({
     try {
       const text = (await navigator.clipboard.readText()).trim();
       if (!text) {
-        setNotice("剪贴板是空的");
+        setNotice(translate("剪贴板是空的"));
         return;
       }
       parse(text);
     } catch {
-      setNotice("读不到剪贴板，直接在输入框里粘贴（Ctrl+V）即可");
+      setNotice(translate("读不到剪贴板，直接在输入框里粘贴（Ctrl+V）即可"));
     }
   }, [parse]);
 
@@ -252,7 +253,7 @@ export function ProbePanel({
     >
       {dragging && (
         <div className="probe-drop-mask">
-          <div className="box">松开即解析这个链接</div>
+          <div className="box">{translate("松开即解析这个链接")}</div>
         </div>
       )}
 
@@ -264,8 +265,8 @@ export function ProbePanel({
             onKeyDown={(e) => {
               if (e.key === "Enter") parse(input);
             }}
-            placeholder="粘贴视频页 / 图片直链，或把链接拖进来"
-            aria-label="要解析的链接"
+            placeholder={translate("粘贴视频页 / 图片直链，或把链接拖进来")}
+            aria-label={translate("要解析的链接")}
             spellCheck={false}
           />
           <button
@@ -274,7 +275,7 @@ export function ProbePanel({
             disabled={inputBusy || input.trim() === ""}
             onClick={() => parse(input)}
           >
-            {inputBusy ? "…" : "解析"}
+            {inputBusy ? "…" : translate("解析")}
           </button>
         </div>
         <div className="probe-actions-row">
@@ -285,29 +286,26 @@ export function ProbePanel({
             title={pageTitle || pageUrl}
             onClick={() => parse(pageUrl)}
           >
-            {pageBusy ? "解析中…" : "解析本页"}
+            {pageBusy ? translate("解析中…") : translate("解析本页")}
           </button>
           <button
             type="button"
             className="btn btn-ghost"
             onClick={() => void pasteFromClipboard()}
           >
-            从剪贴板
-          </button>
+            {" "}{translate("从剪贴板")}{" "}</button>
           {entries.length > 0 ? (
             <button
               type="button"
               className="btn btn-ghost"
               style={{ marginLeft: "auto" }}
               onClick={clearAll}
-              title="清空解析记录"
+              title={translate("清空解析记录")}
             >
-              清空
-            </button>
+              {" "}{translate("清空")}{" "}</button>
           ) : (
             <span className="probe-hint" style={{ marginLeft: "auto" }}>
-              服务端 yt-dlp
-            </span>
+              {" "}{translate("服务端 yt-dlp")}{" "}</span>
           )}
         </div>
       </div>
@@ -317,11 +315,9 @@ export function ProbePanel({
 
         {entries.length === 0 && (
           <div className="empty">
-            <div className="title">把链接拖进来，或点「解析本页」</div>
+            <div className="title">{translate("把链接拖进来，或点「解析本页」")}</div>
             <p className="desc">
-              B 站 / YouTube 等页面交给服务端 yt-dlp；图片直链走同步导入。
-              解析结果会列出可选格式；切到「嗅探」再回来也不会丢。
-            </p>
+              {" "}{translate("B 站 / YouTube 等页面交给服务端 yt-dlp；图片直链走同步导入。 解析结果会列出可选格式；切到「嗅探」再回来也不会丢。")}{" "}</p>
           </div>
         )}
 
@@ -335,7 +331,7 @@ export function ProbePanel({
               const stMsg = status[entry.url]?.message;
               const title =
                 result?.title ||
-                (entry.state === "pending" ? "解析中…" : hostOf(entry.url));
+                (entry.state === "pending" ? translate("解析中…") : hostOf(entry.url));
               const failed = entry.state === "error";
               const noFormats =
                 result != null &&
@@ -371,9 +367,9 @@ export function ProbePanel({
                         title={failed ? entry.error || "" : entry.url}
                       >
                         {entry.state === "pending"
-                          ? "解析中…（视频页通常几秒）"
+                          ? translate("解析中…（视频页通常几秒）")
                           : failed
-                            ? entry.error || "解析失败"
+                            ? entry.error || translate("解析失败")
                             : [
                                 result?.provider ?? hostOf(entry.url),
                                 result?.uploader,
@@ -381,10 +377,10 @@ export function ProbePanel({
                                   ? formatDuration(result.duration_ms)
                                   : null,
                                 result?.route === "import"
-                                  ? "图片"
+                                  ? translate("图片")
                                   : formats.length > 0
-                                    ? `${formats.length} 个格式`
-                                    : "直链",
+                                    ? translate("{{p0}} 个格式", { p0: formats.length })
+                                    : translate("直链"),
                               ]
                                 .filter(Boolean)
                                 .join(" · ")}
@@ -399,20 +395,19 @@ export function ProbePanel({
                     <div className="probe-body">
                       <div className="meta-line" title={entry.url}>
                         {result.cached
-                          ? "命中缓存"
+                          ? translate("命中缓存")
                           : result.elapsed_ms != null
-                            ? `解析耗时 ${(result.elapsed_ms / 1000).toFixed(1)}s`
+                            ? translate("解析耗时 {{p0}}s", { p0: (result.elapsed_ms / 1000).toFixed(1) })
                             : hostOf(entry.url)}
                         {result.is_playlist
-                          ? ` · 播放列表（${result.entry_count ?? "?"} 个）`
+                          ? translate(" · 播放列表（{{p0}} 个）", { p0: result.entry_count ?? "?" })
                           : ""}
                         {` · ${hostOf(entry.url)}`}
                       </div>
 
                       {result.is_playlist && (
                         <p className="probe-hint">
-                          播放列表本轮只下第一个条目；整批请到素材库采集页粘贴合集地址。
-                        </p>
+                          {" "}{translate("播放列表本轮只下第一个条目；整批请到素材库采集页粘贴合集地址。")}{" "}</p>
                       )}
 
                       {formats.length > 0 && (
@@ -446,8 +441,7 @@ export function ProbePanel({
 
                       {noFormats && (
                         <p className="probe-hint">
-                          没有列出可选格式（多为直链），下载将走默认选择器。
-                        </p>
+                          {" "}{translate("没有列出可选格式（多为直链），下载将走默认选择器。")}{" "}</p>
                       )}
 
                       {st === "error" && stMsg ? (
@@ -472,21 +466,21 @@ export function ProbePanel({
                           title={stMsg}
                         >
                           {st === "running"
-                            ? "处理中…"
+                            ? translate("处理中…")
                             : st === "done"
-                              ? "已提交"
+                              ? translate("已提交")
                               : st === "error"
-                                ? "重试下载"
+                                ? translate("重试下载")
                                 : result.route === "import"
-                                  ? "导入这张图片"
+                                  ? translate("导入这张图片")
                                   : entry.selector
-                                    ? "下载选中格式"
-                                    : "下载（默认画质）"}
+                                    ? translate("下载选中格式")
+                                    : translate("下载（默认画质）")}
                         </button>
                         <button
                           type="button"
                           className="btn btn-outline"
-                          title="重新解析"
+                          title={translate("重新解析")}
                           onClick={() => onRequestProbe(entry.url)}
                         >
                           ↻
@@ -505,8 +499,7 @@ export function ProbePanel({
                         className="btn btn-outline"
                         onClick={() => onRequestProbe(entry.url)}
                       >
-                        重试
-                      </button>
+                        {" "}{translate("重试")}{" "}</button>
                     </div>
                   )}
                 </li>

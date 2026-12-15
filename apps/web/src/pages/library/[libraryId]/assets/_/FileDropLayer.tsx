@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { Upload } from "lucide-react";
 import { useFileDrop } from "./useFileDrop";
 
@@ -20,10 +21,9 @@ export function FileDropLayer() {
         <span className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
           <Upload className="size-6" aria-hidden />
         </span>
-        <p className="mt-0.5 text-sm font-semibold">松开以添加到素材库</p>
+        <p className="mt-0.5 text-sm font-semibold">{translate("松开以添加到素材库")}</p>
         <p className="text-xs text-muted-foreground">
-          单个文件复制进库，文件夹原位索引；重复素材自动跳过
-        </p>
+          {" "}{translate("单个文件复制进库，文件夹原位索引；重复素材自动跳过")}{" "}</p>
         {preview && (
           <p className="mt-1 max-w-full truncate rounded-md bg-muted px-2 py-1 font-mono text-[11px] text-foreground/80">
             {preview}

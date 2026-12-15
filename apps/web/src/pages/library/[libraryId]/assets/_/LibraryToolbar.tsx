@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /**
  * 素材库操作条：排序菜单 + 视图切换 + 布局面板 + 右侧信息面板开关。
  * 从 LibraryView 抽出的纯展示组件，状态由上层（搜索 store / UI store）传入与回写。
@@ -7,7 +8,6 @@ import { useState } from "react"
 import {
   ArrowDown,
   ArrowUp,
-  ArrowUpDown,
   Check,
   ChevronDown,
   Columns3,
@@ -27,15 +27,15 @@ import type { LibraryViewMode } from "./search/filters"
 
 /** 后端 `SortField` 支持的全部排序字段（与服务端白名单一致）。 */
 const SORT_FIELD_OPTIONS: ReadonlyArray<{ value: SortField; label: string }> = [
-  { value: "file_name", label: "名称" },
-  { value: "created_at", label: "导入日期" },
-  { value: "file_size", label: "大小" },
-  { value: "duration_ms", label: "时长" },
+  { value: "file_name", label: translate("名称") },
+  { value: "created_at", label: translate("导入日期") },
+  { value: "file_size", label: translate("大小") },
+  { value: "duration_ms", label: translate("时长") },
 ]
 
 const ORDER_OPTIONS: ReadonlyArray<{ value: SortOrder; label: string }> = [
-  { value: "asc", label: "递增" },
-  { value: "desc", label: "递减" },
+  { value: "asc", label: translate("递增") },
+  { value: "desc", label: translate("递减") },
 ]
 
 const VIEW_OPTIONS: ReadonlyArray<{
@@ -44,15 +44,15 @@ const VIEW_OPTIONS: ReadonlyArray<{
   hint: string
   icon: LucideIcon
 }> = [
-  { value: "grid", label: "图标", hint: "图标网格视图", icon: LayoutGrid },
-  { value: "list", label: "列表", hint: "列表视图", icon: List },
+  { value: "grid", label: translate("图标"), hint: translate("图标网格视图"), icon: LayoutGrid },
+  { value: "list", label: translate("列表"), hint: translate("列表视图"), icon: List },
   {
     value: "justified",
-    label: "自适应",
-    hint: "自适应视图（行高固定，宽度按原图比例）",
+    label: translate("自适应"),
+    hint: translate("自适应视图（行高固定，宽度按原图比例）"),
     icon: Rows3,
   },
-  { value: "masonry", label: "瀑布流", hint: "瀑布流视图", icon: Columns3 },
+  { value: "masonry", label: translate("瀑布流"), hint: translate("瀑布流视图"), icon: Columns3 },
 ]
 
 const triggerClass =
@@ -90,16 +90,15 @@ export function LibraryToolbar({
     <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
       {semanticRanked ? (
         <span
-          title="语义检索按相似度排序，排序方式对结果无效"
+          title={translate("语义检索按相似度排序，排序方式对结果无效")}
           className="flex h-8 shrink-0 items-center rounded-lg border border-border/70 bg-muted/60 px-2.5 text-xs text-muted-foreground"
         >
-          按相似度
-        </span>
+          {" "}{translate("按相似度")}{" "}</span>
       ) : (
         <Popover open={sortOpen} onOpenChange={setSortOpen}>
           <PopoverTrigger
-            aria-label="排序方式"
-            title="排序方式"
+            aria-label={translate("排序方式")}
+            title={translate("排序方式")}
             className={triggerClass + " gap-1.5 px-2.5"}
           >
             {/* <ArrowUpDown
@@ -128,8 +127,7 @@ export function LibraryToolbar({
           </PopoverTrigger>
           <PopoverContent align="end" className="w-48 gap-0 p-1.5">
             <p className="px-2 pt-1 pb-1 text-[11px] font-semibold text-muted-foreground">
-              排序方式
-            </p>
+              {" "}{translate("排序方式")}{" "}</p>
             {SORT_FIELD_OPTIONS.map((option) => {
               const active = option.value === sort
               return (
@@ -161,8 +159,7 @@ export function LibraryToolbar({
             })}
             <div className="my-1 h-px bg-border" />
             <p className="px-2 pt-1 pb-1 text-[11px] font-semibold text-muted-foreground">
-              顺序
-            </p>
+              {" "}{translate("顺序")}{" "}</p>
             {ORDER_OPTIONS.map((option) => {
               const active = option.value === order
               return (
@@ -199,7 +196,7 @@ export function LibraryToolbar({
       <div
         className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5"
         role="group"
-        aria-label="视图模式"
+        aria-label={translate("视图模式")}
       >
         {VIEW_OPTIONS.map((option) => {
           const Icon = option.icon
@@ -224,8 +221,8 @@ export function LibraryToolbar({
         })}
         <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
           <PopoverTrigger
-            aria-label="布局选项"
-            title="布局"
+            aria-label={translate("布局选项")}
+            title={translate("布局")}
             className={`flex size-7 items-center justify-center rounded-md transition-colors ${
               layoutOpen
                 ? "bg-card text-foreground shadow-sm"
@@ -236,8 +233,7 @@ export function LibraryToolbar({
           </PopoverTrigger>
           <PopoverContent align="end" className="w-72 gap-0 p-0">
             <div className="border-b border-border px-3 py-2.5 text-[13px] font-medium">
-              布局
-            </div>
+              {" "}{translate("布局")}{" "}</div>
             <div className="p-2.5">
               <div className="grid grid-cols-4 gap-1 rounded-lg bg-muted/60 p-1">
                 {VIEW_OPTIONS.map((option) => {
@@ -273,9 +269,9 @@ export function LibraryToolbar({
 
       <button
         type="button"
-        aria-label={inspectorOpen ? "隐藏信息面板" : "显示信息面板"}
+        aria-label={inspectorOpen ? translate("隐藏信息面板") : translate("显示信息面板")}
         aria-pressed={inspectorOpen}
-        title={inspectorOpen ? "隐藏信息面板" : "显示信息面板"}
+        title={inspectorOpen ? translate("隐藏信息面板") : translate("显示信息面板")}
         onClick={onToggleInspector}
         className={
           "flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors " +

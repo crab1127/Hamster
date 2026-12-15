@@ -1,3 +1,5 @@
+import { t } from "@/i18n/core";
+
 /**
  * 侧栏里的一条素材。
  *
@@ -508,7 +510,7 @@ export function isTiny(item: MediaItem, edge = TINY_EDGE): boolean {
 }
 
 export function kindLabel(kind: MediaKind): string {
-  return kind === "image" ? "图片" : kind === "video" ? "视频" : "音频";
+  return kind === "image" ? t("media.image") : kind === "video" ? t("media.video") : t("media.audio");
 }
 
 /** `1920×1080 · 2:13`：尺寸未知就只回时长，都没有返回 null。 */
@@ -576,13 +578,15 @@ export function describeItem(item: MediaItem): string {
 export function describeSkipped(skipped: MediaSkipped): string | null {
   const parts: string[] = [];
   if (skipped.inline > 0) {
-    parts.push(`${skipped.inline} 个内联流`);
+    parts.push(t("media.skippedInline", { count: skipped.inline }));
   }
   if (skipped.unsupported > 0) {
-    parts.push(`${skipped.unsupported} 个不支持格式`);
+    parts.push(t("media.skippedUnsupported", { count: skipped.unsupported }));
   }
   if (skipped.other > 0) {
-    parts.push(`${skipped.other} 个无法解析`);
+    parts.push(t("media.skippedOther", { count: skipped.other }));
   }
-  return parts.length > 0 ? `已忽略 ${parts.join("、")}` : null;
+  return parts.length > 0
+    ? t("media.skippedPrefix", { details: parts.join(t("media.skippedSeparator")) })
+    : null;
 }

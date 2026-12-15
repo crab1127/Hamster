@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "@hdm/i18n/react";
 import { Button } from "@hdm/ui/components/button";
 import { Bell, ImageOff, Library, Link2, RefreshCw, ScanSearch, TriangleAlert } from "lucide-react";
 import {
@@ -12,7 +13,6 @@ import { WEB_BASE_URL } from "@/shared/config";
 import { startKeepalive, stopKeepalive } from "@/shared/keepalive";
 import {
   DEFAULT_FILTER,
-  describeSkipped,
   filterMedia,
   isTiny,
   sortMedia,
@@ -59,8 +59,8 @@ const WATCHDOG_MS = 6_000;
 
 /** 侧栏顶部的两个功能：看这一页有什么 / 解析我手上的链接（迭代 23）。 */
 const MODES = [
-  { value: "sniff", label: "嗅探", icon: ScanSearch },
-  { value: "probe", label: "解析", icon: Link2 },
+  { value: "sniff", labelKey: "modes.sniff", icon: ScanSearch },
+  { value: "probe", labelKey: "modes.probe", icon: Link2 },
 ] as const;
 
 type Mode = (typeof MODES)[number]["value"];
@@ -95,21 +95,27 @@ const NO_ITEMS: MediaItem[] = [];
 const NO_DIMS: Record<string, { width: number; height: number }> = {};
 
 function StatusDot({ health, checking }: { health: HealthReply | null; checking: boolean }) {
+  const { t } = useTranslation();
   const tone = checking
     ? "bg-muted-foreground animate-pulse"
     : health?.ok
       ? "bg-emerald-500"
       : "bg-destructive";
-  const label = checking ? "正在检测服务端" : health?.ok ? "服务端已连接" : "服务端未连接";
+  const label = checking
+    ? t("server.checking")
+    : health?.ok
+      ? t("server.connected")
+      : t("server.disconnected");
   return <span className={`size-1.5 shrink-0 rounded-full ${tone}`} title={label} aria-label={label} />;
 }
 
 function LoadingCards() {
+  const { t } = useTranslation("panel");
   return (
     <div
       className="grid gap-1.5 p-1.5"
       style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}
-      aria-label="正在嗅探页面"
+      aria-label={t("loading.sniffing")}
     >
       {Array.from({ length: 6 }, (_, index) => (
         <div key={index} className="animate-pulse overflow-hidden rounded-md border">
@@ -125,6 +131,8 @@ function LoadingCards() {
 }
 
 export default function App() {
+  const { t } = useTranslation("panel");
+  const { t: tc } = useTranslation();
   const [mode, setMode] = useState<Mode>("sniff");
   const [tab, setTab] = useState<TargetTab | null>(null);
   const [tabReady, setTabReady] = useState(false);
@@ -196,9 +204,7 @@ export default function App() {
       // 超时 = 侧栏页面的扩展上下文已经废了（重载扩展后没关的面板）。这条必须说出来：
       // 用户会以为是网页的问题，然后一直点「刷新页面」。
       setTabIssue(
-        reason === "timeout"
-          ? "读不到当前标签页：这个侧栏页面在扩展重载后已经失去上下文，点下面的「重新载入侧栏」"
-          : null,
+        reason === "timeout" ? t("errors.tabContextLost") : null,
       );
       setTab((prev) =>
         prev &&
@@ -238,7 +244,8 @@ export default function App() {
       chrome.tabs.onActivated.removeListener(onActivated);
       chrome.tabs.onUpdated.removeListener(onUpdated);
     };
-  }, []);
+    // `t` 只用于生成超时提示；语言变化时重建监听不影响正确性，但满足 hooks 依赖检查。
+  }, [t]);
 
   const tabId = tab?.id ?? null;
   const tabUrl = tab?.url ?? "";
@@ -356,8 +363,11 @@ export default function App() {
   const errorText =
     tabIssue ??
     (slow
-      ? `等了 ${WATCHDOG_MS / 1000} 秒还没拿到这一页的素材（标签页 ${tabId ?? "-"}）。页面脚本可能已经失效：先点「刷新页面」；如果它还在转，点「重新载入侧栏」。`
-      : (snapshot.error ?? "未知错误"));
+      ? t("errors.slowSniff", {
+          seconds: WATCHDOG_MS / 1000,
+          tabId: tabId ?? "-",
+        })
+      : (snapshot.error ?? tc("state.unknownError")));
 
   const result = status === "ready" ? snapshot.result : null;
 
@@ -451,19 +461,37 @@ export default function App() {
 
   const tried = health && !health.ok ? describeTriedPorts(health.tried) : "";
   const healthDetail = tried
-    ? `已探测端口 ${tried}，均无应答。请先启动桌面版或 pnpm dev:server。`
-    : "请先启动 MediaForge 桌面版（或 pnpm dev:server）。";
-  const skippedText = result ? describeSkipped(result.skipped) : null;
+    ? t("health.tried", { tried })
+    : t("health.hint");
+  const skippedText = (() => {
+    if (!result) {
+      return null;
+    }
+    const { skipped } = result;
+    const parts: string[] = [];
+    if (skipped.inline > 0) {
+      parts.push(t("notes.skippedInline", { count: skipped.inline }));
+    }
+    if (skipped.unsupported > 0) {
+      parts.push(t("notes.skippedUnsupported", { count: skipped.unsupported }));
+    }
+    if (skipped.other > 0) {
+      parts.push(t("notes.skippedOther", { count: skipped.other }));
+    }
+    return parts.length > 0
+      ? t("notes.skippedPrefix", { details: parts.join(t("notes.skippedSeparator")) })
+      : null;
+  })();
   // 被忽略的东西要一并交代：静默丢弃会让用户以为扩展漏了。
   const sniffNotes = [
     skippedText,
     snapshot.network && snapshot.network.segments > 0
-      ? `已忽略 ${snapshot.network.segments} 个流分片`
+      ? t("notes.ignoredSegments", { count: snapshot.network.segments })
       : null,
-    snapshot.network?.truncated ? "网络记录过多，只保留前面的一部分" : null,
+    snapshot.network?.truncated ? t("notes.networkTruncated") : null,
   ]
     .filter((note): note is string => Boolean(note))
-    .join("；");
+    .join(t("notes.separator"));
 
   const sniffing = mode === "sniff";
 
@@ -481,7 +509,7 @@ export default function App() {
             <h1 className="text-sm font-semibold">MediaForge</h1>
           </div>
           <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={tab?.url}>
-            {tab?.title || tab?.url || (tabIssue !== null ? "读不到当前标签页" : tabReady ? "没有可嗅探的标签页" : "正在读取当前标签页…")}
+            {tab?.title || tab?.url || (tabIssue !== null ? t("header.tabUnreadable") : tabReady ? t("header.noTab") : t("header.readingTab"))}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -491,10 +519,10 @@ export default function App() {
               size="xs"
               onClick={handleRefresh}
               disabled={status === "loading"}
-              title="重新嗅探当前页"
+              title={t("header.refreshTitle")}
             >
               <RefreshCw className={status === "loading" ? "animate-spin" : undefined} />
-              刷新
+              {t("header.refresh")}
             </Button>
           )}
         </div>
@@ -516,7 +544,7 @@ export default function App() {
               }`}
             >
               <Icon className="size-3.5" />
-              {option.label}
+              {t(option.labelKey)}
             </button>
           );
         })}
@@ -526,11 +554,11 @@ export default function App() {
         <div className="flex items-start gap-2 border-b bg-amber-500/10 px-3 py-2">
           <TriangleAlert className="mt-px size-3.5 shrink-0 text-amber-600" />
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-medium text-amber-700">未连接 MediaForge 服务端</p>
+            <p className="text-[11px] font-medium text-amber-700">{t("health.bannerTitle")}</p>
             <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{healthDetail}</p>
           </div>
           <Button variant="outline" size="xs" onClick={() => checkHealth(true)}>
-            重试
+            {tc("action.retry")}
           </Button>
         </div>
       )}
@@ -555,34 +583,36 @@ export default function App() {
                 type="checkbox"
                 checked={allVisibleSelected}
                 onChange={(event) => ingest.selectMany(visibleIds, event.target.checked)}
-                aria-label="全选当前筛选结果"
+                aria-label={t("batch.selectAllAria")}
                 className="size-3.5 accent-primary"
               />
-              全选
+              {t("batch.selectAll")}
             </label>
             <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-              已选 {selectedCount}
+              {t("batch.selected", { count: selectedCount })}
             </span>
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               <Button
                 size="xs"
                 onClick={() => void ingest.importSelected(items)}
                 disabled={selectedCount === 0 || ingest.running}
-                aria-label="入库选中"
+                aria-label={t("batch.importAria")}
               >
                 {ingest.running
-                  ? "入库中…"
-                  : `入库选中${selectedCount > 0 ? ` (${selectedCount})` : ""}`}
+                  ? t("batch.importing")
+                  : selectedCount > 0
+                    ? t("batch.importSelectedCount", { count: selectedCount })
+                    : t("batch.importSelected")}
               </Button>
               <Button
                 variant="outline"
                 size="xs"
                 onClick={ingest.collectPage}
                 disabled={ingest.creating || !ingestPageUrl}
-                title="把整个页面地址交给 yt-dlp（B 站 / YouTube 这类 blob: 流必须走这里）"
-                aria-label="采集本页"
+                title={t("batch.collectPageTitle")}
+                aria-label={t("batch.collectPageAria")}
               >
-                采集本页
+                {t("batch.collectPage")}
               </Button>
             </div>
           </div>
@@ -591,7 +621,7 @@ export default function App() {
 
       {/* 采集任务进度：与页面解耦，切页后仍继续显示（yt-dlp 异步下载）。 */}
       {ingest.tasks.length > 0 && (
-        <div className="space-y-1 border-b px-3 py-1.5" aria-label="采集任务进度">
+        <div className="space-y-1 border-b px-3 py-1.5" aria-label={t("tasks.aria")}>
           {ingest.tasks.slice(0, 3).map((task) => (
             <div key={task.id} className="flex items-center gap-2 text-[11px]">
               <span
@@ -608,13 +638,13 @@ export default function App() {
               </span>
               <span className="shrink-0 tabular-nums text-muted-foreground">
                 {task.state === "failed"
-                  ? (task.error ?? "失败")
+                  ? (task.error ?? t("tasks.failed"))
                   : task.state === "completed"
-                    ? "完成"
+                    ? t("tasks.completed")
                     : task.state === "paused"
-                      ? "已暂停"
+                      ? t("tasks.paused")
                       : task.state === "cancelled"
-                        ? "已取消"
+                        ? t("tasks.cancelled")
                         : `${Math.round(task.progress * 100)}%`}
               </span>
             </div>
@@ -643,13 +673,13 @@ export default function App() {
           <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
             <ImageOff className="size-6 text-muted-foreground" />
             <p className="text-xs font-medium">
-              {status === "empty" ? "没有可嗅探的标签页" : "无法读取这一页的素材"}
+              {status === "empty" ? t("states.emptyTitle") : t("states.errorTitle")}
             </p>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
               {status === "unsupported"
-                ? "浏览器内部页、扩展商店、PDF 预览没有内容脚本，换个普通网页再试。"
+                ? t("states.unsupportedDesc")
                 : status === "empty"
-                  ? "切到一个普通网页标签页后再打开侧栏。"
+                  ? t("states.emptyDesc")
                   : errorText}
             </p>
             {status !== "empty" && (
@@ -657,17 +687,17 @@ export default function App() {
                 {/* 内容脚本失效时「重试」没用（消息还是发给那个死掉的实例），得让页面重新注入。 */}
                 {status === "error" && tabId !== null && (
                   <Button variant="outline" size="xs" onClick={() => void chrome.tabs.reload(tabId)}>
-                    刷新页面
+                    {t("states.reloadPage")}
                   </Button>
                 )}
                 {/* 面板自己的扩展上下文废了：只能整页重载，刷新网页不会有任何用。 */}
                 {(tabIssue !== null || slow) && (
                   <Button variant="outline" size="xs" onClick={() => location.reload()}>
-                    重新载入侧栏
+                    {t("states.reloadPanel")}
                   </Button>
                 )}
                 <Button variant="outline" size="xs" onClick={handleRefresh}>
-                  重试
+                  {tc("action.retry")}
                 </Button>
               </div>
             )}
@@ -677,10 +707,9 @@ export default function App() {
         {sniffing && status === "ready" && items.length === 0 && (
           <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
             <ImageOff className="size-6 text-muted-foreground" />
-            <p className="text-xs font-medium">这一页没有找到可入库的素材</p>
+            <p className="text-xs font-medium">{t("states.noItemsTitle")}</p>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              已扫描页面元素与这一页发出的网络请求；播放器自己拼的内联流（blob:）只能走整页采集，
-              或者切到「解析」把页面地址交给 yt-dlp。
+              {t("states.noItemsDesc")}
             </p>
           </div>
         )}
@@ -693,7 +722,7 @@ export default function App() {
           <>
             {result?.truncated && (
               <p className="px-3 py-1.5 text-[10px] text-muted-foreground">
-                页面素材过多，只列出前 {items.length} 条。
+                {t("states.truncated", { count: items.length })}
               </p>
             )}
             <ul
@@ -719,7 +748,10 @@ export default function App() {
                   className="w-full"
                   onClick={() => setPaging({ key: listKey, size: limit + PAGE_SIZE })}
                 >
-                  再显示 {PAGE_SIZE} 条（还剩 {visible.length - limit} 条）
+                  {t("states.showMore", {
+                    pageSize: PAGE_SIZE,
+                    remaining: visible.length - limit,
+                  })}
                 </Button>
               </div>
             )}
@@ -730,15 +762,23 @@ export default function App() {
       <footer className="flex items-end justify-between gap-2 border-t px-3 py-2">
         <div className="min-w-0 text-[11px] text-muted-foreground">
           <p className="tabular-nums">
-            {sniffing && status === "ready" ? `共 ${items.length} 条` : sniffing ? "—" : "链接解析"}
+            {sniffing && status === "ready"
+              ? t("footer.total", { count: items.length })
+              : sniffing
+                ? "—"
+                : t("footer.probeMode")}
             {sniffing && status === "ready" && merged && merged.discovered > 0
-              ? ` · 额外发现 ${merged.discovered} 条`
+              ? t("footer.discovered", { count: merged.discovered })
               : ""}
             {sniffing && status === "ready" && visible.length !== items.length
-              ? ` · 显示 ${visible.length} 条`
+              ? t("footer.shown", { count: visible.length })
               : ""}
-            {sniffing && status === "ready" && doneCount > 0 ? ` · 已入库 ${doneCount}` : ""}
-            {sniffing && status === "ready" && errorCount > 0 ? ` · 失败 ${errorCount}` : ""}
+            {sniffing && status === "ready" && doneCount > 0
+              ? t("footer.done", { count: doneCount })
+              : ""}
+            {sniffing && status === "ready" && errorCount > 0
+              ? t("footer.failed", { count: errorCount })
+              : ""}
           </p>
           {sniffing && sniffNotes && <p className="mt-0.5 text-[10px] leading-snug">{sniffNotes}</p>}
         </div>
@@ -746,14 +786,14 @@ export default function App() {
           <Button
             variant="outline"
             size="xs"
-            title="通知"
-            aria-label="打开通知"
+            title={t("footer.notifications")}
+            aria-label={t("footer.notificationsAria")}
             onClick={() =>
               void chrome.tabs.create({ url: `${WEB_BASE_URL.replace(/\/$/, "")}/notifications` })
             }
           >
             <Bell />
-            通知
+            {t("footer.notifications")}
           </Button>
           <Button
             variant="outline"
@@ -761,7 +801,7 @@ export default function App() {
             onClick={() => void chrome.tabs.create({ url: WEB_BASE_URL })}
           >
             <Library />
-            素材库
+            {t("footer.library")}
           </Button>
         </div>
       </footer>

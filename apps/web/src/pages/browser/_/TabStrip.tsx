@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState } from "react";
 import { Home, Plus, X } from "lucide-react";
 import { useBrowserTabStore, type BrowserTab } from "./tabStore";
@@ -73,7 +74,7 @@ function TabChip({
       {tab.closable ? (
         <button
           type="button"
-          aria-label={`关闭 ${tab.title}`}
+          aria-label={translate("关闭 {{p0}}", { p0: tab.title })}
           className="flex size-4 shrink-0 items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-muted group-hover:opacity-100"
           onClick={(e) => {
             e.stopPropagation();
@@ -116,8 +117,8 @@ export function TabStrip() {
         ))}
         <button
           type="button"
-          aria-label="新建标签页"
-          title="新建标签页"
+          aria-label={translate("新建标签页")}
+          title={translate("新建标签页")}
           className="mb-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
           onClick={() => openHomeTab()}
         >

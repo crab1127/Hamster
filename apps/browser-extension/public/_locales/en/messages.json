@@ -1,0 +1,8 @@
+{
+  "extName": { "message": "MediaForge Media Helper" },
+  "extShortName": { "message": "MediaForge" },
+  "extDescription": {
+    "message": "Collect images and videos you see while browsing into your local MediaForge library in one click."
+  },
+  "actionTitle": { "message": "MediaForge Media Helper" }
+}

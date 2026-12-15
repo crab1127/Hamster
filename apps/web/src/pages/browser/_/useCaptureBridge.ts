@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 /** 页内工具：整页/区域截图、剪藏 ↔ 主窗桥接。 */
 
 import { useEffect } from "react";
@@ -84,7 +85,7 @@ async function rpc<T>(label: string, op: string, args?: unknown): Promise<T> {
   const result = await new Promise<unknown>((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingRpc.delete(id);
-      reject(new Error(`页面操作超时：${op}`));
+      reject(new Error(translate("页面操作超时：{{p0}}", { p0: op })));
     }, RPC_TIMEOUT_MS);
     pendingRpc.set(id, { resolve, reject, timer });
     void evalIn(
@@ -139,7 +140,7 @@ async function stitchFullPage(label: string): Promise<Blob> {
       ctx = canvas.getContext("2d");
       if (!ctx) {
         bitmap.close();
-        throw new Error("无法创建画布");
+        throw new Error(translate("无法创建画布"));
       }
       ctx.drawImage(bitmap, 0, 0);
       bitmap.close();
@@ -160,7 +161,7 @@ async function stitchFullPage(label: string): Promise<Blob> {
           ctx = canvas.getContext("2d");
           if (!ctx) {
             bitmap.close();
-            throw new Error("无法创建画布");
+            throw new Error(translate("无法创建画布"));
           }
         }
         const offset = Math.round(scrollY * metrics.dpr);
@@ -177,7 +178,7 @@ async function stitchFullPage(label: string): Promise<Blob> {
     await rpc(label, "setVisible", true).catch(() => {});
   }
 
-  if (!canvas || frames === 0) throw new Error("没有截到任何画面");
+  if (!canvas || frames === 0) throw new Error(translate("没有截到任何画面"));
   return canvas.convertToBlob({ type: "image/png" });
 }
 
@@ -214,7 +215,7 @@ async function captureRegion(label: string): Promise<Blob> {
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     bitmap.close();
-    throw new Error("无法创建画布");
+    throw new Error(translate("无法创建画布"));
   }
   ctx.drawImage(bitmap, sx, sy, width, height, 0, 0, width, height);
   bitmap.close();
@@ -229,7 +230,7 @@ async function uploadShot(
 ) {
   if (blob.size > MAX_UPLOAD_BYTES) {
     throw new Error(
-      `截图 ${Math.round(blob.size / 1024 / 1024)}MB，超过 32MB 上限`,
+      translate("截图 {{p0}}MB，超过 32MB 上限", { p0: Math.round(blob.size / 1024 / 1024) }),
     );
   }
   const res = await webAssetsApi.createScreenshot(blob, {
@@ -237,7 +238,7 @@ async function uploadShot(
     page_url: pageUrl,
     title,
   });
-  return res.deduped ? "截图已在库中" : "截图已入库";
+  return res.deduped ? translate("截图已在库中") : translate("截图已入库");
 }
 
 export function useCaptureBridge() {
@@ -262,7 +263,7 @@ export function useCaptureBridge() {
         clearTimeout(pending.timer);
         pendingRpc.delete(payload.id);
         if (payload.ok) pending.resolve(payload.result);
-        else pending.reject(new Error(payload.error || "页面操作失败"));
+        else pending.reject(new Error(payload.error || translate("页面操作失败")));
       }),
     );
 
@@ -307,8 +308,8 @@ export function useCaptureBridge() {
           })
           .then((res) => {
             const message = res.deduped
-              ? "页面已更新剪藏"
-              : `已剪藏（图 ${res.images_saved}）`;
+              ? translate("页面已更新剪藏")
+              : translate("已剪藏（图 {{p0}}）", { p0: res.images_saved });
             return evalIn(req.label, replyScript(message, true));
           })
           .catch((err) => {
@@ -329,7 +330,7 @@ export function useCaptureBridge() {
             content: req.content.trim(),
           })
           .then((res) => {
-            const message = res.deduped ? "这段已在素材库" : "已保存摘录";
+            const message = res.deduped ? translate("这段已在素材库") : translate("已保存摘录");
             return evalIn(req.label, replyScript(message, true));
           })
           .catch((err) => {

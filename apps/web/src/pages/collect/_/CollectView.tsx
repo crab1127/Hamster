@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -29,24 +30,24 @@ import { useSettings } from "@/pages/settings/useSettings";
 type CollectTab = "download" | "novel" | "comic" | "music" | "video";
 
 const TABS: { id: CollectTab; label: string }[] = [
-  { id: "download", label: "下载" },
-  { id: "novel", label: "小说" },
-  { id: "comic", label: "漫画" },
-  { id: "music", label: "音乐" },
-  { id: "video", label: "影视" },
+  { id: "download", label: translate("下载") },
+  { id: "novel", label: translate("小说") },
+  { id: "comic", label: translate("漫画") },
+  { id: "music", label: translate("音乐") },
+  { id: "video", label: translate("影视") },
 ];
 
 function stateLabel(task: DownloadTaskDTO): string {
   const percent = Math.round(task.progress * 100);
   const showPercent = percent > 0;
   const map: Record<DownloadState, string> = {
-    queued: "排队中",
-    preparing: "准备中",
-    downloading: showPercent ? `下载中 ${percent}%` : "下载中",
-    paused: showPercent ? `已暂停 ${percent}%` : "已暂停",
-    completed: "已完成",
-    failed: "失败",
-    cancelled: "已取消",
+    queued: translate("排队中"),
+    preparing: translate("准备中"),
+    downloading: showPercent ? translate("下载中 {{p0}}%", { p0: percent }) : translate("下载中"),
+    paused: showPercent ? translate("已暂停 {{p0}}%", { p0: percent }) : translate("已暂停"),
+    completed: translate("已完成"),
+    failed: translate("失败"),
+    cancelled: translate("已取消"),
   };
   return map[task.state] ?? task.state;
 }
@@ -80,14 +81,14 @@ function speedText(task: DownloadTaskDTO): string | undefined {
   }
   const seconds = task.eta_seconds;
   const eta =
-    seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
-  return `${speed} · 剩 ${eta}`;
+    seconds >= 60 ? translate("{{p0}} 分 {{p1}} 秒", { p0: Math.floor(seconds / 60), p1: seconds % 60 }) : translate("{{p0}} 秒", { p0: seconds });
+  return translate("{{p0}} · 剩 {{p1}}", { p0: speed, p1: eta });
 }
 
 function engineLabel(task: DownloadTaskDTO): string | undefined {
-  if (task.engine === "aria2") return "直链";
+  if (task.engine === "aria2") return translate("直链");
   if (task.engine === "http") return "HTTP";
-  if (task.engine === "gallerydl") return "图集";
+  if (task.engine === "gallerydl") return translate("图集");
   if (task.engine === "ytdlp" || !task.engine) return "yt-dlp";
   return task.engine;
 }
@@ -167,11 +168,11 @@ export function CollectView() {
       if (data.status === "ready" && data.probe) {
         setProbe(data.probe);
         setSelector(defaultSelector(data.probe));
-        setHint(data.message ?? "请选择后下载");
+        setHint(data.message ?? translate("请选择后下载"));
       } else {
         setProbe(null);
         setSelector("");
-        setHint(data.message ?? (data.status === "skipped" ? "已跳过" : "已加入下载队列"));
+        setHint(data.message ?? (data.status === "skipped" ? translate("已跳过") : translate("已加入下载队列")));
         await refreshTasks();
       }
     },
@@ -186,7 +187,7 @@ export function CollectView() {
     mutationFn: collectApi.create,
     onSuccess: async () => {
       setError(null);
-      setHint("已加入下载队列");
+      setHint(translate("已加入下载队列"));
       setProbe(null);
       setSelector("");
       await refreshTasks();
@@ -220,11 +221,11 @@ export function CollectView() {
   const submitResolve = () => {
     const trimmed = url.trim();
     if (!trimmed) {
-      setError("先粘贴链接");
+      setError(translate("先粘贴链接"));
       return;
     }
     if (!targetLibraryId) {
-      setError("先建一个资源库再采集");
+      setError(translate("先建一个资源库再采集"));
       return;
     }
     setHint(null);
@@ -238,11 +239,11 @@ export function CollectView() {
 
   const submitSelected = () => {
     if (!probe || !selector) {
-      setError("先选择要下载的项");
+      setError(translate("先选择要下载的项"));
       return;
     }
     if (!targetLibraryId) {
-      setError("先建一个资源库再采集");
+      setError(translate("先建一个资源库再采集"));
       return;
     }
 
@@ -299,15 +300,13 @@ export function CollectView() {
           </div>
 
           <h1 className="relative mt-5 text-center text-2xl font-semibold tracking-tight text-foreground">
-            解析链接，开始下载
-          </h1>
+            {" "}{translate("解析链接，开始下载")}{" "}</h1>
           <p className="relative mt-2 text-center text-sm text-muted-foreground">
-            粘贴视频、音频或文件页面的地址
-          </p>
+            {" "}{translate("粘贴视频、音频或文件页面的地址")}{" "}</p>
 
           <div
             role="tablist"
-            aria-label="采集类型"
+            aria-label={translate("采集类型")}
             className="relative mt-6 flex flex-wrap items-center justify-center gap-1 rounded-full bg-muted/70 p-1"
           >
             {TABS.map((item) => {
@@ -350,15 +349,15 @@ export function CollectView() {
                       submitResolve();
                     }
                   }}
-                  placeholder="粘贴页面 URL，例如 https://www.bilibili.com/video/BV..."
-                  aria-label="下载链接"
+                  placeholder={translate("粘贴页面 URL，例如 https://www.bilibili.com/video/BV...")}
+                  aria-label={translate("下载链接")}
                   data-testid="collect-url-input"
                   className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                 />
                 {url && (
                   <button
                     type="button"
-                    aria-label="清空链接"
+                    aria-label={translate("清空链接")}
                     onClick={() => setUrl("")}
                     className="text-muted-foreground hover:text-foreground"
                   >
@@ -372,7 +371,7 @@ export function CollectView() {
                   onClick={submitResolve}
                   data-testid="collect-resolve-button"
                 >
-                  {resolveMutation.isPending ? "解析中…" : "解析"}
+                  {resolveMutation.isPending ? translate("解析中…") : translate("解析")}
                 </Button>
               </div>
 
@@ -381,31 +380,29 @@ export function CollectView() {
                   ? [
                       statusQuery.data.aria2_ready
                         ? `aria2 ${statusQuery.data.aria2_version ?? ""}`.trim()
-                        : "未装 aria2",
+                        : translate("未装 aria2"),
                       statusQuery.data.ready
                         ? `yt-dlp ${statusQuery.data.ytdlp_version ?? ""}`.trim()
-                        : "未装 yt-dlp",
+                        : translate("未装 yt-dlp"),
                       statusQuery.data.gallerydl_ready
                         ? `gallery-dl ${statusQuery.data.gallerydl_version ?? ""}`.trim()
-                        : "未装 gallery-dl",
-                      `并发 ${statusQuery.data.max_concurrent}`,
+                        : translate("未装 gallery-dl"),
+                      translate("并发 {{p0}}", { p0: statusQuery.data.max_concurrent }),
                     ].join(" · ")
-                  : "连接服务端…"}
+                  : translate("连接服务端…")}
               </p>
             </div>
           ) : (
             <div className="relative mt-8 max-w-md text-center">
               <p className="text-sm text-muted-foreground">
-                「{TABS.find((item) => item.id === tab)?.label}」将支持关键词搜索后下载，后续迭代接入。
-              </p>
+                「{TABS.find((item) => item.id === tab)?.label}{translate("」将支持关键词搜索后下载，后续迭代接入。")}{" "}</p>
               <Button
                 type="button"
                 variant="outline"
                 className="mt-4"
                 onClick={() => setTab("download")}
               >
-                回到下载
-              </Button>
+                {" "}{translate("回到下载")}{" "}</Button>
             </div>
           )}
 
@@ -445,10 +442,10 @@ export function CollectView() {
                 </p>
                 <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
                   {[
-                    probe.route === "gallery" ? "图集" : "视频",
+                    probe.route === "gallery" ? translate("图集") : translate("视频"),
                     probe.uploader,
                     formatDuration(probe.duration_ms ?? undefined),
-                    probe.entry_count ? `${probe.entry_count} 项` : undefined,
+                    probe.entry_count ? translate("{{p0}} 项", { p0: probe.entry_count }) : undefined,
                     probe.provider,
                   ]
                     .filter(Boolean)
@@ -482,7 +479,7 @@ export function CollectView() {
                     data-testid="collect-probe-download"
                   >
                     <Download className="size-3.5" aria-hidden />
-                    {createMutation.isPending ? "提交中…" : "下载所选"}
+                    {createMutation.isPending ? translate("提交中…") : translate("下载所选")}
                   </Button>
                   <Button
                     type="button"
@@ -494,8 +491,7 @@ export function CollectView() {
                       setHint(null);
                     }}
                   >
-                    取消
-                  </Button>
+                    {" "}{translate("取消")}{" "}</Button>
                 </div>
               </div>
             </div>
@@ -506,22 +502,19 @@ export function CollectView() {
         <section className="border-t border-border/70">
           <div className="flex items-center justify-between px-5 py-2.5">
             <h2 className="text-xs font-medium">
-              下载任务
-              <span className="ml-1 text-[11px] text-muted-foreground">{tasks.length}</span>
+              {" "}{translate("下载任务")}{" "}<span className="ml-1 text-[11px] text-muted-foreground">{tasks.length}</span>
             </h2>
             <button
               type="button"
               onClick={() => void refreshTasks()}
               className="text-[11px] text-muted-foreground hover:text-foreground"
             >
-              刷新
-            </button>
+              {" "}{translate("刷新")}{" "}</button>
           </div>
 
           {tasks.length === 0 && !tasksQuery.isLoading && (
             <p className="px-5 pb-4 text-[11px] text-muted-foreground">
-              还没有任务。粘贴链接后点「解析」；站点页 / 图集需选择后再下载。
-            </p>
+              {" "}{translate("还没有任务。粘贴链接后点「解析」；站点页 / 图集需选择后再下载。")}{" "}</p>
           )}
 
           <ul className="divide-y divide-border">
@@ -546,7 +539,7 @@ export function CollectView() {
                         task.uploader,
                         task.engine === "gallerydl"
                           ? task.bytes_total > 0
-                            ? `${task.bytes_downloaded}/${task.bytes_total} 个`
+                            ? translate("{{p0}}/{{p1}} 个", { p0: task.bytes_downloaded, p1: task.bytes_total })
                             : undefined
                           : task.bytes_total > 0
                             ? `${formatBytes(task.bytes_downloaded)} / ${formatBytes(task.bytes_total)}`
@@ -574,13 +567,12 @@ export function CollectView() {
                         size="sm"
                         variant="outline"
                         data-testid={`collect-task-${task.id}-pause`}
-                        aria-label="暂停下载"
+                        aria-label={translate("暂停下载")}
                         disabled={actionMutation.isPending}
                         onClick={() => actionMutation.mutate({ action: "pause", id: task.id })}
                       >
                         <Pause className="size-3.5" aria-hidden />
-                        暂停
-                      </Button>
+                        {" "}{translate("暂停")}{" "}</Button>
                     )}
 
                     {(task.state === "paused" || task.state === "failed") && (
@@ -589,7 +581,7 @@ export function CollectView() {
                         size="sm"
                         variant="outline"
                         data-testid={`collect-task-${task.id}-resume`}
-                        aria-label="继续下载"
+                        aria-label={translate("继续下载")}
                         disabled={actionMutation.isPending}
                         onClick={() => actionMutation.mutate({ action: "resume", id: task.id })}
                       >
@@ -598,7 +590,7 @@ export function CollectView() {
                         ) : (
                           <Play className="size-3.5" aria-hidden />
                         )}
-                        {task.state === "failed" ? "重试" : "继续"}
+                        {task.state === "failed" ? translate("重试") : translate("继续")}
                       </Button>
                     )}
 
@@ -610,7 +602,7 @@ export function CollectView() {
                           size="sm"
                           variant="ghost"
                           data-testid={`collect-task-${task.id}-cancel`}
-                          aria-label="取消下载"
+                          aria-label={translate("取消下载")}
                           disabled={actionMutation.isPending}
                           onClick={() => actionMutation.mutate({ action: "cancel", id: task.id })}
                         >
@@ -626,7 +618,7 @@ export function CollectView() {
                         size="sm"
                         variant="ghost"
                         data-testid={`collect-task-${task.id}-remove`}
-                        aria-label="删除任务记录"
+                        aria-label={translate("删除任务记录")}
                         disabled={actionMutation.isPending}
                         onClick={() => actionMutation.mutate({ action: "remove", id: task.id })}
                       >

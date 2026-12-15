@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useEffect, useRef, useState } from "react";
 import { cx } from "./cx";
 
@@ -47,7 +48,7 @@ export function RenameInput({ initialValue, placeholder, onCommit, onCancel }: R
       ref={inputRef}
       value={value}
       placeholder={placeholder}
-      aria-label={placeholder ?? "名称"}
+      aria-label={placeholder ?? translate("名称")}
       spellCheck={false}
       onChange={(event) => setValue(event.target.value)}
       onMouseDown={(event) => event.stopPropagation()}

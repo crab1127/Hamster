@@ -1,0 +1,8 @@
+{
+  "extName": { "message": "MediaForge 素材助手" },
+  "extShortName": { "message": "MediaForge" },
+  "extDescription": {
+    "message": "浏览网页时把看到的图片、视频一键收进本地 MediaForge 素材库。"
+  },
+  "actionTitle": { "message": "MediaForge 素材助手" }
+}

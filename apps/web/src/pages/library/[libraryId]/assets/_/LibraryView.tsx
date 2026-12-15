@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import {
   useCallback,
   useEffect,
@@ -547,7 +548,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
                 ? asset.file_path
                 : asset.source_url || asset.file_path
             await navigator.clipboard.writeText(text)
-            toast.add({ title: "已复制", description: text, type: "success" })
+            toast.add({ title: translate("已复制"), description: text, type: "success" })
             return
           }
           case "addToFolder":
@@ -573,8 +574,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
             await queryClient.invalidateQueries({ queryKey: ["assets"] })
             toast.add({
               title:
-                action.type === "addToFolder" ? "已加入虚拟夹" : "已移出虚拟夹",
-              description: `${affected} 项`,
+                action.type === "addToFolder" ? translate("已加入虚拟夹") : translate("已移出虚拟夹"),
+              description: translate("{{p0}} 项", { p0: affected }),
               type: "success",
             })
             clearSelection()
@@ -592,8 +593,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
             }
             await queryClient.invalidateQueries({ queryKey: ["assets"] })
             toast.add({
-              title: "已打标签",
-              description: `${affected} 项`,
+              title: translate("已打标签"),
+              description: translate("{{p0}} 项", { p0: affected }),
               type: "success",
             })
             clearSelection()
@@ -611,8 +612,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
             }
             await queryClient.invalidateQueries({ queryKey: ["assets"] })
             toast.add({
-              title: "已更新使用状态",
-              description: `${affected} 项`,
+              title: translate("已更新使用状态"),
+              description: translate("{{p0}} 项", { p0: affected }),
               type: "success",
             })
             clearSelection()
@@ -622,7 +623,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             await assetsApi.update(asset.id, { rating: action.rating })
             await queryClient.invalidateQueries({ queryKey: ["assets"] })
             toast.add({
-              title: action.rating === 0 ? "已清除评分" : "已评分",
+              title: action.rating === 0 ? translate("已清除评分") : translate("已评分"),
               type: "success",
             })
             return
@@ -639,8 +640,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
             }
             await queryClient.invalidateQueries({ queryKey: ["assets"] })
             toast.add({
-              title: action.deleteFile ? "已删除素材与文件" : "已移到回收站",
-              description: `${affected} 项`,
+              title: action.deleteFile ? translate("已删除素材与文件") : translate("已移到回收站"),
+              description: translate("{{p0}} 项", { p0: affected }),
               type: "success",
             })
             clearSelection()
@@ -651,7 +652,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
         }
       } catch (cause) {
         toast.add({
-          title: "操作失败",
+          title: translate("操作失败"),
           description: describeError(cause),
           type: "error",
         })
@@ -717,16 +718,16 @@ export function LibraryView({ scope }: LibraryViewProps) {
         await assetsApi.updateScanFilter(next)
         await queryClient.invalidateQueries({ queryKey: ["assets"] })
         toast.add({
-          title: "已加入忽略规则",
+          title: translate("已加入忽略规则"),
           description: rule,
           type: "success",
         })
       } else {
-        toast.add({ title: "规则已存在", description: rule, type: "success" })
+        toast.add({ title: translate("规则已存在"), description: rule, type: "success" })
       }
     } catch (cause) {
       toast.add({
-        title: "更新规则失败",
+        title: translate("更新规则失败"),
         description: describeError(cause),
         type: "error",
       })
@@ -752,16 +753,16 @@ export function LibraryView({ scope }: LibraryViewProps) {
 
   const title =
     scope === "virtualFolder"
-      ? (virtualFolder?.name ?? "虚拟文件夹")
+      ? (virtualFolder?.name ?? translate("虚拟文件夹"))
       : scope === "folder"
         ? folderRoot
           ? folderSub
             ? folderSub.split(/[\\/]/).filter(Boolean).slice(-1)[0]
             : folderDisplayName(folderRoot.path)
-          : "文件夹"
+          : translate("文件夹")
         : scope === "unclassified"
-          ? "未分类"
-          : "全部素材"
+          ? translate("未分类")
+          : translate("全部素材")
   /** 空态是否走「筛选无结果」：只看真实筛选条件，不含文件夹范围本身。 */
   const filteredEmpty = !isFilterEmpty(filter)
   /** 服务端只在语义分支给素材贴 score；有分数说明本次是语义结果，固定按相似度排序。 */
@@ -771,12 +772,10 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const emptyAction =
     childFolders.length > 0 ? (
       <p className="text-xs text-muted-foreground">
-        当前文件夹下没有直接素材，可从上方进入子文件夹
-      </p>
+        {" "}{translate("当前文件夹下没有直接素材，可从上方进入子文件夹")}{" "}</p>
     ) : (
       <p className="text-xs text-muted-foreground">
-        在左侧边栏添加监控文件夹开始扫描
-      </p>
+        {" "}{translate("在左侧边栏添加监控文件夹开始扫描")}{" "}</p>
     )
 
   /** 字幕 RAG 依赖文本模型；未就绪时服务端返 503 MODEL_NOT_READY，要直接说清该装哪个。 */
@@ -787,24 +786,24 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const queryError = query.error ? describeError(query.error) : null
   const errorText =
     queryError && modelNotReady
-      ? `${queryError}。到「设置 → 模型」安装并启用 bge-small-zh-v1.5。`
+      ? translate("{{p0}}。到「设置 → 模型」安装并启用 bge-small-zh-v1.5。", { p0: queryError })
       : queryError
 
   const headerStatus =
     scope === "folder" && !folderRoot && !watchRootsQuery.isLoading
-      ? "找不到该文件夹（可能已停止监控）"
+      ? translate("找不到该文件夹（可能已停止监控）")
       : scope === "virtualFolder" &&
           !virtualFolder &&
           !virtualTreeQuery.isLoading
-        ? "找不到该虚拟文件夹"
+        ? translate("找不到该虚拟文件夹")
         : query.isLoading
-          ? "加载中…"
+          ? translate("加载中…")
           : query.error
-            ? "查询失败"
+            ? translate("查询失败")
             : total > 0
-              ? `共 ${total} 个素材`
+              ? translate("共 {{p0}} 个素材", { p0: total })
               : query.isFetching
-                ? "查询中…"
+                ? translate("查询中…")
                 : ""
 
   return (
@@ -886,8 +885,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             disabled={query.isFetching}
             onClick={() => void query.refetch()}
           >
-            重试
-          </Button>
+            {" "}{translate("重试")}{" "}</Button>
         </div>
       )}
 
@@ -924,8 +922,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
                   {folder.name}
                 </span>
                 <span className="block text-[10px] text-muted-foreground">
-                  {folder.count} 项
-                </span>
+                  {translate("{{p0}} 项", { p0: folder.count })}{" "}</span>
               </span>
             </button>
           ))}
@@ -1019,23 +1016,22 @@ export function LibraryView({ scope }: LibraryViewProps) {
           <AlertDialogHeader>
             <AlertDialogTitle>
               {menuConfirm?.kind === "ignore"
-                ? `忽略所有 *.${menuConfirm.ext} 文件？`
+                ? translate("忽略所有 *.{{p0}} 文件？", { p0: menuConfirm.ext })
                 : menuConfirm?.deleteFile
-                  ? `从磁盘删除 ${menuConfirm.ids.length} 项？`
-                  : `删除 ${menuConfirm?.ids.length ?? 0} 项？`}
+                  ? translate("从磁盘删除 {{p0}} 项？", { p0: menuConfirm.ids.length })
+                  : translate("删除 {{p0}} 项？", { p0: menuConfirm?.ids.length ?? 0 })}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {menuConfirm?.kind === "ignore"
-                ? "会把这条规则加入全局扫描过滤，之后扫描时所有目录里的此类文件都跳过（已入库的不受影响）。可在「设置 → 导入过滤」里撤销。"
+                ? translate("会把这条规则加入全局扫描过滤，之后扫描时所有目录里的此类文件都跳过（已入库的不受影响）。可在「设置 → 导入过滤」里撤销。")
                 : menuConfirm?.deleteFile
-                  ? "会同时删除磁盘上的源文件，不可恢复。请确认这些文件不再需要。"
-                  : "默认只从库里移除，磁盘文件保留（可在回收站还原）。"}
+                  ? translate("会同时删除磁盘上的源文件，不可恢复。请确认这些文件不再需要。")
+                  : translate("默认只从库里移除，磁盘文件保留（可在回收站还原）。")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={() => setMenuConfirm(null)}>
-              取消
-            </AlertDialogCancel>
+              {" "}{translate("取消")}{" "}</AlertDialogCancel>
             <AlertDialogAction
               variant={
                 menuConfirm?.kind === "delete" && menuConfirm.deleteFile
@@ -1044,8 +1040,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
               }
               onClick={() => void confirmMenuAction()}
             >
-              确认
-            </AlertDialogAction>
+              {" "}{translate("确认")}{" "}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

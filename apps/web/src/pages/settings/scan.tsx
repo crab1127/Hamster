@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState } from "react";
 import { Button } from "@hdm/ui/components/button";
 import { toast } from "@hdm/ui/components/toast";
@@ -17,13 +18,13 @@ const MODE_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: "index",
-    label: "原地索引",
-    hint: "文件留在原处，只登记路径与元数据（默认）",
+    label: translate("原地索引"),
+    hint: translate("文件留在原处，只登记路径与元数据（默认）"),
   },
   {
     value: "copy",
-    label: "复制进库",
-    hint: "在库内 assets/ 存一份副本，源文件保留",
+    label: translate("复制进库"),
+    hint: translate("在库内 assets/ 存一份副本，源文件保留"),
   },
 ];
 
@@ -62,11 +63,11 @@ export function ScanSettings() {
         onSuccess: () => {
           writeLocalPreference("scan.default_mode", next);
           toast.add({
-            title: "默认导入方式已更新",
+            title: translate("默认导入方式已更新"),
             description:
               next === "copy"
-                ? "之后经托盘添加的文件夹会复制进库，源文件保留"
-                : "之后经托盘添加的文件夹会原地索引，不占用额外空间",
+                ? translate("之后经托盘添加的文件夹会复制进库，源文件保留")
+                : translate("之后经托盘添加的文件夹会原地索引，不占用额外空间"),
             type: "success",
           });
         },
@@ -87,8 +88,8 @@ export function ScanSettings() {
     const mb = Number(trimmed);
     if (!/^\d+$/.test(trimmed) || !Number.isInteger(mb) || mb < 100 || mb > 8192) {
       toast.add({
-        title: "单文件上限无效",
-        description: "请输入 100 到 8192 之间的整数（单位 MB）",
+        title: translate("单文件上限无效"),
+        description: translate("请输入 100 到 8192 之间的整数（单位 MB）"),
         type: "error",
       });
       return;
@@ -99,8 +100,8 @@ export function ScanSettings() {
         onSuccess: () => {
           setSizeDraft(null);
           toast.add({
-            title: "单文件上限已更新",
-            description: `超过 ${mb} MB 的文件将被跳过；正在进行的扫描不受影响`,
+            title: translate("单文件上限已更新"),
+            description: translate("超过 {{p0}} MB 的文件将被跳过；正在进行的扫描不受影响", { p0: mb }),
             type: "success",
           });
         },
@@ -112,12 +113,10 @@ export function ScanSettings() {
     <div className="space-y-6 px-5 py-5">
       <section className="space-y-2.5">
         <div>
-          <p className="text-xs font-medium text-foreground">默认导入方式</p>
+          <p className="text-xs font-medium text-foreground">{translate("默认导入方式")}</p>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            侧栏的「添加文件夹索引 / 复制到资源库」每次都单独选，不受这里影响。这项只决定
-            <span className="text-foreground"> 托盘「添加素材」</span>
-            等没有选择机会的入口怎么处理。
-          </p>
+            {" "}{translate("侧栏的「添加文件夹索引 / 复制到资源库」每次都单独选，不受这里影响。这项只决定")}{" "}<span className="text-foreground"> {" "}{translate("托盘「添加素材」")}</span>
+            {" "}{translate("等没有选择机会的入口怎么处理。")}{" "}</p>
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {MODE_OPTIONS.map((option) => {
@@ -143,28 +142,24 @@ export function ScanSettings() {
           })}
         </div>
         <p className="text-[11px] leading-5 text-muted-foreground">
-          不提供「移动进库」作为默认：那会在你随手拖一个文件夹时删掉源文件。
-          需要移动时请在单次操作里明确选择。
-        </p>
+          {" "}{translate("不提供「移动进库」作为默认：那会在你随手拖一个文件夹时删掉源文件。 需要移动时请在单次操作里明确选择。")}{" "}</p>
       </section>
 
       <div className="space-y-2.5 border-t border-border/70 pt-5">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-foreground">按源目录层级建文件夹</p>
+            <p className="text-xs font-medium text-foreground">{translate("按源目录层级建文件夹")}</p>
             <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-              复制进库时，按源目录结构在库里同步建同名文件夹并把素材挂进去。
-              原地索引不适用——那类素材的层级本来就由监控目录表达。
-            </p>
+              {" "}{translate("复制进库时，按源目录结构在库里同步建同名文件夹并把素材挂进去。 原地索引不适用——那类素材的层级本来就由监控目录表达。")}{" "}</p>
           </div>
           <button
             type="button"
             role="switch"
             aria-checked={mirror}
-            aria-label="按源目录层级建文件夹"
+            aria-label={translate("按源目录层级建文件夹")}
             disabled={update.isPending || mode !== "copy"}
             onClick={toggleMirror}
-            title={mode !== "copy" ? "仅「复制进库」时生效" : undefined}
+            title={mode !== "copy" ? translate("仅「复制进库」时生效") : undefined}
             className={cn(
               "relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition-colors disabled:opacity-40",
               mirror && mode === "copy"
@@ -182,18 +177,15 @@ export function ScanSettings() {
         </div>
         {mode !== "copy" && (
           <p className="text-[11px] text-muted-foreground">
-            当前默认方式为「原地索引」，这一项暂不生效。
-          </p>
+            {" "}{translate("当前默认方式为「原地索引」，这一项暂不生效。")}{" "}</p>
         )}
       </div>
 
       <div className="space-y-2.5 border-t border-border/70 pt-5">
         <div>
-          <p className="text-xs font-medium text-foreground">单文件上限</p>
+          <p className="text-xs font-medium text-foreground">{translate("单文件上限")}</p>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            超过上限的文件在扫描时直接跳过并计入「跳过」，不会中断整次扫描。
-            调大能收进更大的视频，但缩略图 / 哈希的耗时和内存占用也随之上升。
-          </p>
+            {" "}{translate("超过上限的文件在扫描时直接跳过并计入「跳过」，不会中断整次扫描。 调大能收进更大的视频，但缩略图 / 哈希的耗时和内存占用也随之上升。")}{" "}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -205,25 +197,23 @@ export function ScanSettings() {
             onChange={(event) => setSizeDraft(event.target.value)}
             disabled={update.isPending}
             className="w-24 rounded-md border border-border bg-background px-3 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-            aria-label="单文件上限（MB）"
+            aria-label={translate("单文件上限（MB）")}
           />
-          <span className="text-[11px] text-muted-foreground">MB，100 – 8192，默认 4096</span>
+          <span className="text-[11px] text-muted-foreground">{translate("MB，100 – 8192，默认 4096")}</span>
           <Button size="sm" disabled={!sizeDirty || update.isPending} onClick={saveSize}>
-            {update.isPending ? "保存中…" : "保存"}
+            {update.isPending ? translate("保存中…") : translate("保存")}
           </Button>
           {sizeDirty && (
             <Button size="sm" variant="outline" onClick={() => setSizeDraft(null)}>
-              撤销
-            </Button>
+              {" "}{translate("撤销")}{" "}</Button>
           )}
         </div>
         <p className="text-[11px] leading-5 text-muted-foreground">
-          监控目录里新出现的文件也按这个上限判定；改动对下一次扫描 / 监听生效。
-        </p>
+          {" "}{translate("监控目录里新出现的文件也按这个上限判定；改动对下一次扫描 / 监听生效。")}{" "}</p>
       </div>
 
       {settingsQuery.isError && (
-        <p className="text-[11px] text-destructive">读取偏好失败，当前显示的是内置默认值。</p>
+        <p className="text-[11px] text-destructive">{translate("读取偏好失败，当前显示的是内置默认值。")}</p>
       )}
     </div>
   );

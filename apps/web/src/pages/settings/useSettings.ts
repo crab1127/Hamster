@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { settingsApi } from "@/api/assets";
 import type { AppSettingsDTO } from "@/api/types";
@@ -45,7 +46,7 @@ export function useUpdateSettings() {
         client.setQueryData(SETTINGS_QUERY_KEY, context.previous);
       }
       toast.add({
-        title: "保存设置失败",
+        title: translate("保存设置失败"),
         description: describeError(cause),
         type: "error",
       });

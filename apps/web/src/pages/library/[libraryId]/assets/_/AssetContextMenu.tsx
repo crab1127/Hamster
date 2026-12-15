@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useState, type ReactNode } from "react";
 import {
   AppWindow,
@@ -106,39 +107,34 @@ export function AssetContextMenu({
       </ContextMenuTrigger>
       <ContextMenuContent>
         <ContextMenuGroup>
-          <ContextMenuLabel>已选择 {targetIds.length} 项</ContextMenuLabel>
+          <ContextMenuLabel>{translate("已选 {{p0}} 项", { p0: targetIds.length })}</ContextMenuLabel>
         </ContextMenuGroup>
         <ContextMenuSeparator />
 
         <ContextMenuItem onClick={() => act({ type: "preview" })}>
           <Eye />
-          打开预览
-          <ContextMenuShortcut>Enter</ContextMenuShortcut>
+          {" "}{translate("打开预览")}{" "}<ContextMenuShortcut>Enter</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem onClick={() => act({ type: "detail" })}>
           <PanelRight />
-          查看详情
-        </ContextMenuItem>
+          {" "}{translate("查看详情")}{" "}</ContextMenuItem>
 
         {isDesktop() && isFile && (
           <>
             <ContextMenuItem onClick={() => act({ type: "openExternal" })}>
               <AppWindow />
-              用默认应用打开
-              <ContextMenuShortcut>Ctrl+O</ContextMenuShortcut>
+              {" "}{translate("用默认应用打开")}{" "}<ContextMenuShortcut>Ctrl+O</ContextMenuShortcut>
             </ContextMenuItem>
             <ContextMenuItem onClick={() => act({ type: "reveal" })}>
               <FolderOpen />
-              在文件管理器中显示
-              <ContextMenuShortcut>Ctrl+B</ContextMenuShortcut>
+              {" "}{translate("在文件管理器中显示")}{" "}<ContextMenuShortcut>Ctrl+B</ContextMenuShortcut>
             </ContextMenuItem>
           </>
         )}
         {!isFile && source && (
           <ContextMenuItem onClick={() => act({ type: "openSource" })}>
             <Globe2 />
-            在浏览器打开原链接
-          </ContextMenuItem>
+            {" "}{translate("在浏览器打开原链接")}{" "}</ContextMenuItem>
         )}
 
         <ContextMenuSeparator />
@@ -147,8 +143,7 @@ export function AssetContextMenu({
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <FolderPlus />
-              添加到虚拟文件夹
-            </ContextMenuSubTrigger>
+              {" "}{translate("添加到虚拟文件夹")}{" "}</ContextMenuSubTrigger>
             <ContextMenuSubContent>
               {folderOptions.map((folder) => (
                 <ContextMenuItem
@@ -165,15 +160,13 @@ export function AssetContextMenu({
         {currentVirtualFolderId && (
           <ContextMenuItem onClick={() => act({ type: "removeFromFolder" })}>
             <FolderMinus />
-            移出当前夹
-          </ContextMenuItem>
+            {" "}{translate("移出当前夹")}{" "}</ContextMenuItem>
         )}
         {tags.length > 0 && (
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <Tags />
-              添加标签
-            </ContextMenuSubTrigger>
+              {" "}{translate("添加标签")}{" "}</ContextMenuSubTrigger>
             <ContextMenuSubContent>
               {tags.map((tag) => (
                 <ContextMenuItem
@@ -194,14 +187,12 @@ export function AssetContextMenu({
         {isFile && (
           <ContextMenuItem onClick={() => act({ type: "copyPath" })}>
             <Copy />
-            复制文件路径
-          </ContextMenuItem>
+            {" "}{translate("复制文件路径")}{" "}</ContextMenuItem>
         )}
         {source && (
           <ContextMenuItem onClick={() => act({ type: "copySource" })}>
             <Link2 />
-            复制原链接
-          </ContextMenuItem>
+            {" "}{translate("复制原链接")}{" "}</ContextMenuItem>
         )}
 
         <ContextMenuSeparator />
@@ -209,25 +200,20 @@ export function AssetContextMenu({
         <ContextMenuSub>
           <ContextMenuSubTrigger>
             <CircleDot />
-            标记为
-          </ContextMenuSubTrigger>
+            {" "}{translate("标记为")}{" "}</ContextMenuSubTrigger>
           <ContextMenuSubContent>
             <ContextMenuItem onClick={() => act({ type: "setStatus", status: 0 })}>
-              未使用
-            </ContextMenuItem>
+              {" "}{translate("未使用")}{" "}</ContextMenuItem>
             <ContextMenuItem onClick={() => act({ type: "setStatus", status: 1 })}>
-              已使用
-            </ContextMenuItem>
+              {" "}{translate("已使用")}{" "}</ContextMenuItem>
             <ContextMenuItem onClick={() => act({ type: "setStatus", status: 2 })}>
-              已导出
-            </ContextMenuItem>
+              {" "}{translate("已导出")}{" "}</ContextMenuItem>
           </ContextMenuSubContent>
         </ContextMenuSub>
         <ContextMenuSub>
           <ContextMenuSubTrigger disabled={!single}>
             <Star />
-            评分
-          </ContextMenuSubTrigger>
+            {" "}{translate("评分")}{" "}</ContextMenuSubTrigger>
           <ContextMenuSubContent>
             {[5, 4, 3, 2, 1].map((rating) => (
               <ContextMenuItem
@@ -236,41 +222,37 @@ export function AssetContextMenu({
                 onClick={() => act({ type: "setRating", rating })}
               >
                 {"★".repeat(rating)}
-                <span className="text-muted-foreground">{rating} 星</span>
+                <span className="text-muted-foreground">{rating} {" "}{translate("星")}</span>
               </ContextMenuItem>
             ))}
             <ContextMenuSeparator />
             <ContextMenuItem disabled={!single} onClick={() => act({ type: "setRating", rating: 0 })}>
-              清除评分
-            </ContextMenuItem>
+              {" "}{translate("清除评分")}{" "}</ContextMenuItem>
           </ContextMenuSubContent>
         </ContextMenuSub>
 
         {isFile && asset.extension && (
           <ContextMenuItem onClick={() => act({ type: "ignoreExt" })}>
             <Ban />
-            忽略 *.{asset.extension}
+            {" "}{translate("忽略 *.")}{asset.extension}
           </ContextMenuItem>
         )}
 
         <ContextMenuItem disabled>
           <Sparkles />
-          AI 分析（暂未开放）
-        </ContextMenuItem>
+          {" "}{translate("AI 分析（暂未开放）")}{" "}</ContextMenuItem>
 
         <ContextMenuSeparator />
         <ContextMenuItem onClick={() => act({ type: "delete", deleteFile: false })}>
           <Trash2 />
-          移到回收站
-          <ContextMenuShortcut>Delete</ContextMenuShortcut>
+          {" "}{translate("移到回收站")}{" "}<ContextMenuShortcut>Delete</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
           variant="destructive"
           onClick={() => act({ type: "delete", deleteFile: true })}
         >
           <HardDrive />
-          从磁盘删除…
-          <ContextMenuShortcut>Shift+Delete</ContextMenuShortcut>
+          {" "}{translate("从磁盘删除…")}{" "}<ContextMenuShortcut>Shift+Delete</ContextMenuShortcut>
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

@@ -1,5 +1,7 @@
+import { translate } from "@/i18n";
 import { NavLink, useLocation } from "react-router-dom"
 import { Compass, Database, Globe2, ListTodo, Settings } from "lucide-react"
+import { useTranslation } from "@hdm/i18n/react"
 import { useQuery } from "@tanstack/react-query"
 import { systemApi } from "@/api/assets"
 import { useLibraries, useResolvedLibraryId } from "@/api/useCurrentLibrary"
@@ -32,7 +34,7 @@ function railButtonClass(active: boolean) {
 function libraryBadge(name: string): string {
   const trimmed = name.trim()
   if (!trimmed) {
-    return "库"
+    return translate("库")
   }
   if (/^[\x20-\x7e]+$/.test(trimmed)) {
     return trimmed.slice(0, 4).toUpperCase()
@@ -44,6 +46,8 @@ function libraryBadge(name: string): string {
  * 侧栏：上半每个资源库一个素材入口；下半是主库管的通用模块（采集 / 任务 / 浏览器）。
  */
 function ModuleRail() {
+  const { t } = useTranslation("app")
+  const { t: tc } = useTranslation()
   const location = useLocation()
   const librariesQuery = useLibraries()
   const libraries = librariesQuery.data?.libraries ?? []
@@ -66,7 +70,7 @@ function ModuleRail() {
   return (
     <aside
       className="flex w-14 shrink-0 flex-col items-center pb-2.5"
-      aria-label="应用模块"
+      aria-label={t("rail.modulesAria")}
     >
       {/* 软件标识：始终是回到当前资源库的入口，没有库时由 `/library` 转去引导页。 */}
       <div
@@ -79,7 +83,7 @@ function ModuleRail() {
       </div>
       <nav
         className="flex max-h-[46%] shrink-0 flex-col items-center gap-1 overflow-y-auto px-1"
-        aria-label="资源库"
+        aria-label={t("rail.librariesAria")}
       >
         {libraries.map((library) => {
           const to = `/library/${encodeURIComponent(library.id)}/assets`
@@ -91,7 +95,7 @@ function ModuleRail() {
               key={library.id}
               to={to}
               title={`${library.name}\n${library.root}`}
-              aria-label={`素材 · ${library.name}`}
+              aria-label={t("rail.libraryAria", { name: library.name })}
               aria-current={active ? "page" : undefined}
               className={
                 "relative flex size-10 items-center justify-center rounded-xl transition-colors duration-150 " +
@@ -114,18 +118,18 @@ function ModuleRail() {
 
       <nav
         className="flex flex-1 flex-col items-center gap-1"
-        aria-label="通用模块"
+        aria-label={t("rail.commonAria")}
       >
         <RailLink
           to="/collect"
-          label="采集器"
+          label={t("rail.collect")}
           icon={Globe2}
           active={pathMatches(location.pathname, "/collect")}
           disabled={!hasLibrary}
         />
         <RailLink
           to="/tasks"
-          label="任务中心"
+          label={t("rail.tasks")}
           icon={ListTodo}
           active={pathMatches(location.pathname, "/tasks")}
           badge={
@@ -139,7 +143,7 @@ function ModuleRail() {
         />
         <RailLink
           to="/browser"
-          label="浏览器"
+          label={t("rail.browser")}
           icon={Compass}
           active={pathMatches(location.pathname, "/browser")}
         />
@@ -148,7 +152,7 @@ function ModuleRail() {
       <div className="mt-auto flex flex-col items-center gap-1">
         <RailLink
           to="/settings"
-          label="设置"
+          label={t("rail.settings")}
           icon={Settings}
           active={pathMatches(location.pathname, "/settings")}
         />
@@ -158,10 +162,10 @@ function ModuleRail() {
           className="flex size-10 items-center justify-center"
           title={
             health.isError
-              ? "服务端未连接"
+              ? tc("server.disconnected")
               : health.data
-                ? `服务端 v${health.data.version}`
-                : "连接服务端…"
+                ? tc("server.version", { version: health.data.version })
+                : tc("server.connecting")
           }
         >
           <span
@@ -177,10 +181,10 @@ function ModuleRail() {
           />
           <span className="sr-only">
             {health.isError
-              ? "服务端未连接"
+              ? tc("server.disconnected")
               : health.data
-                ? `服务端 v${health.data.version}`
-                : "连接服务端"}
+                ? tc("server.version", { version: health.data.version })
+                : tc("server.connecting")}
           </span>
         </div>
       </div>
@@ -206,11 +210,12 @@ function RailLink({
   /** 没有资源库时禁用采集（下载需要落点库）。 */
   disabled?: boolean
 }) {
+  const { t } = useTranslation("app")
   if (disabled) {
     return (
       <span
         aria-disabled
-        title={`${label}（先建一个资源库）`}
+        title={t("rail.disabledHint", { label })}
         className="relative flex size-10 cursor-not-allowed items-center justify-center rounded-xl text-muted-foreground/40"
       >
         <Icon className="size-[18px]" aria-hidden />
@@ -239,7 +244,7 @@ function RailLink({
           {badge}
         </span>
       )}
-      {active && <span className="sr-only">（当前）</span>}
+      {active && <span className="sr-only">{t("rail.current")}</span>}
     </NavLink>
   )
 }

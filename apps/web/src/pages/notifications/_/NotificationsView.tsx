@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import {
   AlertTriangle,
   Bell,
@@ -64,7 +65,7 @@ function NotificationRow({
         <div className="flex min-w-0 items-center gap-2">
           <p className="truncate text-xs font-medium">{item.title}</p>
           {!item.read && (
-            <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label="未读" />
+            <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label={translate("未读")} />
           )}
           <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
             {formatTime(item.created_at)}
@@ -81,7 +82,7 @@ function NotificationRow({
             size="sm"
             variant="ghost"
             disabled={busy}
-            aria-label="标为已读"
+            aria-label={translate("标为已读")}
             onClick={() => onRead(item.id)}
           >
             <CheckCheck className="size-3.5" aria-hidden />
@@ -92,7 +93,7 @@ function NotificationRow({
           size="sm"
           variant="ghost"
           disabled={busy}
-          aria-label="删除通知"
+          aria-label={translate("删除通知")}
           onClick={() => onRemove(item.id)}
         >
           <Trash2 className="size-3.5" aria-hidden />
@@ -113,10 +114,10 @@ export function NotificationsView() {
     <main className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-4 px-5 py-2.5">
         <p className="min-w-0 flex-1 text-[11px] text-muted-foreground">
-          {query.isLoading && "连接服务端…"}
-          {query.isError && <span className="text-destructive">读取通知失败</span>}
+          {query.isLoading && translate("连接服务端…")}
+          {query.isError && <span className="text-destructive">{translate("读取通知失败")}</span>}
           {query.data &&
-            (unread > 0 ? `${unread} 条未读 · 共 ${items.length} 条` : `共 ${items.length} 条`)}
+            (unread > 0 ? translate("{{p0}} 条未读 · 共 {{p1}} 条", { p0: unread, p1: items.length }) : translate("共 {{p0}} 条", { p0: items.length }))}
         </p>
         {unread > 0 && (
           <Button
@@ -127,8 +128,7 @@ export function NotificationsView() {
             onClick={() => markAllRead.mutate()}
           >
             <CheckCheck className="size-3.5" aria-hidden />
-            全部已读
-          </Button>
+            {" "}{translate("全部已读")}{" "}</Button>
         )}
       </div>
 
@@ -143,10 +143,9 @@ export function NotificationsView() {
               <Bell className="size-6 text-muted-foreground" aria-hidden />
             </div>
             <div>
-              <p className="text-sm font-medium">暂无通知</p>
+              <p className="text-sm font-medium">{translate("暂无通知")}</p>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                扫描或部分分析失败时会出现在这里。
-              </p>
+                {" "}{translate("扫描或部分分析失败时会出现在这里。")}{" "}</p>
             </div>
           </div>
         )}

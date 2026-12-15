@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useTranslation } from "@hdm/i18n/react";
 import { ChevronDown, FilterX } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
 import { DEFAULT_FILTER, listExts, TINY_EDGE } from "@/shared/media";
@@ -23,43 +24,43 @@ import type {
  * 焦点陷阱与 portal 定位，在这个尺寸下得不偿失（`App.tsx` 的排序原本就是原生 select）。
  */
 
-const KIND_TABS: { value: MediaKind | "all"; label: string }[] = [
-  { value: "all", label: "全部" },
-  { value: "image", label: "图片" },
-  { value: "video", label: "视频" },
-  { value: "audio", label: "音频" },
+const KIND_TABS: { value: MediaKind | "all"; labelKey: string }[] = [
+  { value: "all", labelKey: "filters.kinds.all" },
+  { value: "image", labelKey: "filters.kinds.image" },
+  { value: "video", labelKey: "filters.kinds.video" },
+  { value: "audio", labelKey: "filters.kinds.audio" },
 ];
 
-const RESOLUTION_OPTIONS: { value: ResolutionFilter; label: string }[] = [
-  { value: "all", label: "分辨率" },
-  { value: "720", label: "≥ 720p" },
-  { value: "1080", label: "≥ 1080p" },
-  { value: "2k", label: "≥ 2K" },
-  { value: "4k", label: "≥ 4K" },
-  { value: "custom", label: "自定义…" },
+const RESOLUTION_OPTIONS: { value: ResolutionFilter; labelKey: string }[] = [
+  { value: "all", labelKey: "filters.resolution.all" },
+  { value: "720", labelKey: "filters.resolution.720" },
+  { value: "1080", labelKey: "filters.resolution.1080" },
+  { value: "2k", labelKey: "filters.resolution.2k" },
+  { value: "4k", labelKey: "filters.resolution.4k" },
+  { value: "custom", labelKey: "filters.resolution.custom" },
 ];
 
-const SIZE_OPTIONS: { value: SizeFilter; label: string }[] = [
-  { value: "all", label: "大小" },
-  { value: "small", label: "< 100 KB" },
-  { value: "medium", label: "100 KB–1 MB" },
-  { value: "large", label: "1–10 MB" },
-  { value: "xl", label: "> 10 MB" },
-  { value: "custom", label: "自定义…" },
+const SIZE_OPTIONS: { value: SizeFilter; labelKey: string }[] = [
+  { value: "all", labelKey: "filters.size.all" },
+  { value: "small", labelKey: "filters.size.small" },
+  { value: "medium", labelKey: "filters.size.medium" },
+  { value: "large", labelKey: "filters.size.large" },
+  { value: "xl", labelKey: "filters.size.xl" },
+  { value: "custom", labelKey: "filters.size.custom" },
 ];
 
-const ORIENTATION_OPTIONS: { value: OrientationFilter; label: string }[] = [
-  { value: "all", label: "方向" },
-  { value: "landscape", label: "横图" },
-  { value: "portrait", label: "竖图" },
-  { value: "square", label: "方图" },
+const ORIENTATION_OPTIONS: { value: OrientationFilter; labelKey: string }[] = [
+  { value: "all", labelKey: "filters.orientation.all" },
+  { value: "landscape", labelKey: "filters.orientation.landscape" },
+  { value: "portrait", labelKey: "filters.orientation.portrait" },
+  { value: "square", labelKey: "filters.orientation.square" },
 ];
 
-const SORT_OPTIONS: { value: MediaSort; label: string }[] = [
-  { value: "default", label: "页面顺序" },
-  { value: "size", label: "按大小" },
-  { value: "dimensions", label: "按尺寸" },
-  { value: "duration", label: "按时长" },
+const SORT_OPTIONS: { value: MediaSort; labelKey: string }[] = [
+  { value: "default", labelKey: "filters.sort.default" },
+  { value: "size", labelKey: "filters.sort.size" },
+  { value: "dimensions", labelKey: "filters.sort.dimensions" },
+  { value: "duration", labelKey: "filters.sort.duration" },
 ];
 
 interface SelectProps<T extends string> {
@@ -124,6 +125,8 @@ export function FilterBar({
   tinyCount,
   shown,
 }: FilterBarProps) {
+  const { t } = useTranslation("panel");
+  const { t: tc } = useTranslation();
   const exts = useMemo(() => listExts(items), [items]);
   const patch = (part: Partial<MediaFilter>) => onChange({ ...filter, ...part });
   const dirty =
@@ -134,11 +137,32 @@ export function FilterBar({
     filter.orientation !== "all" ||
     filter.hideTiny;
 
+  const kindTabs = KIND_TABS.map((option) => ({
+    value: option.value,
+    label: t(option.labelKey),
+  }));
+  const resolutionOptions = RESOLUTION_OPTIONS.map((option) => ({
+    value: option.value,
+    label: t(option.labelKey),
+  }));
+  const sizeOptions = SIZE_OPTIONS.map((option) => ({
+    value: option.value,
+    label: t(option.labelKey),
+  }));
+  const orientationOptions = ORIENTATION_OPTIONS.map((option) => ({
+    value: option.value,
+    label: t(option.labelKey),
+  }));
+  const sortOptions = SORT_OPTIONS.map((option) => ({
+    value: option.value,
+    label: t(option.labelKey),
+  }));
+
   return (
     <div className="space-y-1.5 border-b px-3 py-2">
       {/* 类型：带条数，点一下就知道这类有多少。 */}
       <div className="flex flex-wrap items-center gap-1">
-        {KIND_TABS.map((option) => {
+        {kindTabs.map((option) => {
           const active = filter.kind === option.value;
           return (
             <button
@@ -158,7 +182,7 @@ export function FilterBar({
           );
         })}
         <span className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground">
-          {shown} 条
+          {t("filters.shown", { count: shown })}
         </span>
       </div>
 
@@ -166,55 +190,55 @@ export function FilterBar({
       <div className="flex flex-wrap items-center gap-1">
         <CompactSelect
           value={filter.resolution}
-          options={RESOLUTION_OPTIONS}
+          options={resolutionOptions}
           onChange={(resolution) => patch({ resolution })}
-          label="分辨率筛选"
+          label={t("filters.resolution.aria")}
           active={filter.resolution !== "all"}
         />
         <CompactSelect
           value={filter.size}
-          options={SIZE_OPTIONS}
+          options={sizeOptions}
           onChange={(size) => patch({ size })}
-          label="文件大小筛选"
+          label={t("filters.size.aria")}
           active={filter.size !== "all"}
         />
         {exts.length > 1 && (
           <CompactSelect
             value={filter.ext}
             options={[
-              { value: "", label: "格式" },
+              { value: "", label: t("filters.format") },
               ...exts.map((ext) => ({ value: ext, label: ext.toUpperCase() })),
             ]}
             onChange={(ext) => patch({ ext })}
-            label="文件格式筛选"
+            label={t("filters.formatAria")}
             active={filter.ext !== ""}
           />
         )}
         {filter.kind !== "audio" && (
           <CompactSelect
             value={filter.orientation}
-            options={ORIENTATION_OPTIONS}
+            options={orientationOptions}
             onChange={(orientation) => patch({ orientation })}
-            label="画面方向筛选"
+            label={t("filters.orientation.aria")}
             active={filter.orientation !== "all"}
           />
         )}
         <CompactSelect
           value={sort}
-          options={SORT_OPTIONS}
+          options={sortOptions}
           onChange={onSortChange}
-          label="排序方式"
+          label={t("filters.sort.aria")}
           active={sort !== "default"}
         />
         {dirty && (
           <button
             type="button"
             onClick={() => onChange({ ...DEFAULT_FILTER })}
-            title="清除全部筛选"
+            title={t("filters.clearTitle")}
             className="flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[11px] text-muted-foreground hover:bg-muted"
           >
             <FilterX className="size-3" />
-            清除
+            {tc("action.clear")}
           </button>
         )}
       </div>
@@ -224,7 +248,7 @@ export function FilterBar({
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
           {filter.resolution === "custom" && (
             <label className="flex items-center gap-1">
-              短边 ≥
+              {t("filters.minEdge")}
               <input
                 type="number"
                 min={16}
@@ -241,7 +265,7 @@ export function FilterBar({
           )}
           {filter.size === "custom" && (
             <label className="flex items-center gap-1">
-              大小 ≥
+              {t("filters.minSize")}
               <input
                 type="number"
                 min={0}
@@ -263,7 +287,7 @@ export function FilterBar({
                 onChange={(event) => patch({ hideTiny: event.target.checked })}
                 className="size-3 accent-primary"
               />
-              隐藏小图（短边 &lt; {TINY_EDGE}px，{tinyCount} 个）
+              {t("filters.hideTiny", { edge: TINY_EDGE, count: tinyCount })}
             </label>
           )}
         </div>
@@ -274,14 +298,15 @@ export function FilterBar({
 
 /** 筛选后为空时给一条能直接点的出口（与 `FilterBar` 同处一个文件，避免散落）。 */
 export function FilterEmpty({ onClear }: { onClear: () => void }) {
+  const { t } = useTranslation("panel");
   return (
     <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
-      <p className="text-xs font-medium">当前筛选下没有素材</p>
+      <p className="text-xs font-medium">{t("filters.emptyTitle")}</p>
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        尺寸 / 大小未知的条目不会被筛掉，所以空列表通常意味着阈值定得太高。
+        {t("filters.emptyDesc")}
       </p>
       <Button variant="outline" size="xs" onClick={onClear}>
-        清除筛选
+        {t("filters.clearFilter")}
       </Button>
     </div>
   );

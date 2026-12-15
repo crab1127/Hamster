@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
+import { useTranslation } from "@hdm/i18n/react";
 import { Check, ExternalLink, Film, Image as ImageIcon, Music4, TriangleAlert } from "lucide-react";
 import { extOf, formatBytes, formatDuration, hostOf } from "@/shared/media";
 import type { MediaItem } from "@/shared/media";
@@ -33,6 +34,7 @@ interface ThumbProps {
 }
 
 function Thumb({ item, measured }: ThumbProps) {
+  const { t } = useTranslation("panel");
   const [broken, setBroken] = useState(false);
   // 图片用原图（能显示才说明地址有效），音视频用封面。
   const source = item.thumbnailUrl ?? (item.kind === "image" ? item.url : item.posterUrl);
@@ -110,10 +112,10 @@ function Thumb({ item, measured }: ThumbProps) {
       {!item.importable && (
         <span
           className="absolute inset-x-0 top-0 flex items-center gap-1 bg-amber-500/90 px-1 py-0.5 text-[10px] text-black"
-          title="服务端没有这个格式的解码器（AVIF / HEIC），入库会被拒绝"
+          title={t("card.notImportableTitle")}
         >
           <TriangleAlert className="size-3" />
-          不可入库
+          {t("card.notImportable")}
         </span>
       )}
     </div>
@@ -130,6 +132,7 @@ function Chip({ children }: { children: ReactNode }) {
 
 /** 入库状态徽标：`idle` 不显示，其余给一句确定的结果与配色。 */
 function ImportBadge({ state }: { state: ImportState | undefined }) {
+  const { t } = useTranslation("panel");
   if (!state || state.phase === "idle") {
     return null;
   }
@@ -140,20 +143,14 @@ function ImportBadge({ state }: { state: ImportState | undefined }) {
     deduped: "bg-amber-500/15 text-amber-700",
     error: "bg-destructive/15 text-destructive",
   };
-  const text: Record<Exclude<ImportState["phase"], "idle">, string> = {
-    queued: "排队中",
-    running: "导入中…",
-    done: "已入库",
-    deduped: "已存在",
-    error: "失败",
-  };
+  const label = t(`card.status.${state.phase}`);
   return (
     <span
       className={`rounded-sm px-1 text-[10px] ${tone[state.phase]}`}
-      aria-label={`入库状态：${text[state.phase]}`}
-      title={state.error ?? text[state.phase]}
+      aria-label={t("card.importStatusAria", { status: label })}
+      title={state.error ?? label}
     >
-      {text[state.phase]}
+      {label}
     </span>
   );
 }
@@ -167,6 +164,7 @@ interface MediaCardProps {
 }
 
 export function MediaCard({ item, selected, onToggle, state, measured }: MediaCardProps) {
+  const { t } = useTranslation("panel");
   const selectable = item.importable;
   const failed = state?.phase === "error";
 
@@ -182,7 +180,7 @@ export function MediaCard({ item, selected, onToggle, state, measured }: MediaCa
         disabled={!selectable}
         onClick={() => onToggle(item.id)}
         aria-pressed={selected}
-        aria-label={`${selectable ? "选择" : "无法入库："}${item.label}`}
+        aria-label={`${selectable ? t("card.select") : t("card.cannotImport")}${item.label}`}
         className={`flex flex-col text-left ${
           selectable ? "cursor-pointer" : "cursor-not-allowed opacity-70"
         }`}
@@ -212,7 +210,9 @@ export function MediaCard({ item, selected, onToggle, state, measured }: MediaCa
             <span className="ml-auto flex shrink-0 items-center gap-1">
               {item.source !== "dom" && (
                 <span className="rounded-sm bg-muted px-1 text-[10px] text-muted-foreground">
-                  {item.source === "network" ? "网络" : "性能"}
+                  {item.source === "network"
+                    ? t("card.sourceNetwork")
+                    : t("card.sourcePerformance")}
                 </span>
               )}
               <ImportBadge state={state} />
@@ -230,7 +230,7 @@ export function MediaCard({ item, selected, onToggle, state, measured }: MediaCa
         href={item.url}
         target="_blank"
         rel="noreferrer"
-        title="在新标签页打开原文件"
+        title={t("card.openOriginal")}
         className="absolute right-1 top-1 rounded bg-black/40 p-0.5 text-white opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
       >
         <ExternalLink className="size-3" />

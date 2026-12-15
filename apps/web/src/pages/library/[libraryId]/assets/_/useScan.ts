@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { assetsApi } from "@/api/assets";
@@ -96,19 +97,19 @@ export function useScan(): UseScanResult {
             await queryClient.invalidateQueries({ queryKey: ["watch-roots"] });
             if (next.state === "done") {
               // `scanned` 是「处理过」不是「入库」，曾经把两者混用（全重复时会报入库 N 个）。
-              const parts = [`入库 ${next.inserted} 个`];
+              const parts = [translate("入库 {{p0}} 个", { p0: next.inserted })];
               if (next.mirrored_folders > 0) {
-                parts.push(`新建文件夹 ${next.mirrored_folders} 个`);
+                parts.push(translate("新建文件夹 {{p0}} 个", { p0: next.mirrored_folders }));
               }
               if (next.filtered > 0) {
-                parts.push(`被规则过滤 ${next.filtered} 个`);
+                parts.push(translate("被规则过滤 {{p0}} 个", { p0: next.filtered }));
               }
               if (next.skipped > 0) {
-                parts.push(`跳过 ${next.skipped} 个`);
+                parts.push(translate("跳过 {{p0}} 个", { p0: next.skipped }));
               }
-              void notify("扫描完成", parts.join("，"));
+              void notify(translate("扫描完成"), parts.join("，"));
             } else if (next.state === "failed") {
-              setError(next.error ?? "扫描失败");
+              setError(next.error ?? translate("扫描失败"));
             }
             return;
           }

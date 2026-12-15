@@ -196,6 +196,7 @@ async fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError>
                 asset_id: None,
                 file_path: None,
                 engine: None,
+                engine_code: None,
                 quality: None,
                 duration_ms: None,
             })
@@ -254,6 +255,7 @@ async fn tool_group(state: &AppState) -> Option<TaskGroupDTO> {
                 asset_id: None,
                 file_path: None,
                 engine: None,
+                engine_code: None,
                 quality: None,
                 duration_ms: None,
             })
@@ -365,6 +367,7 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
         asset_id: task.asset_id,
         file_path: task.file_path,
         engine: engine_label.map(str::to_string),
+        engine_code: (!task.engine.is_empty()).then(|| task.engine.clone()),
         quality: if task.quality.is_empty() {
             None
         } else {

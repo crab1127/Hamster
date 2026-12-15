@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { librariesApi } from "@/api/assets";
 import type { LibraryDTO } from "@/api/types";
 import { isDesktop, pickAssets } from "@/lib/desktop";
@@ -15,7 +16,7 @@ import { rootQueryClient } from "@/lib/queryClient";
 export function folderName(path: string): string {
   const normalized = path.trim().replace(/[\\/]+$/, "");
   const segments = normalized.split(/[\\/]/);
-  return segments[segments.length - 1]?.trim() || "资源库";
+  return segments[segments.length - 1]?.trim() || translate("资源库");
 }
 
 /**

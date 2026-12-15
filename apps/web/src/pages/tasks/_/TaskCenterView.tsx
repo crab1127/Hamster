@@ -1,3 +1,4 @@
+import { translate } from "@/i18n";
 import { useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import {
@@ -44,9 +45,9 @@ const SOURCE_ICON: Partial<Record<TaskSource, LucideIcon>> = {
 }
 
 const SOURCE_LABEL: Partial<Record<TaskSource, string>> = {
-  download: "下载",
-  model: "模型",
-  tool: "工具",
+  download: translate("下载"),
+  model: translate("模型"),
+  tool: translate("工具"),
 }
 
 function phaseLabel(item: TaskItemDTO): string {
@@ -55,29 +56,29 @@ function phaseLabel(item: TaskItemDTO): string {
   const show = percent !== null && percent > 0
   switch (item.phase) {
     case "queued":
-      return "排队中"
+      return translate("排队中")
     case "preparing":
-      return "准备中"
+      return translate("准备中")
     case "downloading":
-      return show ? `下载中 ${percent}%` : "下载中"
+      return show ? translate("下载中 {{p0}}%", { p0: percent }) : translate("下载中")
     case "paused":
-      return show ? `已暂停 ${percent}%` : "已暂停"
+      return show ? translate("已暂停 {{p0}}%", { p0: percent }) : translate("已暂停")
     case "verifying":
-      return "校验中"
+      return translate("校验中")
     case "extracting":
-      return "解压中"
+      return translate("解压中")
     case "failed":
-      return "失败"
+      return translate("失败")
     case "completed":
-      return "已完成"
+      return translate("已完成")
     case "cancelled":
-      return "已取消"
+      return translate("已取消")
     default:
       if (item.state === "running")
-        return show ? `进行中 ${percent}%` : "进行中"
-      if (item.state === "waiting") return "排队中"
-      if (item.state === "failed") return "失败"
-      if (item.state === "completed") return "已完成"
+        return show ? translate("进行中 {{p0}}%", { p0: percent }) : translate("进行中")
+      if (item.state === "waiting") return translate("排队中")
+      if (item.state === "failed") return translate("失败")
+      if (item.state === "completed") return translate("已完成")
       return item.state
   }
 }
@@ -93,37 +94,54 @@ function phaseClass(item: TaskItemDTO): string {
 function formatEta(seconds?: number | null): string | undefined {
   if (seconds == null || seconds <= 0) return undefined
   if (seconds >= 3600) {
-    return `${Math.floor(seconds / 3600)} 时 ${Math.floor((seconds % 3600) / 60)} 分`
+    return translate("{{p0}} 时 {{p1}} 分", { p0: Math.floor(seconds / 3600), p1: Math.floor((seconds % 3600) / 60) })
   }
   if (seconds >= 60) {
-    return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+    return translate("{{p0}} 分 {{p1}} 秒", { p0: Math.floor(seconds / 60), p1: seconds % 60 })
   }
-  return `${seconds} 秒`
+  return translate("{{p0}} 秒", { p0: seconds })
+}
+
+/** 把服务端引擎代码转成当前语言的名称；旧服务端没有 `engine_code` 时回退到 `engine` 标签。 */
+function engineName(item: TaskItemDTO): string | undefined {
+  switch (item.engine_code) {
+    case "aria2":
+      return translate("直链")
+    case "http":
+      return "HTTP"
+    case "gallerydl":
+      return translate("图集")
+    case "ytdlp":
+      return "yt-dlp"
+    case null:
+    case undefined:
+      return item.engine ?? undefined
+    default:
+      return item.engine_code
+  }
 }
 
 function metaLine(item: TaskItemDTO): string {
   const parts: string[] = []
-  if (item.engine) parts.push(item.engine)
+  const engine = engineName(item)
+  if (engine) parts.push(engine)
   if (item.subtitle) parts.push(item.subtitle)
   if (item.quality) parts.push(item.quality)
   const duration = formatDuration(item.duration_ms ?? undefined)
   if (duration) parts.push(duration)
 
-  if (item.engine === "图集" && (item.bytes_total ?? 0) > 0) {
-    parts.push(`${item.bytes_downloaded ?? 0}/${item.bytes_total} 个`)
+  if (item.engine_code === "gallerydl" && (item.bytes_total ?? 0) > 0) {
+    parts.push(translate("{{p0}}/{{p1}} 个", { p0: item.bytes_downloaded ?? 0, p1: item.bytes_total }))
   } else if ((item.bytes_total ?? 0) > 0) {
     parts.push(
       `${formatBytes(item.bytes_downloaded ?? 0)} / ${formatBytes(item.bytes_total ?? 0)}`
     )
-  } else if (item.detail) {
-    // 模型等：用服务端 detail
-    parts.push(item.detail)
   }
 
   if (item.phase === "downloading" && item.speed_bps) {
     parts.push(`${formatBytes(item.speed_bps)}/s`)
     const eta = formatEta(item.eta_seconds)
-    if (eta) parts.push(`剩 ${eta}`)
+    if (eta) parts.push(translate("剩 {{p0}}", { p0: eta }))
   }
 
   return parts.filter(Boolean).join(" · ") || "—"
@@ -167,6 +185,7 @@ function matchesFilter(
       item.detail,
       item.error,
       item.engine,
+      item.engine_code,
     ]
       .filter(Boolean)
       .join("\n")
@@ -262,14 +281,14 @@ function TaskRow({
             className="mt-3.5 size-3.5 shrink-0 accent-primary"
             checked={selected}
             onChange={onToggle}
-            aria-label={`选择 ${item.title}`}
+            aria-label={translate("选择 {{p0}}", { p0: item.title })}
           />
 
           <button
             type="button"
             className="relative mt-0.5 size-12 shrink-0 overflow-hidden rounded-xl bg-muted"
             onClick={item.asset_id ? onOpenAsset : onOpenUrl}
-            aria-label="打开"
+            aria-label={translate("打开")}
           >
             {item.thumbnail_url ? (
               <img
@@ -349,8 +368,7 @@ function TaskRow({
                 onClick={onPause}
               >
                 <Pause className="size-3.5" aria-hidden />
-                暂停
-              </Button>
+                {" "}{translate("暂停")}{" "}</Button>
             )}
             {item.retryable && (
               <Button
@@ -366,8 +384,8 @@ function TaskRow({
                   <Play className="size-3.5" aria-hidden />
                 )}
                 {item.phase === "failed" || item.state === "failed"
-                  ? "重试"
-                  : "继续"}
+                  ? translate("重试")
+                  : translate("继续")}
               </Button>
             )}
             {item.state === "completed" && item.asset_id && (
@@ -378,8 +396,7 @@ function TaskRow({
                 onClick={onOpenAsset}
               >
                 <ExternalLink className="size-3.5" aria-hidden />
-                打开
-              </Button>
+                {" "}{translate("打开")}{" "}</Button>
             )}
             {item.cancelable && (
               <Button
@@ -387,7 +404,7 @@ function TaskRow({
                 size="sm"
                 variant="ghost"
                 disabled={busy}
-                aria-label={`取消 ${item.title}`}
+                aria-label={translate("取消 {{p0}}", { p0: item.title })}
                 onClick={onCancel}
               >
                 <X className="size-3.5" aria-hidden />
@@ -399,7 +416,7 @@ function TaskRow({
                 size="sm"
                 variant="ghost"
                 disabled={busy}
-                aria-label={`删除 ${item.title}`}
+                aria-label={translate("删除 {{p0}}", { p0: item.title })}
                 onClick={onRemove}
               >
                 <Trash2 className="size-3.5" aria-hidden />
@@ -413,8 +430,7 @@ function TaskRow({
         {item.pausable && (
           <ContextMenuItem disabled={busy} onClick={onPause}>
             <Pause className="size-3.5" aria-hidden />
-            暂停
-          </ContextMenuItem>
+            {" "}{translate("暂停")}{" "}</ContextMenuItem>
         )}
         {item.retryable && (
           <ContextMenuItem disabled={busy} onClick={onResume}>
@@ -423,51 +439,44 @@ function TaskRow({
             ) : (
               <Play className="size-3.5" aria-hidden />
             )}
-            {item.state === "failed" ? "重试" : "继续"}
+            {item.state === "failed" ? translate("重试") : translate("继续")}
           </ContextMenuItem>
         )}
         {item.cancelable && (
           <ContextMenuItem disabled={busy} onClick={onCancel}>
             <X className="size-3.5" aria-hidden />
-            取消
-          </ContextMenuItem>
+            {" "}{translate("取消")}{" "}</ContextMenuItem>
         )}
         {item.removable && (
           <ContextMenuItem disabled={busy} onClick={onRemove}>
             <Trash2 className="size-3.5" aria-hidden />
-            删除记录
-          </ContextMenuItem>
+            {" "}{translate("删除记录")}{" "}</ContextMenuItem>
         )}
         <ContextMenuSeparator />
         {item.url && (
           <ContextMenuItem onClick={onOpenUrl}>
             <ExternalLink className="size-3.5" aria-hidden />
-            打开源链接
-          </ContextMenuItem>
+            {" "}{translate("打开源链接")}{" "}</ContextMenuItem>
         )}
         {item.url && (
           <ContextMenuItem onClick={() => onCopy(item.url!)}>
             <Copy className="size-3.5" aria-hidden />
-            复制链接
-          </ContextMenuItem>
+            {" "}{translate("复制链接")}{" "}</ContextMenuItem>
         )}
         {item.error && (
           <ContextMenuItem onClick={() => onCopy(item.error!)}>
             <Copy className="size-3.5" aria-hidden />
-            复制错误
-          </ContextMenuItem>
+            {" "}{translate("复制错误")}{" "}</ContextMenuItem>
         )}
         {item.asset_id && item.library_id && (
           <ContextMenuItem onClick={onOpenAsset}>
             <ExternalLink className="size-3.5" aria-hidden />
-            在资源库中显示
-          </ContextMenuItem>
+            {" "}{translate("在资源库中显示")}{" "}</ContextMenuItem>
         )}
         {item.file_path && (
           <ContextMenuItem onClick={onReveal}>
             <FolderOpen className="size-3.5" aria-hidden />
-            打开文件位置
-          </ContextMenuItem>
+            {" "}{translate("打开文件位置")}{" "}</ContextMenuItem>
         )}
       </ContextMenuContent>
     </ContextMenu>
@@ -546,7 +555,7 @@ export function TaskCenterView() {
     )
 
   const clearCompleted = () => {
-    if (!window.confirm("清除所有已完成的下载记录？")) return
+    if (!window.confirm(translate("清除所有已完成的下载记录？"))) return
     void runMany(
       items.filter((item) => item.state === "completed" && item.removable),
       (item) => actions.remove.mutateAsync({ source: item.source, id: item.id })
@@ -554,7 +563,7 @@ export function TaskCenterView() {
   }
 
   const clearFailed = () => {
-    if (!window.confirm("清除所有失败任务记录？")) return
+    if (!window.confirm(translate("清除所有失败任务记录？"))) return
     void runMany(
       items.filter((item) => item.state === "failed" && item.removable),
       (item) => actions.remove.mutateAsync({ source: item.source, id: item.id })
@@ -579,7 +588,7 @@ export function TaskCenterView() {
   const bulkRemove = () => {
     if (
       !window.confirm(
-        `删除选中的 ${selectedItems.filter((i) => i.removable).length} 条记录？`
+        translate("删除选中的 {{p0}} 条记录？", { p0: selectedItems.filter((i) => i.removable).length })
       )
     ) {
       return
@@ -639,11 +648,11 @@ export function TaskCenterView() {
         <div className="flex flex-wrap gap-0.5">
           {(
             [
-              ["all", "全部"],
-              ["running", "进行中"],
-              ["waiting", "排队/暂停"],
-              ["failed", "失败"],
-              ["completed", "最近完成"],
+              ["all", translate("全部")],
+              ["running", translate("进行中")],
+              ["waiting", translate("排队/暂停")],
+              ["failed", translate("失败")],
+              ["completed", translate("最近完成")],
             ] as const
           ).map(([id, label]) => (
             <Chip key={id} active={status === id} onClick={() => setStatus(id)}>
@@ -696,8 +705,7 @@ export function TaskCenterView() {
               onClick={pauseAll}
             >
               <Pause className="size-3.5" aria-hidden />
-              全部暂停
-            </Button>
+              {" "}{translate("全部暂停")}{" "}</Button>
           )}
           {hasPaused && (
             <Button
@@ -708,8 +716,7 @@ export function TaskCenterView() {
               onClick={resumeAll}
             >
               <Play className="size-3.5" aria-hidden />
-              全部继续
-            </Button>
+              {" "}{translate("全部继续")}{" "}</Button>
           )}
           {status === "completed" && hasCompleted && (
             <Button
@@ -719,8 +726,7 @@ export function TaskCenterView() {
               disabled={actions.busy}
               onClick={clearCompleted}
             >
-              清除已完成
-            </Button>
+              {" "}{translate("清除已完成")}{" "}</Button>
           )}
           {status === "failed" && hasFailedRemovable && (
             <Button
@@ -730,15 +736,14 @@ export function TaskCenterView() {
               disabled={actions.busy}
               onClick={clearFailed}
             >
-              清除失败
-            </Button>
+              {" "}{translate("清除失败")}{" "}</Button>
           )}
           <label className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索"
+              placeholder={translate("搜索")}
               className="h-8 w-36 rounded-xl bg-muted/50 pr-2.5 pl-8 text-[12px] transition-colors outline-none placeholder:text-muted-foreground/70 focus:bg-muted"
             />
           </label>
@@ -746,12 +751,12 @@ export function TaskCenterView() {
             value={sort}
             onChange={(event) => setSort(event.target.value as SortKey)}
             className="h-8 rounded-xl bg-muted/50 px-2.5 text-[12px] outline-none"
-            aria-label="排序"
+            aria-label={translate("排序")}
           >
-            <option value="updated">默认排序</option>
-            <option value="progress">按进度</option>
-            <option value="speed">按速度</option>
-            <option value="name">按名称</option>
+            <option value="updated">{translate("默认排序")}</option>
+            <option value="progress">{translate("按进度")}</option>
+            <option value="speed">{translate("按速度")}</option>
+            <option value="name">{translate("按名称")}</option>
           </select>
         </div>
       </div>
@@ -764,8 +769,7 @@ export function TaskCenterView() {
 
       {query.isLoading && (
         <p className="px-3 py-8 text-center text-[12px] text-muted-foreground">
-          连接服务端…
-        </p>
+          {" "}{translate("连接服务端…")}{" "}</p>
       )}
       {query.isError && (
         <p className="px-3 text-[12px] text-destructive">
@@ -779,23 +783,21 @@ export function TaskCenterView() {
             <CheckCircle2 className="size-7 text-emerald-500" aria-hidden />
           </div>
           <div>
-            <p className="text-sm font-medium">当前没有任务</p>
+            <p className="text-sm font-medium">{translate("当前没有任务")}</p>
             <p className="mt-1 text-[12px] text-muted-foreground">
-              从采集页粘贴链接开始下载
-            </p>
+              {" "}{translate("从采集页粘贴链接开始下载")}{" "}</p>
           </div>
           <Link
             to="/collect"
             className="inline-flex h-8 items-center rounded-xl bg-foreground px-3 text-xs font-medium text-background hover:opacity-90"
           >
-            去采集
-          </Link>
+            {" "}{translate("去采集")}{" "}</Link>
         </div>
       )}
 
       {data && items.length > 0 && filtered.length === 0 && (
         <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
-          <p className="text-sm font-medium">当前筛选没有任务</p>
+          <p className="text-sm font-medium">{translate("当前筛选没有任务")}</p>
           <Button
             type="button"
             size="sm"
@@ -806,8 +808,7 @@ export function TaskCenterView() {
               setSearch("")
             }}
           >
-            清除筛选
-          </Button>
+            {" "}{translate("清除筛选")}{" "}</Button>
         </div>
       )}
 
@@ -821,15 +822,14 @@ export function TaskCenterView() {
                 selectedItems.length === filtered.length && filtered.length > 0
               }
               onChange={toggleAll}
-              aria-label="全选当前列表"
+              aria-label={translate("全选当前列表")}
             />
             <span>
-              {filtered.length} 条
-              {filtered.length !== items.length ? ` · 共 ${items.length}` : ""}
+              {translate("{{p0}} 条", { p0: filtered.length })}{" "}{filtered.length !== items.length ? translate(" · 共 {{p0}}", { p0: items.length }) : ""}
             </span>
             {selectedItems.length > 0 && (
               <>
-                <span className="font-medium">已选 {selectedItems.length}</span>
+                <span className="font-medium">{translate("已选")}{" "}{selectedItems.length}</span>
                 <Button
                   type="button"
                   size="sm"
@@ -837,8 +837,7 @@ export function TaskCenterView() {
                   disabled={actions.busy}
                   onClick={bulkPause}
                 >
-                  暂停
-                </Button>
+                  {" "}{translate("暂停")}{" "}</Button>
                 <Button
                   type="button"
                   size="sm"
@@ -846,8 +845,7 @@ export function TaskCenterView() {
                   disabled={actions.busy}
                   onClick={bulkResume}
                 >
-                  继续/重试
-                </Button>
+                  {" "}{translate("继续/重试")}{" "}</Button>
                 <Button
                   type="button"
                   size="sm"
@@ -855,8 +853,7 @@ export function TaskCenterView() {
                   disabled={actions.busy}
                   onClick={bulkCancel}
                 >
-                  取消
-                </Button>
+                  {" "}{translate("取消")}{" "}</Button>
                 <Button
                   type="button"
                   size="sm"
@@ -864,15 +861,13 @@ export function TaskCenterView() {
                   disabled={actions.busy}
                   onClick={bulkRemove}
                 >
-                  删除记录
-                </Button>
+                  {" "}{translate("删除记录")}{" "}</Button>
                 <button
                   type="button"
                   className="ml-auto text-muted-foreground hover:text-foreground"
                   onClick={() => setSelected(new Set())}
                 >
-                  取消选择
-                </button>
+                  {" "}{translate("取消选择")}{" "}</button>
               </>
             )}
           </div>
@@ -899,7 +894,7 @@ export function TaskCenterView() {
                     if (
                       heavy &&
                       !window.confirm(
-                        `取消「${item.title}」？已下载进度将保留以便继续。`
+                        translate("取消「{{p0}}」？已下载进度将保留以便继续。", { p0: item.title })
                       )
                     ) {
                       return

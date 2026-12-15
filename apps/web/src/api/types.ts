@@ -1114,6 +1114,8 @@ export interface TaskItemDTO {
   asset_id?: string | null;
   file_path?: string | null;
   engine?: string | null;
+  /** 机器可读的引擎代码；新 UI 用它映射本地化名称，`engine` 仅供旧客户端展示。 */
+  engine_code?: string | null;
   quality?: string | null;
   duration_ms?: number | null;
 }
