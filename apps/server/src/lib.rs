@@ -98,7 +98,12 @@ impl AppState {
         ));
         let clip = Arc::new(ClipService::new(Arc::clone(&models)));
         let text = Arc::new(TextEmbedService::new(Arc::clone(&models)));
-        let collect = CollectService::new(global.clone(), Arc::clone(&tools), Arc::clone(&registry));
+        let collect = CollectService::new(
+            global.clone(),
+            Arc::clone(&tools),
+            Arc::clone(&registry),
+            events.clone(),
+        );
         let notifications = Arc::new(NotificationHub::new(events.clone()));
         let analysis_limits = Arc::new(WorkerLimits::default());
         Self {

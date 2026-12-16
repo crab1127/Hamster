@@ -20,7 +20,7 @@ pub use aria2::{build_args as aria2_build_args, Aria2Mode, Aria2Request};
 pub use classify::{
     canonical_extension, classify, classify_content_type, extension_from_content_type,
     is_image_ext, looks_like_direct_file, looks_like_image, looks_like_magnet, looks_like_stream,
-    looks_like_torrent, ResponseKind, SourceKind,
+    looks_like_torrent, stable_url_key, ResponseKind, SourceKind,
 };
 pub use config::{DownloadConfig, DEFAULT_SMALL_FILE_THRESHOLD_BYTES};
 pub use engine::{choose_engine, ChooseError, Engine};

@@ -25,6 +25,7 @@ import type {
   TaskOptions,
 } from "@/api/types";
 import { describeError } from "@/lib/errors";
+import { useCollectTaskEvents } from "@/live/useCollectTaskEvents";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { Content } from "@/components/content";
 import { settingValue } from "@/pages/settings/defaults";
@@ -163,13 +164,12 @@ export function CollectView() {
     retry: false,
   });
 
+  // 进度由 SSE 直接写缓存；这里只在进页面 / 手动刷新 / 建任务时拉一次。
+  const liveStatus = useCollectTaskEvents();
+
   const tasksQuery = useQuery({
     queryKey: ["collect", "tasks"],
     queryFn: collectApi.tasks,
-    refetchInterval: (query) => {
-      const rows = query.state.data ?? [];
-      return rows.some(isRunning) ? 1000 : false;
-    },
   });
 
   const tasks = tasksQuery.data ?? [];
@@ -636,6 +636,7 @@ export function CollectView() {
                         mediaTypeLabel(probe.content.media_type),
                         probe.content.extension,
                         probe.content.size ? formatBytes(probe.content.size) : undefined,
+                        probe.content.cached ? translate("命中缓存") : undefined,
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -842,6 +843,10 @@ export function CollectView() {
           <div className="flex items-center justify-between px-5 py-2.5">
             <h2 className="text-xs font-medium">
               {" "}{translate("下载任务")}{" "}<span className="ml-1 text-[11px] text-muted-foreground">{tasks.length}</span>
+              <span
+                className={`ml-2 inline-block size-1.5 rounded-full align-middle ${liveStatus === "open" ? "bg-emerald-500" : "bg-amber-500"}`}
+                title={liveStatus === "open" ? "实时更新已连接" : "实时更新未连接"}
+              />
             </h2>
             <button
               type="button"

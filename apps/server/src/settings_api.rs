@@ -519,6 +519,7 @@ mod tests {
             state.global.clone(),
             Arc::clone(&state.tools),
             Arc::clone(&state.registry),
+            state.events.clone(),
         );
         assert_eq!(fresh.max_concurrent(), 8);
         fresh.apply_stored_concurrency().await;

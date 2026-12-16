@@ -275,6 +275,63 @@ pub fn classify(raw: &str, hint: Option<&str>) -> SourceKind {
     SourceKind::Page
 }
 
+/// 剥掉签名 / 过期参数后的稳定 URL 键，用于任务级去重。
+///
+/// 字节图床这类 CDN 每次生成的 `x-expires` / `x-signature` / `rk3s` 都不同，
+/// 直接按 URL 去重等于没去重；这里只保留真正影响资源身份的部分。
+pub fn stable_url_key(url: &str) -> String {
+    let raw = url.trim().split('#').next().unwrap_or("").trim();
+    if !is_http_url(raw) {
+        return raw.to_string();
+    }
+    let (base, query) = raw.split_once('?').unwrap_or((raw, ""));
+    let lower = base.to_ascii_lowercase();
+    // 站点页只认规范地址：query 基本是追踪 / 分享参数，不参与身份。
+    if lower.contains("bilibili.com/video/")
+        || lower.contains("youtube.com/watch")
+        || lower.contains("youtu.be/")
+    {
+        return base.to_string();
+    }
+    if query.is_empty() {
+        return base.to_string();
+    }
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let name = pair
+                .split('=')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            !name.starts_with("x-amz-")
+                && !matches!(
+                    name.as_str(),
+                    "x-expires"
+                        | "x-signature"
+                        | "rk3s"
+                        | "sign"
+                        | "signature"
+                        | "sig"
+                        | "token"
+                        | "expires"
+                        | "expire"
+                        | "auth"
+                        | "key"
+                        | "st"
+                        | "se"
+                        | "e"
+                )
+        })
+        .collect();
+    if kept.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", kept.join("&"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,5 +480,27 @@ mod tests {
         );
         assert_eq!(extension_from_content_type(Some("text/html")), None);
         assert_eq!(extension_from_content_type(None), None);
+    }
+
+    #[test]
+    fn stable_url_key_strips_cdn_signatures() {
+        let signed = "https://p9-xtjj-sign.byteimg.com/tos/abc.awebp?rk3s=f64&x-expires=179&x-signature=xyz%3D";
+        let again = "https://p9-xtjj-sign.byteimg.com/tos/abc.awebp?rk3s=aaa&x-expires=180&x-signature=zzz%3D";
+        assert_eq!(stable_url_key(signed), stable_url_key(again));
+        assert_eq!(
+            stable_url_key(signed),
+            "https://p9-xtjj-sign.byteimg.com/tos/abc.awebp"
+        );
+        // 影响资源内容的参数保留，签名参数剥掉
+        assert_eq!(
+            stable_url_key("https://a.com/p?w=100&sign=1"),
+            "https://a.com/p?w=100"
+        );
+        // 站点页去 query
+        assert_eq!(
+            stable_url_key("https://www.bilibili.com/video/BV1xx?spm_id_from=1"),
+            "https://www.bilibili.com/video/BV1xx"
+        );
+        assert_eq!(stable_url_key("  not a url  "), "not a url");
     }
 }

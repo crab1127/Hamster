@@ -5,7 +5,8 @@
 
 use axum::response::sse::Event;
 use hdm_api_contract::{
-    NotificationDTO, ScanState, WatchChangeKind, WATCH_CHANGED_EVENT,
+    CollectTaskEventPayload, NotificationDTO, ScanState, WatchChangeKind,
+    COLLECT_TASK_CHANGED_EVENT, WATCH_CHANGED_EVENT,
 };
 use serde::Serialize;
 
@@ -61,6 +62,9 @@ pub struct NotificationCreatedPayload {
     pub notification: NotificationDTO,
 }
 
+/// 下载任务进度 / 状态变化（载荷直接复用契约，前后端同一份定义）。
+pub type CollectTaskChangedPayload = CollectTaskEventPayload;
+
 #[derive(Debug, Clone)]
 pub enum SseEvent {
     ScanProgress(ScanProgressPayload),
@@ -69,6 +73,7 @@ pub enum SseEvent {
     AnalysisFailed(AnalysisFailedPayload),
     WatchChanged(WatchChangedPayload),
     NotificationCreated(NotificationCreatedPayload),
+    CollectTaskChanged(CollectTaskChangedPayload),
 }
 
 impl SseEvent {
@@ -80,6 +85,7 @@ impl SseEvent {
             Self::AnalysisFailed(_) => "analysis://failed",
             Self::WatchChanged(_) => WATCH_CHANGED_EVENT,
             Self::NotificationCreated(_) => "notification://created",
+            Self::CollectTaskChanged(_) => COLLECT_TASK_CHANGED_EVENT,
         }
     }
 
@@ -92,6 +98,7 @@ impl SseEvent {
             Self::AnalysisFailed(payload) => serde_json::to_string(payload),
             Self::WatchChanged(payload) => serde_json::to_string(payload),
             Self::NotificationCreated(payload) => serde_json::to_string(payload),
+            Self::CollectTaskChanged(payload) => serde_json::to_string(payload),
         };
         result.unwrap_or_else(|_| "{}".to_string())
     }
@@ -146,6 +153,17 @@ mod tests {
         });
         assert_eq!(event.name(), "notification://created");
         assert!(event.data_json().contains("\"kind\":\"analysis_failed\""));
+
+        let event = SseEvent::CollectTaskChanged(CollectTaskEventPayload {
+            task_id: "t1".into(),
+            library_id: "lib1".into(),
+            state: hdm_api_contract::DownloadStateDto::Downloading,
+            progress: 0.42,
+        });
+        assert_eq!(event.name(), COLLECT_TASK_CHANGED_EVENT);
+        let json = event.data_json();
+        assert!(json.contains("\"task_id\":\"t1\""), "{json}");
+        assert!(json.contains("\"state\":\"downloading\""), "{json}");
     }
 
     #[test]

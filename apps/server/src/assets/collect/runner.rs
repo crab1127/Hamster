@@ -67,7 +67,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
 
     let control = svc.control_for(&row.id);
     // 接着上次的进度显示（`.part` 里已有字节），否则界面会先掉回 0
-    svc.seed_live(&row.id, row.progress as f32);
+    svc.seed_live(&row.id, &row.library_id, row.progress as f32);
 
     // 字幕先落暂存目录：yt-dlp 用 video id 命名，入库拿到 asset_id 后才定终名（D-066）
     let subtitle_dir = svc.subtitle_staging_dir_for(&lib, &row.id);

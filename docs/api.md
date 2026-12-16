@@ -51,6 +51,9 @@
 
 ## 4. 客户端注意点
 
+- `/api/events` 的 `collect://task-changed` 载荷是 `{ task_id, library_id, state, progress }`；全局通道会收到所有库事件，前端按 `library_id` 过滤。SSE 连接断开时应回落到任务列表轮询。
+- 创建任务的 `TaskOptions` 支持 `referer` / `user_agent`，随任务落库；`download_tasks.url_key` 是剥离签名参数后的稳定键，同一库内按它挡重复入队。
+- `/api/collect/probe` 的直链结果带 `cached` / `elapsed_ms`，5 分钟内同 URL + 同请求头复用探测结果；`extension` 与文件名后缀优先取响应 `Content-Type`。
 - 浏览器扩展与桌面内嵌共用端口探测区间 **18321–18331**（与 `config.rs`、`browser-extension/.../config.ts` 同步）。
 - 无库上下文的客户端应使用默认库，或先调 `/api/libraries` 再带前缀。
 - 错误体与状态码约定以实现与 `api-contract` 为准；本地阶段 CORS 可为 `*`，远程部署前应收紧。

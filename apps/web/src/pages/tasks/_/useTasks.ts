@@ -1,28 +1,35 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { tasksApi } from "@/api/assets";
 import type { TaskSource } from "@/api/types";
+import { useCollectTaskEvents } from "@/live/useCollectTaskEvents";
 
 export const TASKS_QUERY_KEY = ["tasks"] as const;
 
-const RUNNING_POLL_MS = 1000;
-const IDLE_POLL_MS = 5000;
+/** 模型 / 工具安装没有 SSE，安装中才保留慢轮询；下载任务走事件驱动。 */
+const MODEL_TOOL_POLL_MS = 1000;
 
 /**
  * 任务中心数据源。
  *
- * 有活跃任务 1s 刷新；空闲 5s 慢轮询（角标唤醒）。
+ * 下载任务由 `collect://task-changed` 直接更新缓存，不再定时请求；
+ * 只有模型 / 工具安装期间保留 1 秒轮询（这两类任务暂未接入 SSE）。
  */
 export function useTasks({ enabled = true }: { enabled?: boolean } = {}) {
+  // 全局角标 / 任务中心都挂这条订阅：下载进度走 SSE，顺带同步本查询缓存。
+  useCollectTaskEvents();
+
   return useQuery({
     queryKey: TASKS_QUERY_KEY,
     queryFn: tasksApi.summary,
     enabled,
     refetchInterval: (query) => {
-      const data = query.state.data;
-      if (!data) {
-        return IDLE_POLL_MS;
-      }
-      return data.running + data.waiting > 0 ? RUNNING_POLL_MS : IDLE_POLL_MS;
+      const items = query.state.data?.items ?? [];
+      const modelToolActive = items.some(
+        (item) =>
+          item.source !== "download" &&
+          (item.state === "running" || item.state === "waiting"),
+      );
+      return modelToolActive ? MODEL_TOOL_POLL_MS : false;
     },
     refetchIntervalInBackground: false,
     staleTime: 500,
@@ -90,5 +97,13 @@ export function useTaskActions() {
   const error =
     cancel.error ?? retry.error ?? pause.error ?? resume.error ?? remove.error;
 
-  return { cancel, retry, pause, resume, remove, busy, error };
+  return {
+    cancel,
+    retry,
+    pause,
+    resume,
+    remove,
+    busy,
+    error,
+  };
 }

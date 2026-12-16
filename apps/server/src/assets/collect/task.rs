@@ -32,6 +32,11 @@ pub struct TaskRow {
     pub provider: Option<String>,
     pub video_id: Option<String>,
     pub url: String,
+    /// 去掉签名/过期参数后的稳定键，用于任务去重（0003 migration）。
+    pub url_key: String,
+    /// 创建时带过来的防盗链头，随任务持久化，重启后重试仍可用。
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
     pub title: Option<String>,
     pub uploader: Option<String>,
     pub duration_ms: Option<i64>,
@@ -75,6 +80,9 @@ pub struct NewTask {
     pub provider: Option<String>,
     pub video_id: Option<String>,
     pub url: String,
+    pub url_key: String,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
     pub title: Option<String>,
     pub uploader: Option<String>,
     pub duration_ms: Option<i64>,
@@ -94,10 +102,11 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         let now = now_rfc3339();
         sqlx::query(
             "INSERT INTO download_tasks
-                 (id, library_id, kind, source, provider, video_id, url, title, uploader,
-                  duration_ms, thumbnail_url, quality, format_id, engine, file_name, file_type,
-                  extension, source_path, select_files, state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                 (id, library_id, kind, source, provider, video_id, url, url_key, referer,
+                  user_agent, title, uploader, duration_ms, thumbnail_url, quality, format_id,
+                  engine, file_name, file_type, extension, source_path, select_files,
+                  state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         )
         .bind(&task.id)
         .bind(&task.library_id)
@@ -106,6 +115,9 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         .bind(&task.provider)
         .bind(&task.video_id)
         .bind(&task.url)
+        .bind(&task.url_key)
+        .bind(&task.referer)
+        .bind(&task.user_agent)
         .bind(&task.title)
         .bind(&task.uploader)
         .bind(task.duration_ms)
@@ -132,23 +144,44 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
     .await
 }
 
-/// 按 URL 找尚未终结的任务，避免同一库内直链反复入队。
-pub async fn find_active_by_url(
+/// 按稳定 URL 键找尚未终结的任务：签名 URL 每次都变，按原 URL 查等于没去重。
+pub async fn find_active_by_key(
     db: &Db,
     library_id: &str,
-    url: &str,
+    url_key: &str,
 ) -> anyhow::Result<Option<TaskRow>> {
     let row = sqlx::query_as::<_, TaskRow>(
         "SELECT * FROM download_tasks
-         WHERE library_id = ? AND url = ?
+         WHERE library_id = ? AND url_key = ?
            AND state NOT IN ('completed', 'failed', 'cancelled')
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(library_id)
-    .bind(url)
+    .bind(url_key)
     .fetch_optional(db.pool())
     .await?;
     Ok(row)
+}
+
+/// 迁移后的旧行 `url_key` 只是原 URL；启动时按纯函数重写，剥掉签名参数。
+pub async fn backfill_url_keys(db: &Db) -> anyhow::Result<usize> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, url FROM download_tasks WHERE url_key = '' AND url <> ''",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    for (id, url) in &rows {
+        let key = download::stable_url_key(url);
+        if key.is_empty() {
+            continue;
+        }
+        sqlx::query("UPDATE download_tasks SET url_key = ? WHERE id = ?")
+            .bind(key)
+            .bind(id)
+            .execute(db.pool())
+            .await?;
+    }
+    Ok(rows.len())
 }
 
 /// 新任务在前（列表页要看最近的）。
@@ -482,6 +515,9 @@ mod tests {
             provider: None,
             video_id: None,
             url: url.into(),
+            url_key: download::stable_url_key(url),
+            referer: None,
+            user_agent: None,
             title: None,
             uploader: None,
             duration_ms: None,

@@ -168,6 +168,21 @@ impl DownloadStateDto {
     }
 }
 
+/// SSE 事件名：下载任务状态 / 进度变化。载荷见 [`CollectTaskEventPayload`]。
+pub const COLLECT_TASK_CHANGED_EVENT: &str = "collect://task-changed";
+
+/// `collect://task-changed` 的载荷。前端收到后刷新任务列表即可，
+/// 不要在事件里塞完整 DTO（进度会随每次输出打几十次）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectTaskEventPayload {
+    pub task_id: String,
+    /// 目标库 id，前端按当前库过滤，避免串库刷新。
+    pub library_id: String,
+    pub state: DownloadStateDto,
+    /// 0.0..=1.0，单调不减。
+    pub progress: f32,
+}
+
 // ============ 任务类型 ============
 
 /// 采集任务类型。数组顺序即展示顺序；新类型直接往后加。
@@ -288,6 +303,9 @@ pub struct DirectContent {
     /// HEAD 得到的大小（字节）；未知为 `None`。
     pub size: Option<u64>,
     pub media_type: MediaType,
+    /// 命中 5 分钟直链缓存时为 true（此时 `elapsed_ms` 是 0）。
+    pub cached: bool,
+    pub elapsed_ms: u64,
 }
 
 /// 一个可选格式。字段都可能缺：直链 / HLS 常常只有 `ext` 与 `protocol`。
@@ -411,15 +429,18 @@ pub struct TaskOptions {
     /// 文件后缀名（不带点，如 `mp4` / `jpg`）。
     #[serde(default)]
     pub extension: Option<String>,
+    /// 防盗链 Referer（页面 URL）。随任务落库，重启后重试仍可用。
+    #[serde(default)]
+    pub referer: Option<String>,
+    /// 可选的 User-Agent；同样随任务落库。
+    #[serde(default)]
+    pub user_agent: Option<String>,
 }
 
 /// 直链任务的选择信息。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DirectSelection {
     pub url: String,
-    /// 防盗链 Referer（页面 URL）。
-    #[serde(default)]
-    pub referer: Option<String>,
     #[serde(flatten)]
     pub options: TaskOptions,
 }

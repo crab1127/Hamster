@@ -28,10 +28,19 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     }
 
     let out_name = task::output_name(&row);
-    let referer = svc.referer_of(&row.id);
+    // 防盗链头随任务落库：重启 / 重试后仍能带上，不再依赖进程内 map。
+    let referer = row.referer.clone();
+    let user_agent = row.user_agent.clone();
     svc.set_state(&row.id, task::STATE_DOWNLOADING).await;
 
-    match fetch_to_file(&row.url, referer.as_deref(), &task_dir.join(&out_name)).await {
+    match fetch_to_file(
+        &row.url,
+        referer.as_deref(),
+        user_agent.as_deref(),
+        &task_dir.join(&out_name),
+    )
+    .await
+    {
         Ok(path) => {
             svc.flush().await;
             svc.ingest(&row.id, &path.to_string_lossy()).await;
@@ -42,29 +51,65 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     }
 }
 
-async fn fetch_to_file(url: &str, referer: Option<&str>, dest: &std::path::Path) -> Result<PathBuf, String> {
+async fn fetch_to_file(
+    url: &str,
+    referer: Option<&str>,
+    user_agent: Option<&str>,
+    dest: &std::path::Path,
+) -> Result<PathBuf, String> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        // 逐跳校验 Location，避免公网地址跳到内网绕过 SSRF 防护。
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("构造 HTTP 客户端失败: {e}"))?;
+    let agent = user_agent
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(BROWSER_USER_AGENT);
 
-    let mut request = client
-        .get(url)
-        .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT);
-    if let Some(referer) = referer.filter(|r| !r.trim().is_empty()) {
-        request = request.header(reqwest::header::REFERER, referer);
-    } else if url.to_ascii_lowercase().contains("bilivideo")
-        || url.to_ascii_lowercase().contains("bilibili.com")
-    {
-        request = request.header(reqwest::header::REFERER, "https://www.bilibili.com/");
-    }
+    let mut current = url.to_string();
+    let mut redirects = 0usize;
+    let response = loop {
+        let parsed = crate::assets::import::ensure_public_url(&current)
+            .await
+            .map_err(|error| format!("地址校验失败: {error}"))?;
+        current = parsed.to_string();
 
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("请求失败: {e}"))?;
+        let mut request = client
+            .get(&current)
+            .header(reqwest::header::USER_AGENT, agent);
+        if let Some(referer) = referer.filter(|r| !r.trim().is_empty()) {
+            request = request.header(reqwest::header::REFERER, referer);
+        } else if current.to_ascii_lowercase().contains("bilivideo")
+            || current.to_ascii_lowercase().contains("bilibili.com")
+        {
+            request = request.header(reqwest::header::REFERER, "https://www.bilibili.com/");
+        }
+
+        let response = request
+            .send()
+            .await
+            .map_err(|e| format!("请求失败: {e}"))?;
+        if response.status().is_redirection() {
+            if redirects >= 5 {
+                return Err("重定向次数过多".to_string());
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "重定向地址缺失".to_string())?;
+            current = parsed
+                .join(location)
+                .map_err(|_| "重定向地址无效".to_string())?
+                .to_string();
+            redirects += 1;
+            continue;
+        }
+        break response;
+    };
     if !response.status().is_success() {
         return Err(format!("上游返回 {}", response.status().as_u16()));
     }

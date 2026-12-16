@@ -138,6 +138,8 @@ export interface DirectContent {
   extension?: string | null;
   size?: number | null;
   media_type: MediaType;
+  cached: boolean;
+  elapsed_ms: number;
 }
 
 /** 一个可选格式（契约 `ProbeFormatDTO`）。字段都可能缺：直链 / HLS 常常只有 ext 与 protocol。 */
@@ -224,11 +226,14 @@ export interface TaskOptions {
   file_type?: string;
   /** 文件后缀名（不带点，如 mp4）。 */
   extension?: string;
+  /** 防盗链 Referer，随任务落库。 */
+  referer?: string;
+  /** 可选 User-Agent，随任务落库。 */
+  user_agent?: string;
 }
 
 export interface DirectSelection extends TaskOptions {
   url: string;
-  referer?: string;
 }
 
 export interface YtdlpSelection extends TaskOptions {

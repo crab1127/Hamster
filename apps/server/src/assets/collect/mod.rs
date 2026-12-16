@@ -18,7 +18,11 @@ pub mod task;
 pub mod torrent;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{
+        hash_map::DefaultHasher,
+        HashMap, HashSet,
+    },
+    hash::{Hash, Hasher},
     path::{Path as FsPath, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -39,17 +43,19 @@ use axum::{
 };
 use hdm_api_contract::{
     CollectKind, CollectProvider, CollectQuality, CollectSearchItemDTO, CollectSearchResponseDTO,
-    CollectStatusDTO, CreateTaskRequest, DirectContent, DirectSelection, DownloadStateDto,
-    DownloadTaskDTO, GalleryDlSelection, MediaType, ProbeRequest, ProbeResponseDTO,
-    TorrentSelection, YtdlpContent, YtdlpSelection, COLLECT_PATH, COLLECT_PROBE_PATH,
-    COLLECT_PROBE_TORRENT_PATH, COLLECT_SEARCH_PATH, COLLECT_TASK_BY_ID_PATH,
+    CollectStatusDTO, CollectTaskEventPayload, CreateTaskRequest, DirectContent, DirectSelection,
+    DownloadStateDto, DownloadTaskDTO, GalleryDlSelection, MediaType, ProbeRequest,
+    ProbeResponseDTO, TorrentSelection, YtdlpContent, YtdlpSelection, COLLECT_PATH,
+    COLLECT_PROBE_PATH, COLLECT_PROBE_TORRENT_PATH, COLLECT_SEARCH_PATH, COLLECT_TASK_BY_ID_PATH,
     COLLECT_TASK_CANCEL_PATH, COLLECT_TASK_PAUSE_PATH, COLLECT_TASK_RESUME_PATH, COLLECT_TASKS_PATH,
 };
 use model_runtime::{ProgressLine, Provider, Quality, SearchHit, ToolId, ToolManager};
 use serde::Deserialize;
-use tokio::sync::Semaphore;
+use tokio::sync::{broadcast, Semaphore};
 
-use crate::{db::Db, error::ApiError, utils::now_rfc3339, AppState};
+use crate::{
+    assets::events::SseEvent, db::Db, error::ApiError, utils::now_rfc3339, AppState,
+};
 
 use super::{scanner, subtitle};
 
@@ -70,6 +76,8 @@ const TORRENT_STAGE_MAX: usize = 16;
 const TORRENT_STAGE_TTL: Duration = Duration::from_secs(torrent::TORRENT_STAGE_TTL_SECS as u64);
 /// 进度落库节流间隔（D-061 第 5 条）。
 const PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+/// SSE 进度事件节流间隔：一条进度行就推一次会把广播通道冲爆。
+const PROGRESS_SSE_INTERVAL: Duration = Duration::from_secs(1);
 
 // ============================ 服务 ============================
 
@@ -86,6 +94,8 @@ struct Live {
     /// 速度需要用「上一次的总已下载量 + 时间」算差分
     last_bytes: u64,
     last_at: Option<Instant>,
+    /// 上次推 SSE 的时间：进度事件按任务节流，终态事件不节流。
+    last_event_at: Option<Instant>,
 }
 
 impl Live {
@@ -135,6 +145,13 @@ struct ProbeCacheEntry {
     content: YtdlpContent,
 }
 
+/// 直链解析缓存内容。与 yt-dlp 缓存分开：直链只发一次 HEAD，命中就不该再打网络。
+#[derive(Debug)]
+struct DirectCacheEntry {
+    at: Instant,
+    content: DirectContent,
+}
+
 /// 上传种子的暂存内容（token → 字节与元信息）。建任务时消费掉。
 #[derive(Debug)]
 struct StagedTorrent {
@@ -150,10 +167,13 @@ struct Inner {
     cache: HashMap<String, CacheEntry>,
     /// yt-dlp 解析结果，key 是规范化后的 URL。
     probe_cache: HashMap<String, ProbeCacheEntry>,
+    /// 直链解析结果，key 是 URL + 请求头指纹（只存 hash，不存 Cookie 明文）。
+    direct_probe_cache: HashMap<String, DirectCacheEntry>,
     /// 种子上传暂存，key 是 token。
     torrents: HashMap<String, StagedTorrent>,
-    /// 任务级 Referer（防盗链）；不落库，进程内有效。
-    referers: HashMap<String, String>,
+    /// task_id → library_id：SSE 载荷要带库 id，但 `on_progress` 是同步的，
+    /// 不能在那里查库。任务入队 / runner 起跑时写进来。
+    task_lib: HashMap<String, String>,
     /// 自上次落库以来有变化的任务
     dirty: HashSet<String>,
 }
@@ -179,6 +199,8 @@ pub struct CollectService {
     /// 当前生效的并发上限与欠账。由 `collect.max_concurrent` 设置热更新，不重启服务。
     gate: Mutex<GateBook>,
     inner: Mutex<Inner>,
+    /// 进程级 SSE 广播，与 `AppState.events` 同一条通道。
+    events: broadcast::Sender<SseEvent>,
 }
 
 impl CollectService {
@@ -186,11 +208,13 @@ impl CollectService {
         global: Db,
         tools: Arc<ToolManager>,
         registry: Arc<crate::LibraryRegistry>,
+        events: broadcast::Sender<SseEvent>,
     ) -> Arc<Self> {
         Arc::new(Self {
             global,
             tools,
             registry,
+            events,
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT)),
             gate: Mutex::new(GateBook {
                 limit: MAX_CONCURRENT,
@@ -362,6 +386,12 @@ impl CollectService {
             if let Err(error) = task::recover_stale(&svc.global).await {
                 tracing::warn!(error = %format!("{error:#}"), "恢复中断下载任务失败");
             }
+            // 0003 migration 前的旧任务 url_key 为空：应用侧按稳定 URL 函数补一次。
+            match task::backfill_url_keys(&svc.global).await {
+                Ok(count) if count > 0 => tracing::info!(count, "回填下载任务的稳定 URL 键"),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(error = %format!("{error:#}"), "回填稳定 URL 键失败"),
+            }
             // 上次进程崩溃残留的字幕暂存目录：每个已打开库清一次
             for lib in svc.registry.all() {
                 remove_dir_quiet(&lib.config.subtitles_dir().join("tmp")).await;
@@ -414,25 +444,11 @@ impl CollectService {
         guard.control.get(task_id).cloned()
     }
 
-    pub fn remember_referer(&self, task_id: &str, referer: Option<&str>) {
-        let Some(referer) = referer.map(str::trim).filter(|v| !v.is_empty()) else {
-            return;
-        };
-        let mut guard = self.inner.lock().expect("collect inner poisoned");
-        guard.referers.insert(task_id.to_string(), referer.to_string());
-    }
-
-    pub fn referer_of(&self, task_id: &str) -> Option<String> {
-        let guard = self.inner.lock().expect("collect inner poisoned");
-        guard.referers.get(task_id).cloned()
-    }
-
     pub fn drop_control(&self, task_id: &str) {
         let mut guard = self.inner.lock().expect("collect inner poisoned");
         guard.control.remove(task_id);
         guard.live.remove(task_id);
         guard.dirty.remove(task_id);
-        guard.referers.remove(task_id);
     }
 
     // ---------------- 进度 ----------------
@@ -441,13 +457,50 @@ impl CollectService {
     ///
     /// 不seed 的话，`resume` 之后内存进度从 0 重新算，界面会先掉回 0 再爬——
     /// 明明 `.part` 里已经有 70% 了。
-    pub fn seed_live(&self, task_id: &str, progress: f32) {
+    pub fn seed_live(&self, task_id: &str, library_id: &str, progress: f32) {
         let mut guard = self.inner.lock().expect("collect inner poisoned");
+        guard
+            .task_lib
+            .entry(task_id.to_string())
+            .or_insert_with(|| library_id.to_string());
         let live = guard
             .live
             .entry(task_id.to_string())
             .or_default();
         live.high_water = live.high_water.max(progress.clamp(0.0, 0.99));
+    }
+
+    /// 记住任务所属库。`create` 入队时写入，旧任务由 `seed_live` 补齐。
+    fn remember_task_lib(&self, task_id: &str, library_id: &str) {
+        self.inner
+            .lock()
+            .expect("collect inner poisoned")
+            .task_lib
+            .insert(task_id.to_string(), library_id.to_string());
+    }
+
+    /// 推一条任务变化事件。没有订阅者（`send` 返回 Err）时静默丢弃：
+    /// SSE 是刷新提示，不能反过来拖慢下载。
+    fn emit_task(&self, task_id: &str, state: DownloadStateDto, progress: f32) {
+        let library_id = {
+            let guard = self.inner.lock().expect("collect inner poisoned");
+            guard.task_lib.get(task_id).cloned()
+        };
+        let Some(library_id) = library_id else {
+            return;
+        };
+        let payload = CollectTaskEventPayload {
+            task_id: task_id.to_string(),
+            library_id,
+            state,
+            progress: progress.clamp(0.0, 1.0),
+        };
+        let _ = self.events.send(SseEvent::CollectTaskChanged(payload));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn event_sender(&self) -> broadcast::Sender<SseEvent> {
+        self.events.clone()
     }
 
     /// 吃一行 `--progress-template` 输出。
@@ -496,7 +549,20 @@ impl CollectService {
             live.last_at = Some(now);
         }
 
+        // SSE 按任务节流；终态事件由 set_state / fail / ingest 单独发，不在这里。
+        let should_emit = live
+            .last_event_at
+            .map(|at| now.duration_since(at) >= PROGRESS_SSE_INTERVAL)
+            .unwrap_or(true);
+        let progress = live.high_water;
+        if should_emit {
+            live.last_event_at = Some(now);
+        }
         guard.dirty.insert(task_id.to_string());
+        drop(guard);
+        if should_emit {
+            self.emit_task(task_id, DownloadStateDto::Downloading, progress);
+        }
     }
 
     /// 把脏任务批量落库。
@@ -570,11 +636,39 @@ impl CollectService {
 
     // ---------------- 状态修改（runner 用） ----------------
 
+    /// `fail` / `set_state` 低频，缺库 id 时补查一次；高频的 `on_progress` 不走这里。
+    async fn ensure_task_lib(&self, task_id: &str) {
+        let known = self
+            .inner
+            .lock()
+            .expect("collect inner poisoned")
+            .task_lib
+            .contains_key(task_id);
+        if known {
+            return;
+        }
+        if let Ok(Some(row)) = task::get(&self.global, task_id).await {
+            self.remember_task_lib(task_id, &row.library_id);
+        }
+    }
+
+    fn cached_progress(&self, task_id: &str) -> f32 {
+        self.inner
+            .lock()
+            .expect("collect inner poisoned")
+            .live
+            .get(task_id)
+            .map(|live| live.high_water)
+            .unwrap_or(0.0)
+    }
+
     pub async fn fail(&self, task_id: &str, message: &str) {
         tracing::warn!(task_id, message, "下载任务失败");
         if let Err(error) = task::fail(&self.global, task_id, message).await {
             tracing::warn!(error = %format!("{error:#}"), "写入下载失败状态出错");
         }
+        self.ensure_task_lib(task_id).await;
+        self.emit_task(task_id, DownloadStateDto::Failed, self.cached_progress(task_id));
         // 失败也清字幕暂存：半截字幕没有用，留着只会攒空目录
         remove_dir_quiet(&self.subtitle_staging_dir(task_id)).await;
         self.drop_control(task_id);
@@ -584,6 +678,8 @@ impl CollectService {
         if let Err(error) = task::set_state(&self.global, task_id, state, false).await {
             tracing::warn!(error = %format!("{error:#}"), "写入下载状态出错");
         }
+        self.ensure_task_lib(task_id).await;
+        self.emit_task(task_id, parse_state(state), self.cached_progress(task_id));
     }
 
     /// 下载成功后的入库。回收站/重复/超限都不算失败，只是没新增素材。
@@ -631,6 +727,7 @@ impl CollectService {
                 {
                     tracing::warn!(error = %format!("{error:#}"), "写入下载完成状态出错");
                 }
+                self.emit_task(task_id, DownloadStateDto::Completed, 1.0);
             }
             Err(error) => {
                 let message = format!("已下载但入库失败: {error:#}");
@@ -638,6 +735,8 @@ impl CollectService {
                 if let Err(error) = task::fail(&self.global, task_id, &message).await {
                     tracing::warn!(error = %format!("{error:#}"), "写入下载失败状态出错");
                 }
+                self.ensure_task_lib(task_id).await;
+                self.emit_task(task_id, DownloadStateDto::Failed, 1.0);
             }
         }
         self.drop_control(task_id);
@@ -707,6 +806,7 @@ impl CollectService {
         {
             tracing::warn!(error = %format!("{error:#}"), "写入图集完成状态出错");
         }
+        self.emit_task(task_id, DownloadStateDto::Completed, 1.0);
         self.drop_control(task_id);
     }
 
@@ -986,6 +1086,14 @@ impl CollectService {
             ));
         }
 
+        // 直链结果缓存：同一链接反复点解析不该反复发 HEAD。
+        // key 带请求头指纹，换 Referer / Cookie 视为不同结果。
+        let direct_key = direct_cache_key(&url, &request);
+        if let Some(hit) = self.cached_direct(&direct_key) {
+            return Ok(ProbeResponseDTO::Direct(hit));
+        }
+        let started = Instant::now();
+
         // 响应头优先：Content-Type 决定类型与后缀；拿不到可用类型再看 URL 后缀
         let remote = aria2_runner::probe_remote(&url, &probe_headers(&request)).await;
         let content_type = remote
@@ -997,11 +1105,10 @@ impl CollectService {
             | download::ResponseKind::Audio
             | download::ResponseKind::Video
             | download::ResponseKind::Document => {
-                return Ok(ProbeResponseDTO::Direct(probe::direct_content(
-                    &url,
-                    size,
-                    content_type,
-                )));
+                let mut content = probe::direct_content(&url, size, content_type);
+                content.elapsed_ms = started.elapsed().as_millis() as u64;
+                self.store_direct(direct_key, content.clone());
+                return Ok(ProbeResponseDTO::Direct(content));
             }
             download::ResponseKind::Stream => {
                 return Err(ApiError::InvalidRequest(
@@ -1013,11 +1120,10 @@ impl CollectService {
             // 响应没给可用类型（或 HEAD 失败）：按 URL 后缀兜底
             download::ResponseKind::Unknown => {
                 if probe::looks_like_direct_file(&url) {
-                    return Ok(ProbeResponseDTO::Direct(probe::direct_content(
-                        &url,
-                        size,
-                        content_type,
-                    )));
+                    let mut content = probe::direct_content(&url, size, content_type);
+                    content.elapsed_ms = started.elapsed().as_millis() as u64;
+                    self.store_direct(direct_key, content.clone());
+                    return Ok(ProbeResponseDTO::Direct(content));
                 }
             }
         }
@@ -1061,7 +1167,9 @@ impl CollectService {
                     let detail = ytdlp_err
                         .map(|yt| format!("yt-dlp: {yt}；gallery-dl: {gallery_err}"))
                         .unwrap_or(gallery_err);
-                    return Err(ApiError::UpstreamUnavailable(detail));
+                    return Err(ApiError::UpstreamUnavailable(
+                        probe::with_remote_hint(detail, remote.as_ref()),
+                    ));
                 }
             }
         }
@@ -1073,9 +1181,11 @@ impl CollectService {
                     hint: "去 设置 → 外部工具 下载安装（图集类站点需 gallery-dl）".to_string(),
                 })
             }
-            Some(message) => Err(ApiError::UpstreamUnavailable(message)),
+            Some(message) => Err(ApiError::UpstreamUnavailable(
+                probe::with_remote_hint(message, remote.as_ref()),
+            )),
             None => Err(ApiError::UpstreamUnavailable(
-                "无法解析此链接".to_string(),
+                probe::with_remote_hint("无法解析此链接".to_string(), remote.as_ref()),
             )),
         }
     }
@@ -1142,6 +1252,45 @@ impl CollectService {
         );
     }
 
+    /// 直链缓存 key：请求头参与指纹，带不同 Referer 的同一 URL 不共用结果。
+    /// Cookie 只参与 hash，不把明文写进 key。
+    fn cached_direct(&self, key: &str) -> Option<DirectContent> {
+        let mut guard = self.inner.lock().expect("collect inner poisoned");
+        let entry = guard.direct_probe_cache.get(key)?;
+        if entry.at.elapsed() >= PROBE_CACHE_TTL {
+            guard.direct_probe_cache.remove(key);
+            return None;
+        }
+        let mut content = entry.content.clone();
+        content.cached = true;
+        content.elapsed_ms = 0;
+        Some(content)
+    }
+
+    fn store_direct(&self, key: String, content: DirectContent) {
+        let mut guard = self.inner.lock().expect("collect inner poisoned");
+        guard
+            .direct_probe_cache
+            .retain(|_, entry| entry.at.elapsed() < PROBE_CACHE_TTL);
+        if guard.direct_probe_cache.len() >= PROBE_CACHE_MAX {
+            if let Some(oldest) = guard
+                .direct_probe_cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.at)
+                .map(|(key, _)| key.clone())
+            {
+                guard.direct_probe_cache.remove(&oldest);
+            }
+        }
+        guard.direct_probe_cache.insert(
+            key,
+            DirectCacheEntry {
+                at: Instant::now(),
+                content,
+            },
+        );
+    }
+
     /// 创建下载任务：唯一的写入口。入队后由路由层立刻 `pump()` 开始下载。
     pub async fn create(&self, request: CreateTaskRequest) -> Result<DownloadTaskDTO, ApiError> {
         let options = request.options().clone();
@@ -1152,7 +1301,7 @@ impl CollectService {
         let file_type = normalize_file_type(options.file_type.as_deref());
         let extension = normalize_extension(options.extension.as_deref())?;
 
-        match request {
+        let result = match request {
             CreateTaskRequest::Direct(selection) => {
                 self.create_direct(
                     &library_id, selection, file_name, file_type, extension,
@@ -1177,7 +1326,12 @@ impl CollectService {
                 )
                 .await
             }
+        };
+        if let Ok(dto) = &result {
+            self.remember_task_lib(&dto.id, &dto.library_id);
+            self.emit_task(&dto.id, dto.state, dto.progress);
         }
+        result
     }
 
     async fn create_direct(
@@ -1192,21 +1346,24 @@ impl CollectService {
         let target = crate::assets::import::ensure_public_url(&url).await?;
         let url = canonicalize_collect_url(target.as_str());
 
-        if let Some(existing) = task::find_active_by_url(&self.global, library_id, &url)
+        let url_key = download::stable_url_key(&url);
+        if let Some(existing) = task::find_active_by_key(&self.global, library_id, &url_key)
             .await
             .map_err(ApiError::Internal)?
         {
-            tracing::info!(task_id = %existing.id, %url, "复用进行中的同 URL 下载任务");
+            tracing::info!(task_id = %existing.id, %url_key, "复用进行中的同 URL 下载任务");
             return Ok(self.to_dto(existing));
         }
 
-        let headers: Vec<(String, String)> = selection
-            .referer
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| vec![("Referer".to_string(), value.to_string())])
-            .unwrap_or_default();
+        let referer = non_empty(selection.options.referer.clone());
+        let user_agent = non_empty(selection.options.user_agent.clone());
+        let mut headers: Vec<(String, String)> = Vec::new();
+        if let Some(value) = referer.as_deref() {
+            headers.push(("Referer".to_string(), value.to_string()));
+        }
+        if let Some(value) = user_agent.as_deref() {
+            headers.push(("User-Agent".to_string(), value.to_string()));
+        }
         let remote = aria2_runner::probe_remote(&url, &headers).await;
         let content_type = remote
             .as_ref()
@@ -1234,7 +1391,6 @@ impl CollectService {
             .clone()
             .or_else(|| download::url_basename(&url));
         let id = uuid::Uuid::now_v7().to_string();
-        self.remember_referer(&id, selection.referer.as_deref());
         let row = task::insert(
             &self.global,
             task::NewTask {
@@ -1245,6 +1401,9 @@ impl CollectService {
                 provider: infer_provider(&url).map(|value| value.as_str().to_string()),
                 video_id: None,
                 url,
+                url_key,
+                referer,
+                user_agent,
                 title,
                 uploader: None,
                 duration_ms: None,
@@ -1276,11 +1435,12 @@ impl CollectService {
         let url = canonicalize_collect_url(&raw);
         let quality = CollectQuality::parse_loose(selection.quality.as_deref());
 
-        if let Some(existing) = task::find_active_by_url(&self.global, library_id, &url)
+        let url_key = download::stable_url_key(&url);
+        if let Some(existing) = task::find_active_by_key(&self.global, library_id, &url_key)
             .await
             .map_err(ApiError::Internal)?
         {
-            tracing::info!(task_id = %existing.id, %url, "复用进行中的同 URL 下载任务");
+            tracing::info!(task_id = %existing.id, %url_key, "复用进行中的同 URL 下载任务");
             return Ok(self.to_dto(existing));
         }
 
@@ -1322,6 +1482,9 @@ impl CollectService {
                 provider,
                 video_id: None,
                 url,
+                url_key,
+                referer: non_empty(selection.options.referer),
+                user_agent: non_empty(selection.options.user_agent),
                 title,
                 uploader: non_empty(selection.uploader),
                 duration_ms: selection.duration_ms,
@@ -1352,11 +1515,12 @@ impl CollectService {
         let raw = model_runtime::validate_url(&selection.url).map_err(ApiError::InvalidRequest)?;
         let url = canonicalize_collect_url(&raw);
 
-        if let Some(existing) = task::find_active_by_url(&self.global, library_id, &url)
+        let url_key = download::stable_url_key(&url);
+        if let Some(existing) = task::find_active_by_key(&self.global, library_id, &url_key)
             .await
             .map_err(ApiError::Internal)?
         {
-            tracing::info!(task_id = %existing.id, %url, "复用进行中的同 URL 下载任务");
+            tracing::info!(task_id = %existing.id, %url_key, "复用进行中的同 URL 下载任务");
             return Ok(self.to_dto(existing));
         }
         if self.tools.executable(ToolId::GalleryDl).is_none() {
@@ -1380,6 +1544,9 @@ impl CollectService {
                 provider: infer_provider(&url).map(|value| value.as_str().to_string()),
                 video_id: None,
                 url,
+                url_key,
+                referer: non_empty(selection.options.referer),
+                user_agent: non_empty(selection.options.user_agent),
                 title,
                 uploader: None,
                 duration_ms: None,
@@ -1472,6 +1639,9 @@ impl CollectService {
                 video_id: None,
                 // 种子任务没有来源 URL，空串占位；来源回填会跳过空 URL。
                 url: String::new(),
+                url_key: String::new(),
+                referer: non_empty(selection.options.referer),
+                user_agent: non_empty(selection.options.user_agent),
                 title: Some(title),
                 uploader: None,
                 duration_ms: None,
@@ -1645,6 +1815,8 @@ impl CollectService {
                 "状态已变化，请刷新后重试".to_string(),
             ));
         }
+        self.ensure_task_lib(id).await;
+        self.emit_task(id, DownloadStateDto::Queued, row.progress as f32);
         Ok(())
     }
 
@@ -1674,6 +1846,8 @@ impl CollectService {
         task::set_state(&self.global, id, task::STATE_CANCELLED, true)
             .await
             .map_err(ApiError::Internal)?;
+        self.ensure_task_lib(id).await;
+        self.emit_task(id, DownloadStateDto::Cancelled, self.cached_progress(id));
         self.drop_control(id);
         Ok(())
     }
@@ -1778,6 +1952,8 @@ fn direct_from_ytdlp_image(content: &YtdlpContent, ext: Option<&str>) -> DirectC
         extension,
         size: None,
         media_type: MediaType::Image,
+        cached: false,
+        elapsed_ms: 0,
     }
 }
 
@@ -2028,6 +2204,20 @@ async fn do_probe_torrent(
 
 /// 原站请求头透传给 yt-dlp。值必须先洗：它会被拼进 `--add-header`，
 /// CR/LF 就是参数注入；超长值多半是垃圾数据，直接丢。
+/// 直链缓存 key：URL + 请求头指纹。只存 hash，签名 URL 与 Cookie 都不落明文。
+fn direct_cache_key(url: &str, request: &ProbeRequest) -> String {
+    let mut hasher = DefaultHasher::new();
+    url.hash(&mut hasher);
+    for value in [
+        request.referer.as_deref().unwrap_or(""),
+        request.cookie.as_deref().unwrap_or(""),
+        request.user_agent.as_deref().unwrap_or(""),
+    ] {
+        value.trim().hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
 fn probe_headers(request: &ProbeRequest) -> Vec<(String, String)> {
     let mut headers = Vec::new();
     for (name, value) in [
@@ -2101,6 +2291,50 @@ mod tests {
     use hdm_api_contract::TaskOptions;
     use std::path::Path as StdPath;
 
+    #[tokio::test]
+    async fn task_change_event_broadcasts_to_subscribers() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let mut rx = svc.event_sender().subscribe();
+        svc.remember_task_lib("t1", "lib1");
+        svc.emit_task("t1", DownloadStateDto::Downloading, 0.5);
+
+        let event = rx.try_recv().expect("事件应广播到订户");
+        assert_eq!(event.name(), hdm_api_contract::COLLECT_TASK_CHANGED_EVENT);
+        let json = event.data_json();
+        assert!(json.contains("\"task_id\":\"t1\""), "{json}");
+        assert!(json.contains("\"library_id\":\"lib1\""), "{json}");
+        assert!(json.contains("\"state\":\"downloading\""), "{json}");
+    }
+
+    #[tokio::test]
+    async fn direct_probe_cache_is_keyed_by_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let url = "https://a.com/pic/cover.awebp";
+        let request = ProbeRequest {
+            url: url.to_string(),
+            ..Default::default()
+        };
+        let other = ProbeRequest {
+            referer: Some("https://page.example/".to_string()),
+            ..request.clone()
+        };
+        let key = direct_cache_key(url, &request);
+        let other_key = direct_cache_key(url, &other);
+        assert_ne!(key, other_key);
+
+        svc.store_direct(
+            key.clone(),
+            probe::direct_content(url, Some(42), Some("image/webp")),
+        );
+        let hit = svc.cached_direct(&key).expect("同请求头应命中缓存");
+        assert!(hit.cached);
+        assert_eq!(hit.elapsed_ms, 0);
+        assert_eq!(hit.extension.as_deref(), Some("webp"));
+        assert!(svc.cached_direct(&other_key).is_none());
+    }
+
     async fn service(dir: &StdPath) -> Arc<CollectService> {
         // 采集任务在全局库，目录/库身份由 registry 解析。
         let app_dir = dir.join("app");
@@ -2124,12 +2358,12 @@ mod tests {
         let registry = Arc::new(crate::LibraryRegistry::new(
             global.clone(),
             app_config,
-            events,
+            events.clone(),
         ));
         registry.open(&lib_root, Some("test")).await.unwrap();
         // 请求不带 library_id 时会回落到默认库；不设这里 create / status 一律 LibraryNotFound。
         registry.set_default_library(&meta.id).await.unwrap();
-        CollectService::new(global, tools, registry)
+        CollectService::new(global, tools, registry, events)
     }
 
     /// fixture 里唯一打开的库的 id：任务必须落在真实库上，
@@ -2153,6 +2387,9 @@ mod tests {
             provider: Some("bilibili".into()),
             video_id: Some("BV1xx".into()),
             url: url.into(),
+            url_key: download::stable_url_key(url),
+            referer: None,
+            user_agent: None,
             title: Some("t".into()),
             uploader: None,
             duration_ms: None,
@@ -2267,7 +2504,6 @@ mod tests {
         let error = svc
             .create(CreateTaskRequest::Direct(DirectSelection {
                 url: "--exec=calc".into(),
-                referer: None,
                 options: TaskOptions::default(),
             }))
             .await
@@ -2277,7 +2513,6 @@ mod tests {
         let error = svc
             .create(CreateTaskRequest::Direct(DirectSelection {
                 url: "   ".into(),
-                referer: None,
                 options: TaskOptions::default(),
             }))
             .await
@@ -2500,6 +2735,9 @@ mod tests {
             provider: Some("bilibili".into()),
             video_id: None,
             url: "https://x".into(),
+            url_key: "https://x".into(),
+            referer: None,
+            user_agent: None,
             title: None,
             uploader: None,
             duration_ms: None,

@@ -11,6 +11,8 @@ use std::{path::Path, time::Duration};
 use hdm_api_contract::{DirectContent, MediaType, ProbeFormatDTO, YtdlpContent};
 use model_runtime::{parse_probe_json, probe_args, ProbeInfo};
 
+use super::aria2_runner::RemoteProbe;
+
 /// 解析是同步阻塞用户的：B 站单视频约 1s，慢站十几秒。30s 兜住，再长就该报错。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -88,6 +90,8 @@ pub fn direct_content(url: &str, size: Option<u64>, content_type: Option<&str>) 
         extension,
         size,
         media_type,
+        cached: false,
+        elapsed_ms: 0,
     }
 }
 
@@ -99,6 +103,39 @@ fn replace_extension(name: &str, ext: &str) -> String {
         .filter(|stem| !stem.is_empty())
         .unwrap_or(name);
     format!("{stem}.{ext}")
+}
+
+/// 把 HEAD/Range 探测结果翻译成人话，回答「为什么解析失败」。
+///
+/// 只返回状态码与 Content-Type 的**安全子集**，绝不拼接 URL——签名链接里的
+/// `x-signature` / `token` 会顺着错误弹窗泄漏出去。
+pub fn describe_remote(remote: Option<&RemoteProbe>) -> Option<String> {
+    let remote = remote?;
+    let content_type = remote
+        .content_type
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    let hint = match remote.status {
+        Some(401) | Some(403) => "远端拒绝访问，可能需要 Referer 或登录",
+        Some(404) | Some(410) => "资源不存在或签名已过期",
+        Some(408) | Some(429) => "远端限流或超时，请稍后重试",
+        Some(500..=599) => "上游服务暂时不可用",
+        _ if content_type.contains("text/html") || content_type.contains("xhtml") => {
+            "服务器返回 HTML 页面，可能是防盗链或跳转页"
+        }
+        _ => return None,
+    };
+    Some(hint.to_string())
+}
+
+/// 给解析错误附上一句远端提示；重复内容不叠加。
+pub fn with_remote_hint(message: String, remote: Option<&RemoteProbe>) -> String {
+    match describe_remote(remote) {
+        Some(hint) if !message.contains(&hint) => format!("{message}；{hint}"),
+        _ => message,
+    }
 }
 
 /// 跑一次解析。失败时返回一句可直接展示给用户的话。
@@ -352,5 +389,42 @@ mod tests {
         assert_eq!(provider_of(Some("BiliBili")).as_deref(), Some("bilibili"));
         assert_eq!(provider_of(Some("Youtube")).as_deref(), Some("youtube"));
         assert_eq!(provider_of(Some("Generic")), None);
+    }
+
+    fn remote(status: u16, content_type: &str) -> RemoteProbe {
+        RemoteProbe {
+            status: Some(status),
+            content_type: Some(content_type.to_string()),
+            content_length: None,
+        }
+    }
+
+    #[test]
+    fn remote_hint_describes_status_and_html_without_leaking_url() {
+        assert_eq!(
+            describe_remote(Some(&remote(403, "text/plain"))).as_deref(),
+            Some("远端拒绝访问，可能需要 Referer 或登录")
+        );
+        assert_eq!(
+            describe_remote(Some(&remote(404, "text/html"))).as_deref(),
+            Some("资源不存在或签名已过期")
+        );
+        assert_eq!(
+            describe_remote(Some(&remote(503, "text/html"))).as_deref(),
+            Some("上游服务暂时不可用")
+        );
+        assert_eq!(
+            describe_remote(Some(&remote(200, "text/html; charset=utf-8"))).as_deref(),
+            Some("服务器返回 HTML 页面，可能是防盗链或跳转页")
+        );
+        assert_eq!(describe_remote(Some(&remote(200, "image/webp"))), None);
+        assert_eq!(describe_remote(None), None);
+
+        let message = with_remote_hint(
+            "yt-dlp 没有可用格式".to_string(),
+            Some(&remote(200, "text/html")),
+        );
+        assert!(message.contains("服务器返回 HTML 页面"));
+        assert!(!message.contains("https://"));
     }
 }

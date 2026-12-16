@@ -4,7 +4,9 @@
 //! stdout/stderr 仍丢弃——capture 却不消费会堵满 pipe 卡死进程。
 
 use std::{
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
@@ -75,18 +77,27 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         out_name.clone()
     };
 
-    let referer = svc.referer_of(&row.id);
-    let args = download::aria2_build_args(&Aria2Request {
+    // 请求头随任务落库，重启 / 重试后仍然带得上。
+    let referer = row.referer.as_deref();
+    let mut args = download::aria2_build_args(&Aria2Request {
         dir: &task_dir,
         out_name: &out_name,
         url: &input,
-        referer: referer.as_deref(),
+        referer,
         mode,
         select_files: &select_files,
     });
+    if let Some(user_agent) = row
+        .user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        args.push(format!("--user-agent={user_agent}"));
+    }
 
     let control = svc.control_for(&row.id);
-    svc.seed_live(&row.id, row.progress as f32);
+    svc.seed_live(&row.id, &row.library_id, row.progress as f32);
     if let Some(total) = total_hint {
         // 先把总量写进内存，轮询字节时进度条才有分母。
         svc.on_progress(
@@ -318,44 +329,41 @@ async fn collect_torrent_files(dir: &Path) -> Vec<PathBuf> {
 /// 远端响应头探测结果：判型与文件后缀都以响应为准，长度用于进度分母。
 #[derive(Debug, Clone, Default)]
 pub struct RemoteProbe {
+    /// 实际拿到的响应码（HEAD 或 Range GET），用于给用户贴近原因的提示。
+    pub status: Option<u16>,
     pub content_type: Option<String>,
     pub content_length: Option<u64>,
 }
 
-/// 发 HEAD 取响应头；部分 CDN 拒绝 HEAD（403/405/501）时退回 Range GET，只读响应头不读响应体。
-pub async fn probe_remote(url: &str, headers: &[(String, String)]) -> Option<RemoteProbe> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
+/// 发一次探测请求。重定向由调用方逐跳处理并校验目标，reqwest 自动跳转是关掉的。
+async fn send_probe(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    headers: &[(String, String)],
+    range: bool,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut builder = client.request(method, url);
+    for (name, value) in headers {
+        builder = builder.header(name, value);
+    }
+    if range {
+        builder = builder.header(reqwest::header::RANGE, "bytes=0-0");
+    }
+    builder.send().await
+}
+
+/// 相对 Location 按当前地址解析成绝对地址。
+fn redirect_target(base: &reqwest::Url, response: &reqwest::Response) -> Option<String> {
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)?
+        .to_str()
         .ok()?;
-    let request = |method: reqwest::Method, range: bool| {
-        let mut builder = client.request(method, url);
-        for (name, value) in headers {
-            builder = builder.header(name, value);
-        }
-        if range {
-            builder = builder.header(reqwest::header::RANGE, "bytes=0-0");
-        }
-        builder.send()
-    };
+    base.join(location).ok().map(|url| url.to_string())
+}
 
-    let response = match request(reqwest::Method::HEAD, false).await {
-        Ok(response) if response.status().is_success() => response,
-        Ok(response) if matches!(response.status().as_u16(), 403 | 405 | 501) => {
-            request(reqwest::Method::GET, true)
-                .await
-                .ok()
-                .filter(|response| response.status().is_success())?
-        }
-        Err(_) => request(reqwest::Method::GET, true)
-            .await
-            .ok()
-            .filter(|response| response.status().is_success())?,
-        _ => return None,
-    };
-
+fn remote_headers(response: &reqwest::Response) -> (Option<String>, Option<u64>) {
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -375,11 +383,99 @@ pub async fn probe_remote(url: &str, headers: &[(String, String)]) -> Option<Rem
     } else {
         response.content_length().filter(|length| *length > 0)
     };
+    (content_type, content_length)
+}
 
-    Some(RemoteProbe {
-        content_type,
-        content_length,
-    })
+/// 探测跳数校验器。`probe_remote` 用真实的公网校验，测试可注入假校验。
+type ProbeValidator = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync,
+>;
+
+/// 发 HEAD 取响应头；部分 CDN 拒绝 HEAD（403/405/501）时退回 Range GET，只读响应头不读响应体。
+///
+/// **安全**：自动重定向已关闭，每一跳都用与导入相同的 `ensure_public_url` 校验，
+/// 防止公网地址跳到 127.0.0.1 / 内网段绕过 SSRF 防护。下载仍用用户提交的原始 URL。
+pub async fn probe_remote(url: &str, headers: &[(String, String)]) -> Option<RemoteProbe> {
+    let validator: ProbeValidator = Arc::new(|candidate| {
+        Box::pin(async move {
+            crate::assets::import::ensure_public_url(&candidate).await.is_ok()
+        })
+    });
+    probe_remote_validated(url, headers, validator).await
+}
+
+/// 可注入校验器的实现，便于单测「跳到内网被拒」而不用真的开放公网地址。
+async fn probe_remote_validated(
+    url: &str,
+    headers: &[(String, String)],
+    validate: ProbeValidator,
+) -> Option<RemoteProbe> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+
+    let mut current = url.to_string();
+    // 最多 5 跳，与原先 `Policy::limited(5)` 的上限一致。
+    for _ in 0..=5 {
+        if !validate(current.clone()).await {
+            tracing::warn!(url = %current, "探测重定向目标被 SSRF 校验拒绝");
+            return None;
+        }
+        // 校验通过后只做 URL 规范化；真正的 DNS/IP 判断在 validator 里。
+        let parsed = reqwest::Url::parse(&current).ok()?;
+        current = parsed.to_string();
+
+        let head = send_probe(&client, reqwest::Method::HEAD, &current, headers, false).await;
+        let response = match head {
+            Ok(response) if response.status().is_redirection() => {
+                current = redirect_target(&parsed, &response)?;
+                continue;
+            }
+            Ok(response) if response.status().is_success() => response,
+            Ok(response) if matches!(response.status().as_u16(), 403 | 405 | 501) => {
+                match send_probe(&client, reqwest::Method::GET, &current, headers, true).await {
+                    Ok(response) if response.status().is_redirection() => {
+                        current = redirect_target(&parsed, &response)?;
+                        continue;
+                    }
+                    Ok(response) => response,
+                    Err(_) => {
+                        return Some(RemoteProbe {
+                            status: Some(403),
+                            content_type: None,
+                            content_length: None,
+                        })
+                    }
+                }
+            }
+            Ok(response) => response,
+            Err(_) => {
+                match send_probe(&client, reqwest::Method::GET, &current, headers, true).await {
+                    Ok(response) if response.status().is_redirection() => {
+                        current = redirect_target(&parsed, &response)?;
+                        continue;
+                    }
+                    Ok(response) => response,
+                    Err(_) => return None,
+                }
+            }
+        };
+        let status = response.status();
+        if status.is_redirection() {
+            current = redirect_target(&parsed, &response)?;
+            continue;
+        }
+        let (content_type, content_length) = remote_headers(&response);
+        return Some(RemoteProbe {
+            status: Some(status.as_u16()),
+            content_type,
+            content_length,
+        });
+    }
+    None
 }
 
 async fn poll_bytes(dir: &Path, preferred: &str, total_hint: Option<u64>) -> Option<(u64, Option<u64>)> {
@@ -482,5 +578,46 @@ async fn remove_torrent_source(dir: &Path, row: &task::TaskRow) {
         .filter(|name| !name.is_empty())
     {
         let _ = tokio::fs::remove_file(dir.join(name)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn redirect_to_private_address_is_rejected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let response =
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let validator: ProbeValidator = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |candidate| {
+                let seen = Arc::clone(&seen);
+                Box::pin(async move {
+                    seen.lock().unwrap().push(candidate.clone());
+                    !candidate.contains("127.0.0.1:9")
+                })
+            })
+        };
+
+        let start = format!("http://{addr}/start");
+        let probe = probe_remote_validated(&start, &[], validator).await;
+        assert!(probe.is_none(), "跳到内网地址必须被拒绝");
+        assert_eq!(server.await.unwrap(), ());
+        let visited = seen.lock().unwrap().clone();
+        assert_eq!(visited.len(), 2, "每一跳都要过校验：{visited:?}");
+        assert!(visited[1].contains("127.0.0.1:9"));
     }
 }

@@ -175,7 +175,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         .and_then(|raw| raw.parse::<u64>().ok());
 
     let control = svc.control_for(&row.id);
-    svc.seed_live(&row.id, row.progress as f32);
+    svc.seed_live(&row.id, &row.library_id, row.progress as f32);
 
     let dir_arg = strip_unc_prefix(&task_dir);
     let args = vec![
