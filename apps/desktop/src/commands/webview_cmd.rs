@@ -1,6 +1,6 @@
 //! 主窗口内嵌入式 WebView：create / navigate / resize / show / hide / close / eval / mute。
 //!
-//! - 注入初始化脚本：同步地址栏、拦截 target=_blank、标签静音。
+//! - 注入初始化脚本：同步地址栏、拦截 target=_blank、标签静音；嗅探浮层 release 编进脚本，debug 在 page load 从 `generated/sniff-overlay.js` 热加载。
 //! - `on_new_window`：OAuth / 带尺寸 popup → 独立窗；其余 → 前端新 Tab。
 //! - **整页跳转登录**：业务页 `on_navigation` 命中 OAuth 提供商时拦下导航，改开登录弹窗；
 //!   成功关窗后 `oauth-login-finished` 通知原 Tab 刷新。
@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, Webview, WebviewUrl};
 use uuid::Uuid;
 
 /// 弹窗关闭后需要刷新的嵌入式 webview label（整页拦截场景）。
@@ -495,12 +495,46 @@ fn build_init_script(label: &str) -> String {
 })();
 "#;
     let core = script.replace("__HDM_LABEL_PLACEHOLDER__", label);
-    // 页内嗅探浮层（apps/web browser-inject → dist-inject → generated/）
-    let overlay = include_str!("../../generated/sniff-overlay.js");
-    format!(
-        "{core}\n{overlay}\ntry{{window.__HDM_MOUNT_SNIFF_OVERLAY__&&window.__HDM_MOUNT_SNIFF_OVERLAY__({label:?})}}catch(e){{console.warn('[HDM] sniff mount',e)}}"
-    )
+    // 页内嗅探浮层：release 编译进二进制；debug 在 on_page_load 从磁盘热加载（见 inject_sniff_overlay_dev）。
+    #[cfg(not(debug_assertions))]
+    {
+        let overlay = include_str!("../../generated/sniff-overlay.js");
+        return format!(
+            "{core}\n{overlay}\ntry{{window.__HDM_MOUNT_SNIFF_OVERLAY__&&window.__HDM_MOUNT_SNIFF_OVERLAY__({label:?})}}catch(e){{console.warn('[HDM] sniff mount',e)}}"
+        );
+    }
+    #[cfg(debug_assertions)]
+    {
+        let _ = label;
+        core
+    }
 }
+
+/// debug：每次页面加载结束时从 `generated/sniff-overlay.js` 再注入，刷新即可拿到最新 build:inject 产物。
+#[cfg(debug_assertions)]
+fn inject_sniff_overlay_dev(webview: &Webview, label: &str) {
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("generated/sniff-overlay.js");
+    match std::fs::read_to_string(&path) {
+        Ok(overlay) => {
+            let script = format!(
+                "{overlay}\ntry{{var __hdmHost=document.querySelector('[data-hdm-sniff-overlay]');if(__hdmHost)__hdmHost.remove();window.__HDM_SNIFF_OVERLAY_MOUNTED__=false;window.__HDM_MOUNT_SNIFF_OVERLAY__&&window.__HDM_MOUNT_SNIFF_OVERLAY__({label:?})}}catch(e){{console.warn('[HDM] sniff mount',e)}}"
+            );
+            if let Err(err) = webview.eval(&script) {
+                eprintln!("[HDM] sniff overlay eval failed: {err}");
+            }
+        }
+        Err(err) => {
+            eprintln!(
+                "[HDM] sniff overlay missing at {}: {err} (pnpm --filter web build:inject)",
+                path.display()
+            );
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn inject_sniff_overlay_dev(_webview: &Webview, _label: &str) {}
 
 #[tauri::command]
 pub async fn eval_in_webview(app: AppHandle, label: String, script: String) -> Result<(), String> {
@@ -638,7 +672,7 @@ pub async fn create_embedded_webview(
                     true
                 }
             })
-            .on_page_load(move |_webview, payload| {
+            .on_page_load(move |webview, payload| {
                 let loading = match payload.event() {
                     PageLoadEvent::Started => true,
                     PageLoadEvent::Finished => false,
@@ -650,6 +684,9 @@ pub async fn create_embedded_webview(
                         "loading": loading,
                     }),
                 );
+                if !loading {
+                    inject_sniff_overlay_dev(&webview, &label_for_load);
+                }
             })
             .on_document_title_changed(move |_webview, title| {
                 let payload = serde_json::json!({

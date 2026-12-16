@@ -4,9 +4,11 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "pnpm build:inject && node ./scripts/dev.mjs",
+    "dev:web-only": "vite",
     "build": "tsc -b && vite build && pnpm build:inject",
-    "build:inject": "vite build --config vite.inject.config.ts && node ./scripts/copy-inject.mjs",
+    "build:inject": "vite build --config vite.inject.config.ts",
+    "dev:inject": "vite build --watch --config vite.inject.config.ts",
     "lint": "oxlint",
     "test:live": "node --experimental-strip-types --test src/live/session.test.ts",
     "preview": "vite preview"

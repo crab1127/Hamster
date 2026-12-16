@@ -6,6 +6,16 @@
 
 ## 开发
 
+`pnpm dev:desktop`（或 `pnpm --filter web dev`）会：
+
+1. 先跑一次 `build:inject`
+2. 并行：**inject watch** + **Vite**
+3. debug 桌面端在每次页面 `load` 结束时从磁盘读 `apps/desktop/generated/sniff-overlay.js` 再 `eval`
+
+因此改本目录源码 → watch 自动重打 → **嵌入浏览器刷新**即可用新浮层（无需重编 Tauri）。
+
+仅打一次：
+
 ```bash
 pnpm --filter web build:inject
 ```
@@ -13,13 +23,20 @@ pnpm --filter web build:inject
 产物：
 
 - `apps/web/dist-inject/sniff-overlay.js`
-- 同步复制到 `apps/desktop/generated/sniff-overlay.js`（Rust `include_str!`）
+- 同步复制到 `apps/desktop/generated/sniff-overlay.js`
 
-桌面端 `webview_cmd::build_init_script` 会拼上该 IIFE，并调用：
+| 模式 | 注入方式 |
+|------|----------|
+| debug（`tauri dev`） | 页面加载结束时读 `generated/sniff-overlay.js` |
+| release | `include_str!` 编进 `initialization_script` |
+
+挂载入口：
 
 ```js
 window.__HDM_MOUNT_SNIFF_OVERLAY__(label)
 ```
+
+只要网页、不要 inject watch 时用：`pnpm --filter web dev:web-only`。
 
 ## 结构
 
