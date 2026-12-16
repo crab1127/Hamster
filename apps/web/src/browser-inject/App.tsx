@@ -12,6 +12,7 @@ import {
   classifyDropUrl,
   emit,
   fileNameFromUrl,
+  probeTaskRequest,
   readDroppedText,
   readDroppedUrl,
 } from "./bridge";
@@ -434,7 +435,6 @@ export function App({ label }: AppProps) {
               return;
             }
             if (kind === "image" || kind === "media") {
-              const itemType = kind === "image" ? "img" : "video";
               setOpen(true);
               setMode("sniff");
               setStatus((prev) => ({
@@ -444,9 +444,14 @@ export function App({ label }: AppProps) {
               emit("sniff-ingest-request", {
                 label,
                 url,
-                type: itemType,
-                name: fileNameFromUrl(url),
-                pageUrl,
+                request: {
+                  kind: "direct",
+                  selection: {
+                    url,
+                    referer: pageUrl || undefined,
+                    file_name: fileNameFromUrl(url),
+                  },
+                },
               });
               return;
             }
@@ -540,9 +545,14 @@ export function App({ label }: AppProps) {
       emit("sniff-ingest-request", {
         label,
         url: item.url,
-        type: item.kind,
-        name: item.name,
-        pageUrl: item.pageUrl || pageUrl,
+        request: {
+          kind: "direct",
+          selection: {
+            url: item.url,
+            referer: item.pageUrl || pageUrl || undefined,
+            file_name: item.name || undefined,
+          },
+        },
       });
     },
     [label, pageUrl, showToast],
@@ -562,22 +572,22 @@ export function App({ label }: AppProps) {
 
   const ingestProbe = useCallback(
     (entry: ProbeEntry, result: ProbeResultView) => {
+      const request = probeTaskRequest(result, entry.selector, pageUrl || undefined);
+      if (!request) {
+        showToast(false, translate("种子请在素材库采集页上传 .torrent 文件"));
+        return;
+      }
       setStatus((prev) => ({
         ...prev,
         [entry.url]: { phase: "running" },
       }));
       emit("sniff-ingest-request", {
         label,
-        url: result.canonical_url || entry.url,
-        type: result.route === "import" ? "img" : "video",
-        name: result.title,
-        pageUrl,
-        formatId: entry.selector || undefined,
-        thumbnailUrl: result.thumbnail_url || undefined,
-        probeRoute: result.route,
+        url: entry.url,
+        request,
       });
     },
-    [label, pageUrl],
+    [label, pageUrl, showToast],
   );
 
   const setFilterAndCloseConflict = useCallback((next: MediaFilter) => {

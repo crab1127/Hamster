@@ -86,18 +86,16 @@ pub const BOARD_EDGE_BY_ID_PATH: &str = "/api/boards/{id}/edges/{edge_id}";
 // 注意与 `/api/collect*` 区分：这里是「采集」，不是「合集」，也不是「画板」。
 pub const COLLECT_PATH: &str = "/api/collect";
 pub const COLLECT_SEARCH_PATH: &str = "/api/collect/search";
-/// 链接解析（迭代 23 / D-079）：把用户粘贴的地址交给 yt-dlp 探测可用格式。
+/// 链接解析（只读）：识别资源类型并给出可选信息，不产生任何下载副作用。
 pub const COLLECT_PROBE_PATH: &str = "/api/collect/probe";
+/// 种子上传解析（multipart，字段名 `file`）：暂存并返回文件列表与 token。
+pub const COLLECT_PROBE_TORRENT_PATH: &str = "/api/collect/probe/torrent";
+/// 创建下载任务（收到即入队开始下载）。
 pub const COLLECT_TASKS_PATH: &str = "/api/collect/tasks";
 pub const COLLECT_TASK_BY_ID_PATH: &str = "/api/collect/tasks/{id}";
 pub const COLLECT_TASK_PAUSE_PATH: &str = "/api/collect/tasks/{id}/pause";
 pub const COLLECT_TASK_RESUME_PATH: &str = "/api/collect/tasks/{id}/resume";
 pub const COLLECT_TASK_CANCEL_PATH: &str = "/api/collect/tasks/{id}/cancel";
-/// 采集页「解析」：直链走 aria2，页面链走 yt-dlp（迭代 30）。
-pub const COLLECT_RESOLVE_PATH: &str = "/api/collect/resolve";
-
-// ============ 通用直链下载（迭代 30） ============
-pub const DOWNLOADS_PATH: &str = "/api/downloads";
 
 // ============ 远程 URL 导入（迭代 20） ============
 pub const IMPORT_URL_PATH: &str = "/api/import/url";

@@ -76,6 +76,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     }
     let subtitle_dir = subtitle_dir.exists().then_some(subtitle_dir);
 
+    let custom_template = super::task::ytdlp_output_template(row);
     let args = model_runtime::download_args(
         &row.url,
         quality,
@@ -84,6 +85,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         subtitle_dir.as_deref(),
         // probe 选定的格式（D-079）：续传 / 重试都沿用，不能被降回 best。
         row.format_id.as_deref(),
+        custom_template.as_deref(),
     );
 
     // debug 级别留一份完整参数：出问题时能直接照着复现，不用猜
@@ -252,9 +254,25 @@ fn is_media_output(name: &str) -> bool {
     .any(|ext| lower.ends_with(ext))
 }
 
-/// `after_move` / `after_video` 都没打出路径时：按 id 扫下载目录，取最大的成品文件。
+/// `after_move` / `after_video` 都没打出路径时：按 id（或用户指定的文件名）扫下载目录，取最大的成品文件。
 async fn find_output_fallback(dir: &Path, row: &task::TaskRow) -> Option<String> {
-    let hint = media_id_hint(row)?;
+    let hint = match row
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        Some(name) => {
+            let sanitized = download::sanitize_filename(name);
+            Path::new(&sanitized)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or(&sanitized)
+                .to_string()
+        }
+        None => media_id_hint(row)?,
+    };
     let mut entries = tokio::fs::read_dir(dir).await.ok()?;
     let mut best: Option<(u64, SystemTime, PathBuf)> = None;
 

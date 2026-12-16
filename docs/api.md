@@ -24,8 +24,7 @@
 | `/api/libraries/{id}/export` | `POST` 备份库 / 导出元数据，写文件；`kind = metadata / database / all` |
 | `/api/models` | 本地模型列表、安装、取消、状态、卸载、偏好 |
 | `/api/tools` | ffmpeg / yt-dlp / whisper / aria2 等同理 |
-| `/api/collect`、`/search`、`/probe`、`/resolve`、`/tasks` | 采集搜索、探测、解析、任务控制 |
-| `/api/downloads` | 通用直链下载入队 |
+| `/api/collect`、`/search`、`/probe`、`/probe/torrent`、`/tasks` | 采集搜索、纯解析（含种子上传）、任务创建与控制 |
 | `/api/tasks` | 任务中心聚合；`/{source}/{id}/cancel|retry` |
 
 ## 3. 库内组（可带 library 前缀）

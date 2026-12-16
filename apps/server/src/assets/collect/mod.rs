@@ -15,6 +15,7 @@ pub mod probe;
 pub mod runner;
 pub mod search;
 pub mod task;
+pub mod torrent;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -27,22 +28,22 @@ use std::{
 };
 
 use axum::{
+    body::Bytes,
     extract::{
         rejection::{JsonRejection, QueryRejection},
-        Path, Query, State,
+        DefaultBodyLimit, Path, Query, State,
     },
     http::StatusCode,
     routing::{delete, get, post},
     Json, Router,
 };
 use hdm_api_contract::{
-    CollectProvider, CollectQuality, CollectSearchItemDTO, CollectSearchResponseDTO,
-    CollectStatusDTO, CreateDirectDownloadsRequest, CreateDirectDownloadsResponse,
-    CreateDownloadRequest, DownloadStateDto, DownloadTaskDTO, ResolveDownloadRequest,
-    ResolveDownloadResponse, SkippedDownloadDTO, ProbeRequest, ProbeResultDTO, COLLECT_PATH,
-    COLLECT_PROBE_PATH, COLLECT_RESOLVE_PATH, COLLECT_SEARCH_PATH, COLLECT_TASK_BY_ID_PATH,
+    CollectKind, CollectProvider, CollectQuality, CollectSearchItemDTO, CollectSearchResponseDTO,
+    CollectStatusDTO, CreateTaskRequest, DirectContent, DirectSelection, DownloadStateDto,
+    DownloadTaskDTO, GalleryDlSelection, MediaType, ProbeRequest, ProbeResponseDTO,
+    TorrentSelection, YtdlpContent, YtdlpSelection, COLLECT_PATH, COLLECT_PROBE_PATH,
+    COLLECT_PROBE_TORRENT_PATH, COLLECT_SEARCH_PATH, COLLECT_TASK_BY_ID_PATH,
     COLLECT_TASK_CANCEL_PATH, COLLECT_TASK_PAUSE_PATH, COLLECT_TASK_RESUME_PATH, COLLECT_TASKS_PATH,
-    DOWNLOADS_PATH,
 };
 use model_runtime::{ProgressLine, Provider, Quality, SearchHit, ToolId, ToolManager};
 use serde::Deserialize;
@@ -59,10 +60,14 @@ pub const MAX_CONCURRENT: usize = 8;
 const LIST_LIMIT: i64 = 200;
 /// 搜索结果缓存时长。同一关键词反复搜不该反复打上游。
 const SEARCH_CACHE_TTL: Duration = Duration::from_secs(300);
-/// 链接解析缓存时长（迭代 23 / D-079）：用户会反复点「解析」比较格式，5 分钟内不必再打上游。
+/// 链接解析缓存时长：用户会反复点「解析」比较格式，5 分钟内不重打上游。
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(300);
-/// 解析缓存最多留几条。结果带格式列表，攒多了白占内存。
+/// 解析缓存最多留几条。
 const PROBE_CACHE_MAX: usize = 32;
+/// 种子暂存最多留几份（防止反复上传把内存撑爆）。
+const TORRENT_STAGE_MAX: usize = 16;
+/// 种子暂存有效期。
+const TORRENT_STAGE_TTL: Duration = Duration::from_secs(torrent::TORRENT_STAGE_TTL_SECS as u64);
 /// 进度落库节流间隔（D-061 第 5 条）。
 const PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -127,7 +132,15 @@ struct CacheEntry {
 #[derive(Debug)]
 struct ProbeCacheEntry {
     at: Instant,
-    dto: ProbeResultDTO,
+    content: YtdlpContent,
+}
+
+/// 上传种子的暂存内容（token → 字节与元信息）。建任务时消费掉。
+#[derive(Debug)]
+struct StagedTorrent {
+    at: Instant,
+    meta: torrent::TorrentMeta,
+    bytes: Vec<u8>,
 }
 
 #[derive(Debug, Default)]
@@ -135,8 +148,10 @@ struct Inner {
     live: HashMap<String, Live>,
     control: HashMap<String, Arc<TaskControl>>,
     cache: HashMap<String, CacheEntry>,
-    /// 链接解析结果，key 是规范化后的 URL。
+    /// yt-dlp 解析结果，key 是规范化后的 URL。
     probe_cache: HashMap<String, ProbeCacheEntry>,
+    /// 种子上传暂存，key 是 token。
+    torrents: HashMap<String, StagedTorrent>,
     /// 任务级 Referer（防盗链）；不落库，进程内有效。
     referers: HashMap<String, String>,
     /// 自上次落库以来有变化的任务
@@ -666,7 +681,7 @@ impl CollectService {
         }
 
         if ok == 0 {
-            self.fail(task_id, "图集文件全部入库失败").await;
+            self.fail(task_id, "下载文件全部入库失败").await;
             return;
         }
 
@@ -948,462 +963,100 @@ impl CollectService {
         })
     }
 
-    /// 链接解析（迭代 23 / D-079）。
+    /// 链接解析：**只读**，不产生任何下载副作用。
     ///
-    /// 顺序有讲究：**先判图片**再跑 yt-dlp。图床让 yt-dlp 解析经常直接失败，
-    /// 而且用户要的只是一次同步导入，没必要等几秒。
-    pub async fn probe(&self, request: ProbeRequest) -> Result<ProbeResultDTO, ApiError> {
-        let started = Instant::now();
-        // probe 会让 yt-dlp 访问用户手输的任意地址，风险与 import 同级，走同一套私网拒绝。
-        let target = crate::assets::import::ensure_public_url(&request.url).await?;
-        let url = target.to_string();
-
-        if let Some(hit) = self.cached_probe(&url) {
-            return Ok(hit);
-        }
-
-        if probe::looks_like_image(&url) {
-            let dto = probe::image_dto(&url, started.elapsed().as_millis() as u64);
-            self.store_probe(url, dto.clone());
-            return Ok(dto);
-        }
-
-        let ytdlp = self.tools.executable(ToolId::YtDlp).ok_or_else(|| ApiError::ToolNotReady {
-            tool: "yt-dlp".to_string(),
-            hint: "去 设置 → 外部工具 下载安装".to_string(),
-        })?;
-
-        let info = probe::run(&ytdlp, &url, &probe_headers(&request))
-            .await
-            .map_err(ApiError::UpstreamUnavailable)?;
-        let dto = probe::to_dto(info, &url, started.elapsed().as_millis() as u64, false);
-        self.store_probe(url, dto.clone());
-        Ok(dto)
-    }
-
-    fn cached_probe(&self, url: &str) -> Option<ProbeResultDTO> {
-        let guard = self.inner.lock().ok()?;
-        let entry = guard.probe_cache.get(url)?;
-        if entry.at.elapsed() >= PROBE_CACHE_TTL {
-            return None;
-        }
-        Some(ProbeResultDTO {
-            cached: true,
-            elapsed_ms: 0,
-            ..entry.dto.clone()
-        })
-    }
-
-    fn store_probe(&self, url: String, dto: ProbeResultDTO) {
-        let Ok(mut guard) = self.inner.lock() else {
-            return;
-        };
-        // 顺手清过期的；满了就整表清空（解析结果只用于「刚点过的那几个链接」）。
-        guard.probe_cache.retain(|_, entry| entry.at.elapsed() < PROBE_CACHE_TTL);
-        if guard.probe_cache.len() >= PROBE_CACHE_MAX {
-            guard.probe_cache.clear();
-        }
-        guard.probe_cache.insert(
-            url,
-            ProbeCacheEntry {
-                at: Instant::now(),
-                dto,
-            },
-        );
-    }
-
-    pub async fn create(&self, request: CreateDownloadRequest) -> Result<DownloadTaskDTO, ApiError> {
-        let library_id = self
-            .resolve_target_library_id(request.library_id.as_deref())
-            .await?;
-        let quality = CollectQuality::parse_loose(request.quality.as_deref());
-
-        // 直链优先；没直链就用 video_id + provider 拼站点 URL
-        let (url, provider, video_id) = if let Some(raw) = request
-            .url
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            let url = model_runtime::validate_url(raw).map_err(ApiError::InvalidRequest)?;
-            let provider = infer_provider(&url);
-            (url, provider, None)
-        } else if let Some(raw_id) = request
-            .video_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            if raw_id.starts_with('-') || raw_id.chars().any(|c| c.is_whitespace()) {
-                return Err(ApiError::InvalidRequest("视频 id 非法".to_string()));
-            }
-            let provider = CollectProvider::parse_loose(request.provider.as_deref());
-            let url = match provider {
-                CollectProvider::Bilibili => format!("https://www.bilibili.com/video/{raw_id}"),
-                CollectProvider::Youtube => format!("https://www.youtube.com/watch?v={raw_id}"),
-            };
-            (url, Some(provider), Some(raw_id.to_string()))
-        } else {
-            return Err(ApiError::InvalidRequest(
-                "需要 url 或 video_id 之一".to_string(),
-            ));
-        };
-
-        // 去掉追踪参数，避免同一 BV 因 trackid 不同反复入队。
-        let url = canonicalize_collect_url(&url);
-
-        // 同 URL 已有进行中任务：直接复用，禁止并发第二份 yt-dlp（Windows 上易 Errno 22）。
-        if let Some(existing) = task::find_active_by_url(&self.global, &library_id, &url)
-            .await
-            .map_err(ApiError::Internal)?
-        {
-            tracing::info!(
-                task_id = %existing.id,
-                %url,
-                "复用进行中的同 URL 下载任务"
-            );
-            return Ok(self.to_dto(existing));
-        }
-
-        let engine = self
-            .resolve_engine(
-                request.engine.as_deref(),
-                &url,
-                request.hint.as_deref(),
-                request.format_id.as_deref(),
-            )
-            .await?;
-
-        // 图集整集：format_id 存 count:N 供进度分母；单图应走 aria2（前端直接传图片 URL）。
-        let format_id = if engine == task::ENGINE_GALLERYDL {
-            let raw = request
-                .format_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
-            Some(match raw {
-                Some(value) if value.starts_with("count:") => value.to_string(),
-                _ => "count:0".to_string(),
-            })
-        } else if engine == task::ENGINE_ARIA2 || engine == task::ENGINE_HTTP {
-            None
-        } else {
-            // probe 给的选择器（可能形如 `137+ba`）。它会被拼进 `yt-dlp -f`，必须先洗。
-            request
-                .format_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(model_runtime::validate_format_id)
-                .transpose()
-                .map_err(ApiError::InvalidRequest)?
-        };
-
-        // 工具不在就当场拒，别让用户等一个必然失败的任务
-        match engine {
-            task::ENGINE_HTTP => {}
-            task::ENGINE_ARIA2 => {
-                if self.tools.executable(ToolId::Aria2).is_none() {
-                    return Err(ApiError::ToolNotReady {
-                        tool: "aria2-next".to_string(),
-                        hint: "去 设置 → 外部工具 下载安装".to_string(),
-                    });
-                }
-            }
-            task::ENGINE_GALLERYDL => {
-                if self.tools.executable(ToolId::GalleryDl).is_none() {
-                    return Err(ApiError::ToolNotReady {
-                        tool: "gallery-dl".to_string(),
-                        hint: "去 设置 → 外部工具 下载安装".to_string(),
-                    });
-                }
-            }
-            _ => {
-                if self.tools.executable(ToolId::YtDlp).is_none() {
-                    return Err(ApiError::ToolNotReady {
-                        tool: "yt-dlp".to_string(),
-                        hint: "去 设置 → 外部工具 下载安装".to_string(),
-                    });
-                }
-                if quality.needs_ffmpeg() && self.tools.ffmpeg_dir().is_none() {
-                    return Err(ApiError::ToolNotReady {
-                        tool: "ffmpeg".to_string(),
-                        hint: "仅音频需要 ffmpeg，去 设置 → 外部工具 安装".to_string(),
-                    });
-                }
-            }
-        }
-
-        let id = uuid::Uuid::now_v7().to_string();
-        self.remember_referer(&id, request.referer.as_deref());
-        let row = task::insert(
-            &self.global,
-            task::NewTask {
-                id,
-                library_id: library_id.to_string(),
-                source: if request.url.is_some() { "url" } else { "search" }.to_string(),
-                provider: provider.map(|value| value.as_str().to_string()),
-                video_id,
-                url,
-                title: request.title.filter(|value| !value.trim().is_empty()),
-                uploader: request.uploader.filter(|value| !value.trim().is_empty()),
-                duration_ms: request.duration_ms,
-                thumbnail_url: request.thumbnail_url.filter(|value| !value.trim().is_empty()),
-                quality: quality.as_str().to_string(),
-                format_id,
-                engine: engine.to_string(),
-            },
-        )
-        .await
-        .map_err(ApiError::Internal)?;
-
-        Ok(self.to_dto(row))
-    }
-
-    /// 显式引擎，或 `auto`/缺省时按 `download` crate 分流。
-    async fn resolve_engine(
-        &self,
-        raw: Option<&str>,
-        url: &str,
-        hint: Option<&str>,
-        format_id: Option<&str>,
-    ) -> Result<&'static str, ApiError> {
-        match raw.map(str::trim).filter(|v| !v.is_empty()) {
-            Some("aria2") => Ok(task::ENGINE_ARIA2),
-            Some("http") => Ok(task::ENGINE_HTTP),
-            Some("gallerydl") | Some("gallery") => Ok(task::ENGINE_GALLERYDL),
-            Some("ytdlp") => Ok(task::ENGINE_YTDLP),
-            Some("auto") | None => self.auto_engine(url, hint, format_id).await,
-            Some(other) => Err(ApiError::InvalidRequest(format!("未知下载引擎: {other}"))),
-        }
-    }
-
-    async fn auto_engine(
-        &self,
-        url: &str,
-        hint: Option<&str>,
-        format_id: Option<&str>,
-    ) -> Result<&'static str, ApiError> {
-        // 带 yt-dlp 格式选择器 → 页面链下载
-        if format_id
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && !v.starts_with("count:"))
-            .is_some()
-        {
-            return Ok(task::ENGINE_YTDLP);
-        }
-
-        let kind = download::classify(url, hint);
-        let aria2_ready = self.tools.executable(ToolId::Aria2).is_some();
-        let content_length = match kind {
-            download::SourceKind::DirectFile | download::SourceKind::Image => {
-                aria2_runner::probe_content_length(url).await
-            }
-            _ => None,
-        };
-        let cfg = download::DownloadConfig::default();
-        match download::choose_engine(kind, content_length, aria2_ready, &cfg) {
-            Ok(download::Engine::Http) => Ok(task::ENGINE_HTTP),
-            Ok(download::Engine::Aria2 | download::Engine::Aria2Torrent | download::Engine::Aria2Magnet) => {
-                Ok(task::ENGINE_ARIA2)
-            }
-            Ok(download::Engine::YtDlp) => Ok(task::ENGINE_YTDLP),
-            Ok(download::Engine::GalleryDl) => Ok(task::ENGINE_GALLERYDL),
-            Err(err) => Err(ApiError::InvalidRequest(err.to_string())),
-        }
-    }
-
-    /// 批量 HTTP(S) 直链 → aria2 任务（迭代 30）。上限 20。
-    pub async fn create_direct_downloads(
-        &self,
-        request: CreateDirectDownloadsRequest,
-    ) -> Result<CreateDirectDownloadsResponse, ApiError> {
-        let library_id = self
-            .resolve_target_library_id(request.library_id.as_deref())
-            .await?;
-        if self.tools.executable(ToolId::Aria2).is_none() {
-            return Err(ApiError::ToolNotReady {
-                tool: "aria2-next".to_string(),
-                hint: "去 设置 → 外部工具 下载安装".to_string(),
-            });
-        }
-
-        let mut urls = Vec::new();
-        for raw in &request.urls {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            urls.push(trimmed.to_string());
-        }
-        if urls.is_empty() {
-            return Err(ApiError::InvalidRequest("需要至少一条 URL".to_string()));
-        }
-        if urls.len() > 20 {
-            return Err(ApiError::InvalidRequest("一次最多 20 条链接".to_string()));
-        }
-
-        let mut tasks = Vec::new();
-        let mut skipped = Vec::new();
-        for raw in urls {
-            match self.enqueue_aria2(&library_id, &raw, None).await {
-                Ok(EnqueueOutcome::Created(dto)) => tasks.push(dto),
-                Ok(EnqueueOutcome::Skipped {
-                    url,
-                    reason,
-                    asset_id,
-                    task_id,
-                }) => skipped.push(SkippedDownloadDTO {
-                    url,
-                    reason,
-                    asset_id,
-                    task_id,
-                }),
-                Err(error) => {
-                    skipped.push(SkippedDownloadDTO {
-                        url: raw,
-                        reason: error.to_string(),
-                        asset_id: None,
-                        task_id: None,
-                    });
-                }
-            }
-        }
-
-        Ok(CreateDirectDownloadsResponse { tasks, skipped })
-    }
-
-    /// 采集页「解析」：直链 → 直接 aria2；站点页 / 图集 → 只返回结果，等用户选择再下。
-    pub async fn resolve_and_start(
-        &self,
-        request: ResolveDownloadRequest,
-    ) -> Result<ResolveDownloadResponse, ApiError> {
-        let library_id = self
-            .resolve_target_library_id(request.library_id.as_deref())
-            .await?;
+    /// 判型顺序：磁力 / 流媒体直拒 → 直链（含图片）→ yt-dlp → gallery-dl 兜底。
+    pub async fn probe(&self, request: ProbeRequest) -> Result<ProbeResponseDTO, ApiError> {
         let raw = request.url.trim();
         if raw.is_empty() {
-            return Err(ApiError::InvalidRequest("先粘贴链接".to_string()));
+            return Err(ApiError::InvalidRequest("缺少链接 url".to_string()));
         }
-
+        if download::looks_like_magnet(raw) {
+            return Err(ApiError::InvalidRequest(
+                "磁力链接解析暂未支持（预留能力）".to_string(),
+            ));
+        }
+        // probe 会让 yt-dlp 访问用户手输的任意地址，风险与 import 同级，走同一套私网拒绝。
         let target = crate::assets::import::ensure_public_url(raw).await?;
         let url = target.to_string();
 
-        if probe::looks_like_direct_file(&url) {
-            match self.enqueue_aria2(&library_id, &url, None).await? {
-                EnqueueOutcome::Created(dto) => {
-                    return Ok(ResolveDownloadResponse {
-                        status: "started".to_string(),
-                        message: Some("已按直链加入下载队列".to_string()),
-                        engine: Some(task::ENGINE_ARIA2.to_string()),
-                        tasks: vec![dto],
-                        asset_id: None,
-                        probe: None,
-                    });
-                }
-                EnqueueOutcome::Skipped {
-                    reason,
-                    asset_id,
-                    task_id,
-                    ..
-                } => {
-                    let tasks = if let Some(id) = task_id {
-                        self.fetch(&id)
-                            .await
-                            .ok()
-                            .map(|row| vec![self.to_dto(row)])
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    return Ok(ResolveDownloadResponse {
-                        status: "skipped".to_string(),
-                        message: Some(reason),
-                        engine: Some(task::ENGINE_ARIA2.to_string()),
-                        tasks,
-                        asset_id,
-                        probe: None,
-                    });
+        if download::looks_like_stream(&url) {
+            return Err(ApiError::InvalidRequest(
+                "这是流媒体分片地址，请粘贴对应的页面链接再解析".to_string(),
+            ));
+        }
+
+        // 响应头优先：Content-Type 决定类型与后缀；拿不到可用类型再看 URL 后缀
+        let remote = aria2_runner::probe_remote(&url, &probe_headers(&request)).await;
+        let content_type = remote
+            .as_ref()
+            .and_then(|probe| probe.content_type.as_deref());
+        let size = remote.as_ref().and_then(|probe| probe.content_length);
+        match download::classify_content_type(content_type) {
+            download::ResponseKind::Image
+            | download::ResponseKind::Audio
+            | download::ResponseKind::Video
+            | download::ResponseKind::Document => {
+                return Ok(ProbeResponseDTO::Direct(probe::direct_content(
+                    &url,
+                    size,
+                    content_type,
+                )));
+            }
+            download::ResponseKind::Stream => {
+                return Err(ApiError::InvalidRequest(
+                    "这是流媒体分片地址，请粘贴对应的页面链接再解析".to_string(),
+                ));
+            }
+            // 响应明确是 HTML 页面：跳过直链，交给 yt-dlp / gallery-dl
+            download::ResponseKind::Html => {}
+            // 响应没给可用类型（或 HEAD 失败）：按 URL 后缀兜底
+            download::ResponseKind::Unknown => {
+                if probe::looks_like_direct_file(&url) {
+                    return Ok(ProbeResponseDTO::Direct(probe::direct_content(
+                        &url,
+                        size,
+                        content_type,
+                    )));
                 }
             }
         }
 
-        // 1) 先试 yt-dlp（视频/音频页）
-        let ytdlp_err = if self.tools.executable(ToolId::YtDlp).is_some() {
-            match self
-                .probe(ProbeRequest {
-                    url: url.clone(),
-                    ..ProbeRequest::default()
-                })
-                .await
-            {
-                Ok(probed)
-                    if probed.kind == hdm_api_contract::ProbeKind::Image
-                        || probe::looks_like_image(&url) =>
-                {
-                    // 单图结果仍按直链走 aria2（无需再选格式）
-                    match self.enqueue_aria2(&library_id, &url, Some(probed.title.clone())).await? {
-                        EnqueueOutcome::Created(dto) => {
-                            return Ok(ResolveDownloadResponse {
-                                status: "started".to_string(),
-                                message: Some("已按图片直链加入下载队列".to_string()),
-                                engine: Some(task::ENGINE_ARIA2.to_string()),
-                                tasks: vec![dto],
-                                asset_id: None,
-                                probe: None,
-                            });
+        // 1) 先试 yt-dlp（视频 / 音频页）
+        let ytdlp_err: Option<String> = match self.tools.executable(ToolId::YtDlp) {
+            Some(ytdlp) => {
+                if let Some(hit) = self.cached_probe(&url) {
+                    return Ok(ProbeResponseDTO::Ytdlp(hit));
+                }
+                let started = Instant::now();
+                match probe::run(&ytdlp, &url, &probe_headers(&request)).await {
+                    Ok(info) => {
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        let content = probe::to_content(&info, &url, elapsed_ms, false);
+                        if content.media_type == MediaType::Image {
+                            // yt-dlp 识别成图片：归到直链，走 HTTP 下载
+                            return Ok(ProbeResponseDTO::Direct(direct_from_ytdlp_image(
+                                &content,
+                                info.ext.as_deref(),
+                            )));
                         }
-                        EnqueueOutcome::Skipped {
-                            reason, asset_id, ..
-                        } => {
-                            return Ok(ResolveDownloadResponse {
-                                status: "skipped".to_string(),
-                                message: Some(reason),
-                                engine: Some(task::ENGINE_ARIA2.to_string()),
-                                tasks: Vec::new(),
-                                asset_id,
-                                probe: None,
-                            });
+                        if content.formats.is_empty() {
+                            Some("yt-dlp 没有可用格式".to_string())
+                        } else {
+                            self.store_probe(url, content.clone());
+                            return Ok(ProbeResponseDTO::Ytdlp(content));
                         }
                     }
+                    Err(message) => Some(message),
                 }
-                Ok(probed) if !probed.formats.is_empty() => {
-                    return Ok(ResolveDownloadResponse {
-                        status: "ready".to_string(),
-                        message: Some(format!(
-                            "解析到「{}」，请选择格式后下载",
-                            probed.title
-                        )),
-                        engine: Some(task::ENGINE_YTDLP.to_string()),
-                        tasks: Vec::new(),
-                        asset_id: None,
-                        probe: Some(probed),
-                    });
-                }
-                Ok(_) => Some("yt-dlp 没有可用格式".to_string()),
-                Err(ApiError::UpstreamUnavailable(message)) => Some(message),
-                Err(other) => return Err(other),
             }
-        } else {
-            Some("未安装 yt-dlp".to_string())
+            None => Some("未安装 yt-dlp".to_string()),
         };
 
         // 2) yt-dlp 不行再试 gallery-dl（图集 / 漫画站）
         if let Some(exe) = self.tools.executable(ToolId::GalleryDl) {
             match gallery::probe(&exe, &url).await {
-                Ok(probed) => {
-                    return Ok(ResolveDownloadResponse {
-                        status: "ready".to_string(),
-                        message: Some(format!(
-                            "解析到图集「{}」（{} 项），请选择后下载",
-                            probed.title, probed.entry_count
-                        )),
-                        engine: Some(task::ENGINE_GALLERYDL.to_string()),
-                        tasks: Vec::new(),
-                        asset_id: None,
-                        probe: Some(probed),
-                    });
-                }
+                Ok(content) => return Ok(ProbeResponseDTO::GalleryDl(content)),
                 Err(gallery_err) => {
                     let detail = ytdlp_err
                         .map(|yt| format!("yt-dlp: {yt}；gallery-dl: {gallery_err}"))
@@ -1413,81 +1066,434 @@ impl CollectService {
             }
         }
 
-        Err(ApiError::UpstreamUnavailable(ytdlp_err.unwrap_or_else(|| {
-            "无法解析此链接：请安装 yt-dlp 或 gallery-dl 后重试".to_string()
-        })))
+        match ytdlp_err {
+            Some(_) if self.tools.executable(ToolId::YtDlp).is_none() => {
+                Err(ApiError::ToolNotReady {
+                    tool: "yt-dlp".to_string(),
+                    hint: "去 设置 → 外部工具 下载安装（图集类站点需 gallery-dl）".to_string(),
+                })
+            }
+            Some(message) => Err(ApiError::UpstreamUnavailable(message)),
+            None => Err(ApiError::UpstreamUnavailable(
+                "无法解析此链接".to_string(),
+            )),
+        }
     }
 
-    async fn enqueue_aria2(
+    /// 种子上传解析：解析文件列表并暂存字节，返回 `{ kind: "torrent", content }`。
+    ///
+    /// 只读语义之外唯一做的事是暂存（30 分钟过期），不创建任务。
+    pub fn probe_torrent(&self, bytes: Vec<u8>) -> Result<ProbeResponseDTO, ApiError> {
+        let meta = torrent::parse(&bytes).map_err(ApiError::InvalidRequest)?;
+        let token = uuid::Uuid::now_v7().to_string();
+        let expires_at = rfc3339_after(TORRENT_STAGE_TTL);
+        {
+            let mut guard = self.inner.lock().expect("collect inner poisoned");
+            guard
+                .torrents
+                .retain(|_, staged| staged.at.elapsed() < TORRENT_STAGE_TTL);
+            if guard.torrents.len() >= TORRENT_STAGE_MAX {
+                guard.torrents.clear();
+            }
+            guard.torrents.insert(
+                token.clone(),
+                StagedTorrent {
+                    at: Instant::now(),
+                    meta: meta.clone(),
+                    bytes,
+                },
+            );
+        }
+        Ok(ProbeResponseDTO::Torrent(torrent::to_content(
+            &meta, token, expires_at,
+        )))
+    }
+
+    fn cached_probe(&self, url: &str) -> Option<YtdlpContent> {
+        let guard = self.inner.lock().ok()?;
+        let entry = guard.probe_cache.get(url)?;
+        if entry.at.elapsed() >= PROBE_CACHE_TTL {
+            return None;
+        }
+        Some(YtdlpContent {
+            cached: true,
+            elapsed_ms: 0,
+            ..entry.content.clone()
+        })
+    }
+
+    fn store_probe(&self, url: String, content: YtdlpContent) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        // 顺手清过期的；满了就整表清空（解析结果只用于「刚点过的那几个链接」）。
+        guard
+            .probe_cache
+            .retain(|_, entry| entry.at.elapsed() < PROBE_CACHE_TTL);
+        if guard.probe_cache.len() >= PROBE_CACHE_MAX {
+            guard.probe_cache.clear();
+        }
+        guard.probe_cache.insert(
+            url,
+            ProbeCacheEntry {
+                at: Instant::now(),
+                content,
+            },
+        );
+    }
+
+    /// 创建下载任务：唯一的写入口。入队后由路由层立刻 `pump()` 开始下载。
+    pub async fn create(&self, request: CreateTaskRequest) -> Result<DownloadTaskDTO, ApiError> {
+        let options = request.options().clone();
+        let library_id = self
+            .resolve_target_library_id(options.library_id.as_deref())
+            .await?;
+        let file_name = normalize_file_name(options.file_name.as_deref());
+        let file_type = normalize_file_type(options.file_type.as_deref());
+        let extension = normalize_extension(options.extension.as_deref())?;
+
+        match request {
+            CreateTaskRequest::Direct(selection) => {
+                self.create_direct(
+                    &library_id, selection, file_name, file_type, extension,
+                )
+                .await
+            }
+            CreateTaskRequest::Ytdlp(selection) => {
+                self.create_ytdlp(
+                    &library_id, selection, file_name, file_type, extension,
+                )
+                .await
+            }
+            CreateTaskRequest::GalleryDl(selection) => {
+                self.create_gallery(
+                    &library_id, selection, file_name, file_type, extension,
+                )
+                .await
+            }
+            CreateTaskRequest::Torrent(selection) => {
+                self.create_torrent(
+                    &library_id, selection, file_name, file_type, extension,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn create_direct(
         &self,
         library_id: &str,
-        raw_url: &str,
-        title: Option<String>,
-    ) -> Result<EnqueueOutcome, ApiError> {
-        if self.tools.executable(ToolId::Aria2).is_none() {
-            return Err(ApiError::ToolNotReady {
-                tool: "aria2-next".to_string(),
-                hint: "去 设置 → 外部工具 下载安装".to_string(),
-            });
-        }
-
-        let target = crate::assets::import::ensure_public_url(raw_url).await?;
-        let url = target.to_string();
-
-        if let Some(asset_id) = find_asset_id_by_source_url(&self.global, &url).await {
-            return Ok(EnqueueOutcome::Skipped {
-                url: url.clone(),
-                reason: "素材库已有相同来源，已跳过".to_string(),
-                asset_id: Some(asset_id),
-                task_id: None,
-            });
-        }
+        selection: DirectSelection,
+        file_name: Option<String>,
+        file_type: Option<String>,
+        extension: Option<String>,
+    ) -> Result<DownloadTaskDTO, ApiError> {
+        let url = model_runtime::validate_url(&selection.url).map_err(ApiError::InvalidRequest)?;
+        let target = crate::assets::import::ensure_public_url(&url).await?;
+        let url = canonicalize_collect_url(target.as_str());
 
         if let Some(existing) = task::find_active_by_url(&self.global, library_id, &url)
             .await
             .map_err(ApiError::Internal)?
         {
-            return Ok(EnqueueOutcome::Skipped {
-                url: url.clone(),
-                reason: "已有进行中的相同下载任务".to_string(),
-                asset_id: existing.asset_id.clone(),
-                task_id: Some(existing.id),
-            });
+            tracing::info!(task_id = %existing.id, %url, "复用进行中的同 URL 下载任务");
+            return Ok(self.to_dto(existing));
         }
 
-        let id = uuid::Uuid::now_v7().to_string();
-        let title = title
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                url.split(['?', '#'])
-                    .next()
-                    .and_then(|path| path.rsplit('/').next())
-                    .filter(|segment| !segment.is_empty())
-                    .map(str::to_string)
-            });
+        let headers: Vec<(String, String)> = selection
+            .referer
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| vec![("Referer".to_string(), value.to_string())])
+            .unwrap_or_default();
+        let remote = aria2_runner::probe_remote(&url, &headers).await;
+        let content_type = remote
+            .as_ref()
+            .and_then(|probe| probe.content_type.as_deref());
+        let content_length = remote.as_ref().and_then(|probe| probe.content_length);
+        // 用户没填后缀时优先用响应 Content-Type 推出的后缀，其次才用 URL 后缀
+        let extension = extension.or_else(|| download::extension_from_content_type(content_type));
+        let aria2_ready = self.tools.executable(ToolId::Aria2).is_some();
+        let cfg = download::DownloadConfig::default();
+        let engine: &'static str =
+            match download::choose_engine(download::SourceKind::DirectFile, content_length, aria2_ready, &cfg)
+            {
+                Ok(download::Engine::Http) => task::ENGINE_HTTP,
+                Ok(
+                    download::Engine::Aria2
+                    | download::Engine::Aria2Torrent
+                    | download::Engine::Aria2Magnet,
+                ) => task::ENGINE_ARIA2,
+                Ok(download::Engine::YtDlp) => task::ENGINE_YTDLP,
+                Ok(download::Engine::GalleryDl) => task::ENGINE_GALLERYDL,
+                Err(error) => return Err(ApiError::InvalidRequest(error.to_string())),
+            };
 
+        let title = file_name
+            .clone()
+            .or_else(|| download::url_basename(&url));
+        let id = uuid::Uuid::now_v7().to_string();
+        self.remember_referer(&id, selection.referer.as_deref());
         let row = task::insert(
             &self.global,
             task::NewTask {
                 id,
                 library_id: library_id.to_string(),
+                kind: CollectKind::Direct.as_str().to_string(),
                 source: "url".to_string(),
-                provider: None,
+                provider: infer_provider(&url).map(|value| value.as_str().to_string()),
                 video_id: None,
                 url,
                 title,
                 uploader: None,
                 duration_ms: None,
                 thumbnail_url: None,
-                quality: "best".to_string(),
+                quality: CollectQuality::Best.as_str().to_string(),
                 format_id: None,
-                engine: task::ENGINE_ARIA2.to_string(),
+                engine: engine.to_string(),
+                file_name,
+                file_type,
+                extension,
+                source_path: None,
+                select_files: None,
             },
         )
         .await
         .map_err(ApiError::Internal)?;
+        Ok(self.to_dto(row))
+    }
 
-        Ok(EnqueueOutcome::Created(self.to_dto(row)))
+    async fn create_ytdlp(
+        &self,
+        library_id: &str,
+        selection: YtdlpSelection,
+        file_name: Option<String>,
+        file_type: Option<String>,
+        extension: Option<String>,
+    ) -> Result<DownloadTaskDTO, ApiError> {
+        let raw = model_runtime::validate_url(&selection.url).map_err(ApiError::InvalidRequest)?;
+        let url = canonicalize_collect_url(&raw);
+        let quality = CollectQuality::parse_loose(selection.quality.as_deref());
+
+        if let Some(existing) = task::find_active_by_url(&self.global, library_id, &url)
+            .await
+            .map_err(ApiError::Internal)?
+        {
+            tracing::info!(task_id = %existing.id, %url, "复用进行中的同 URL 下载任务");
+            return Ok(self.to_dto(existing));
+        }
+
+        // probe 给的选择器（可能形如 `137+ba`）。它会被拼进 `yt-dlp -f`，必须先洗。
+        let format_id = selection
+            .format_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(model_runtime::validate_format_id)
+            .transpose()
+            .map_err(ApiError::InvalidRequest)?;
+
+        // 工具不在就当场拒，别让用户等一个必然失败的任务
+        if self.tools.executable(ToolId::YtDlp).is_none() {
+            return Err(ApiError::ToolNotReady {
+                tool: "yt-dlp".to_string(),
+                hint: "去 设置 → 外部工具 下载安装".to_string(),
+            });
+        }
+        if quality.needs_ffmpeg() && self.tools.ffmpeg_dir().is_none() {
+            return Err(ApiError::ToolNotReady {
+                tool: "ffmpeg".to_string(),
+                hint: "仅音频需要 ffmpeg，去 设置 → 外部工具 安装".to_string(),
+            });
+        }
+
+        let provider = non_empty(selection.provider)
+            .or_else(|| infer_provider(&url).map(|value| value.as_str().to_string()));
+        let title = non_empty(selection.title).or_else(|| file_name.clone());
+        let id = uuid::Uuid::now_v7().to_string();
+        let row = task::insert(
+            &self.global,
+            task::NewTask {
+                id,
+                library_id: library_id.to_string(),
+                kind: CollectKind::Ytdlp.as_str().to_string(),
+                source: "url".to_string(),
+                provider,
+                video_id: None,
+                url,
+                title,
+                uploader: non_empty(selection.uploader),
+                duration_ms: selection.duration_ms,
+                thumbnail_url: non_empty(selection.thumbnail_url),
+                quality: quality.as_str().to_string(),
+                format_id,
+                engine: task::ENGINE_YTDLP.to_string(),
+                file_name,
+                file_type,
+                extension,
+                source_path: None,
+                select_files: None,
+            },
+        )
+        .await
+        .map_err(ApiError::Internal)?;
+        Ok(self.to_dto(row))
+    }
+
+    async fn create_gallery(
+        &self,
+        library_id: &str,
+        selection: GalleryDlSelection,
+        file_name: Option<String>,
+        file_type: Option<String>,
+        extension: Option<String>,
+    ) -> Result<DownloadTaskDTO, ApiError> {
+        let raw = model_runtime::validate_url(&selection.url).map_err(ApiError::InvalidRequest)?;
+        let url = canonicalize_collect_url(&raw);
+
+        if let Some(existing) = task::find_active_by_url(&self.global, library_id, &url)
+            .await
+            .map_err(ApiError::Internal)?
+        {
+            tracing::info!(task_id = %existing.id, %url, "复用进行中的同 URL 下载任务");
+            return Ok(self.to_dto(existing));
+        }
+        if self.tools.executable(ToolId::GalleryDl).is_none() {
+            return Err(ApiError::ToolNotReady {
+                tool: "gallery-dl".to_string(),
+                hint: "去 设置 → 外部工具 下载安装".to_string(),
+            });
+        }
+
+        let title = non_empty(selection.title)
+            .or_else(|| file_name.clone())
+            .or_else(|| download::url_basename(&url));
+        let id = uuid::Uuid::now_v7().to_string();
+        let row = task::insert(
+            &self.global,
+            task::NewTask {
+                id,
+                library_id: library_id.to_string(),
+                kind: CollectKind::GalleryDl.as_str().to_string(),
+                source: "url".to_string(),
+                provider: infer_provider(&url).map(|value| value.as_str().to_string()),
+                video_id: None,
+                url,
+                title,
+                uploader: None,
+                duration_ms: None,
+                thumbnail_url: None,
+                quality: CollectQuality::Best.as_str().to_string(),
+                // 图集整集：没有条目总数时用 count:0，进度按已落盘文件数估算
+                format_id: Some("count:0".to_string()),
+                engine: task::ENGINE_GALLERYDL.to_string(),
+                file_name,
+                file_type,
+                extension,
+                source_path: None,
+                select_files: None,
+            },
+        )
+        .await
+        .map_err(ApiError::Internal)?;
+        Ok(self.to_dto(row))
+    }
+
+    async fn create_torrent(
+        &self,
+        library_id: &str,
+        selection: TorrentSelection,
+        file_name: Option<String>,
+        file_type: Option<String>,
+        extension: Option<String>,
+    ) -> Result<DownloadTaskDTO, ApiError> {
+        let staged = {
+            let mut guard = self.inner.lock().expect("collect inner poisoned");
+            guard.torrents.remove(&selection.token)
+        };
+        let Some(staged) = staged else {
+            return Err(ApiError::InvalidRequest(
+                "种子已过期或不存在，请重新上传".to_string(),
+            ));
+        };
+        if staged.at.elapsed() >= TORRENT_STAGE_TTL {
+            return Err(ApiError::InvalidRequest(
+                "种子已过期，请重新上传".to_string(),
+            ));
+        }
+        if self.tools.executable(ToolId::Aria2).is_none() {
+            return Err(ApiError::ToolNotReady {
+                tool: "aria2-next".to_string(),
+                hint: "去 设置 → 外部工具 下载安装".to_string(),
+            });
+        }
+        let selected = torrent::normalize_selection(&staged.meta, selection.files.as_deref())
+            .map_err(ApiError::InvalidRequest)?;
+        let lib = self.resolve_library(library_id).await?;
+
+        let id = uuid::Uuid::now_v7().to_string();
+        let task_dir = self.aria2_task_dir_for(&lib, &id);
+        if let Err(error) = tokio::fs::create_dir_all(&task_dir).await {
+            return Err(ApiError::Internal(anyhow::anyhow!(
+                "创建下载目录失败: {error}"
+            )));
+        }
+        let source_path = task::TORRENT_SOURCE_NAME.to_string();
+        if let Err(error) = tokio::fs::write(task_dir.join(&source_path), &staged.bytes).await {
+            remove_dir_quiet(&task_dir).await;
+            return Err(ApiError::Internal(anyhow::anyhow!(
+                "写入种子文件失败: {error}"
+            )));
+        }
+
+        let select_files = if selected.is_empty() {
+            None
+        } else {
+            Some(
+                selected
+                    .iter()
+                    .map(|index| index.to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+        };
+        let title = file_name
+            .clone()
+            .unwrap_or_else(|| staged.meta.name.clone());
+        let inserted = task::insert(
+            &self.global,
+            task::NewTask {
+                id,
+                library_id: library_id.to_string(),
+                kind: CollectKind::Torrent.as_str().to_string(),
+                source: "upload".to_string(),
+                provider: None,
+                video_id: None,
+                // 种子任务没有来源 URL，空串占位；来源回填会跳过空 URL。
+                url: String::new(),
+                title: Some(title),
+                uploader: None,
+                duration_ms: None,
+                thumbnail_url: None,
+                quality: CollectQuality::Best.as_str().to_string(),
+                format_id: None,
+                engine: task::ENGINE_ARIA2.to_string(),
+                file_name,
+                file_type,
+                extension,
+                source_path: Some(source_path),
+                select_files,
+            },
+        )
+        .await;
+        match inserted {
+            Ok(row) => Ok(self.to_dto(row)),
+            Err(error) => {
+                remove_dir_quiet(&task_dir).await;
+                Err(ApiError::Internal(error))
+            }
+        }
     }
 
     pub async fn list(&self) -> Result<Vec<DownloadTaskDTO>, ApiError> {
@@ -1537,6 +1543,11 @@ impl CollectService {
         DownloadTaskDTO {
             id: row.id,
             library_id: row.library_id,
+            kind: if row.kind.trim().is_empty() {
+                CollectKind::Ytdlp.as_str().to_string()
+            } else {
+                row.kind
+            },
             source: row.source,
             provider: row.provider,
             video_id: row.video_id,
@@ -1551,6 +1562,9 @@ impl CollectService {
             } else {
                 row.engine
             },
+            file_name: row.file_name,
+            file_type: row.file_type,
+            extension: row.extension,
             state,
             progress,
             bytes_downloaded: done,
@@ -1687,14 +1701,93 @@ impl CollectService {
 
 // ============================ 辅助 ============================
 
-enum EnqueueOutcome {
-    Created(DownloadTaskDTO),
-    Skipped {
-        url: String,
-        reason: String,
-        asset_id: Option<String>,
-        task_id: Option<String>,
-    },
+fn non_empty(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// 用户给定的文件名：清洗掉路径分隔符与非法字符；只剩占位符时视为未给。
+fn normalize_file_name(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let sanitized = download::sanitize_filename(raw);
+    (sanitized != "_" && !sanitized.is_empty()).then_some(sanitized)
+}
+
+/// 文件类型分类：自由文本，只做长度与空白清洗。
+fn normalize_file_type(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let value: String = raw
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(32)
+        .collect::<String>()
+        .trim()
+        .to_ascii_lowercase();
+    (!value.is_empty()).then_some(value)
+}
+
+/// 后缀名：去掉前导点、小写；只接受字母数字（防止拼路径或命令行参数）。
+fn normalize_extension(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let ext = raw.trim_start_matches('.').to_ascii_lowercase();
+    if ext.is_empty() || ext.len() > 16 || !ext.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        return Err(ApiError::InvalidRequest(format!("后缀名非法: {raw}")));
+    }
+    Ok(Some(ext))
+}
+
+/// yt-dlp 识别成图片时转成直链内容：文件名为标题或 URL basename，后缀取 yt-dlp 的 ext。
+fn direct_from_ytdlp_image(content: &YtdlpContent, ext: Option<&str>) -> DirectContent {
+    let extension = ext
+        .map(|value| download::canonical_extension(value))
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            download::url_extension(&content.canonical_url).map(|value| download::canonical_extension(&value))
+        })
+        .or_else(|| {
+            download::url_extension(&content.url).map(|value| download::canonical_extension(&value))
+        });
+
+    let mut name = if probe::looks_like_direct_file(&content.canonical_url) {
+        download::filename_hint(&content.canonical_url, None)
+    } else {
+        download::sanitize_filename(&content.title)
+    };
+    if name == "_" || name.is_empty() {
+        name = download::sanitize_filename(&content.url);
+    }
+    if let Some(ext) = &extension {
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(&format!(".{}", ext.to_ascii_lowercase())) {
+            name = format!("{name}.{ext}");
+        }
+    }
+    DirectContent {
+        url: content.url.clone(),
+        canonical_url: content.canonical_url.clone(),
+        file_name: name,
+        extension,
+        size: None,
+        media_type: MediaType::Image,
+    }
+}
+
+/// `now + duration` 的 RFC3339（UTC）。
+fn rfc3339_after(duration: Duration) -> String {
+    use time::format_description::well_known::Rfc3339;
+    let target = time::OffsetDateTime::now_utc() + time::Duration::seconds(duration.as_secs() as i64);
+    target
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| now_rfc3339())
 }
 
 fn to_engine(provider: CollectProvider) -> Provider {
@@ -1850,18 +1943,6 @@ async fn find_asset_id_by_path(db: &Db, file_path: &str) -> Option<String> {
     .flatten()
 }
 
-/// 按来源 URL 判重（迭代 30）：命中则不再发下载请求。
-async fn find_asset_id_by_source_url(db: &Db, source_url: &str) -> Option<String> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT id FROM assets WHERE source_url = ? AND deleted_at IS NULL LIMIT 1",
-    )
-    .bind(source_url)
-    .fetch_optional(db.pool())
-    .await
-    .ok()
-    .flatten()
-}
-
 // ============================ HTTP ============================
 
 fn invalid_json(rejection: JsonRejection) -> ApiError {
@@ -1880,13 +1961,15 @@ pub fn router() -> Router<AppState> {
         .route(COLLECT_PATH, get(get_status))
         .route(COLLECT_SEARCH_PATH, get(do_search))
         .route(COLLECT_PROBE_PATH, post(do_probe))
-        .route(COLLECT_RESOLVE_PATH, post(do_resolve))
+        .route(
+            COLLECT_PROBE_TORRENT_PATH,
+            post(do_probe_torrent).layer(DefaultBodyLimit::max(torrent::MAX_TORRENT_BYTES)),
+        )
         .route(COLLECT_TASKS_PATH, get(list_tasks).post(create_task))
         .route(COLLECT_TASK_BY_ID_PATH, delete(remove_task))
         .route(COLLECT_TASK_PAUSE_PATH, post(pause_task))
         .route(COLLECT_TASK_RESUME_PATH, post(resume_task))
         .route(COLLECT_TASK_CANCEL_PATH, post(cancel_task))
-        .route(DOWNLOADS_PATH, post(create_downloads))
 }
 
 async fn get_status(State(state): State<AppState>) -> Json<CollectStatusDTO> {
@@ -1920,11 +2003,11 @@ async fn list_tasks(State(state): State<AppState>) -> Result<Json<Vec<DownloadTa
     Ok(Json(state.collect.list().await?))
 }
 
-/// `POST /api/collect/probe`：解析用户粘贴的链接（迭代 23 / D-079）。
+/// `POST /api/collect/probe`：解析用户粘贴的链接（只读）。
 async fn do_probe(
     State(state): State<AppState>,
     payload: Result<Json<ProbeRequest>, JsonRejection>,
-) -> Result<Json<ProbeResultDTO>, ApiError> {
+) -> Result<Json<ProbeResponseDTO>, ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
     if request.url.trim().is_empty() {
         return Err(ApiError::InvalidRequest("缺少链接 url".to_string()));
@@ -1932,26 +2015,15 @@ async fn do_probe(
     Ok(Json(state.collect.probe(request).await?))
 }
 
-/// `POST /api/collect/resolve`：解析并开始下载（采集页「下载」Tab，迭代 30）。
-async fn do_resolve(
+/// `POST /api/collect/probe/torrent`：上传 `.torrent` 原始字节，解析文件列表并暂存。
+async fn do_probe_torrent(
     State(state): State<AppState>,
-    payload: Result<Json<ResolveDownloadRequest>, JsonRejection>,
-) -> Result<Json<ResolveDownloadResponse>, ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    let response = state.collect.resolve_and_start(request).await?;
-    state.collect.pump();
-    Ok(Json(response))
-}
-
-/// `POST /api/downloads`：批量直链下载（迭代 30）。
-async fn create_downloads(
-    State(state): State<AppState>,
-    payload: Result<Json<CreateDirectDownloadsRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<CreateDirectDownloadsResponse>), ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    let response = state.collect.create_direct_downloads(request).await?;
-    state.collect.pump();
-    Ok((StatusCode::CREATED, Json(response)))
+    body: Bytes,
+) -> Result<Json<ProbeResponseDTO>, ApiError> {
+    if body.is_empty() {
+        return Err(ApiError::InvalidRequest("种子文件为空".to_string()));
+    }
+    Ok(Json(state.collect.probe_torrent(body.to_vec())?))
 }
 
 /// 原站请求头透传给 yt-dlp。值必须先洗：它会被拼进 `--add-header`，
@@ -1976,11 +2048,11 @@ fn probe_headers(request: &ProbeRequest) -> Vec<(String, String)> {
 
 async fn create_task(
     State(state): State<AppState>,
-    payload: Result<Json<CreateDownloadRequest>, JsonRejection>,
+    payload: Result<Json<CreateTaskRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<DownloadTaskDTO>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
     let task = state.collect.create(request).await?;
-    // 新任务进队列后立刻尝试起跑（`create` 是纯 DB 操作，不持有 Arc）
+    // 收到任务即开始下载：入队后立刻尝试起跑
     state.collect.pump();
     Ok((StatusCode::CREATED, Json(task)))
 }
@@ -2026,6 +2098,7 @@ pub(crate) fn quality_of(row: &task::TaskRow) -> Quality {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hdm_api_contract::TaskOptions;
     use std::path::Path as StdPath;
 
     async fn service(dir: &StdPath) -> Arc<CollectService> {
@@ -2075,6 +2148,7 @@ mod tests {
         task::NewTask {
             id: uuid::Uuid::now_v7().to_string(),
             library_id: library_id_of(svc),
+            kind: CollectKind::Ytdlp.as_str().into(),
             source: "url".into(),
             provider: Some("bilibili".into()),
             video_id: Some("BV1xx".into()),
@@ -2086,7 +2160,26 @@ mod tests {
             quality: "best".into(),
             format_id: None,
             engine: task::ENGINE_YTDLP.into(),
+            file_name: None,
+            file_type: None,
+            extension: None,
+            source_path: None,
+            select_files: None,
         }
+    }
+
+    fn ytdlp_request(url: &str) -> CreateTaskRequest {
+        CreateTaskRequest::Ytdlp(YtdlpSelection {
+            url: url.into(),
+            quality: None,
+            format_id: None,
+            title: None,
+            uploader: None,
+            duration_ms: None,
+            thumbnail_url: None,
+            provider: None,
+            options: TaskOptions::default(),
+        })
     }
 
     #[tokio::test]
@@ -2172,18 +2265,33 @@ mod tests {
         let svc = service(dir.path()).await;
 
         let error = svc
-            .create(CreateDownloadRequest {
-                url: Some("--exec=calc".into()),
-                ..Default::default()
-            })
+            .create(CreateTaskRequest::Direct(DirectSelection {
+                url: "--exec=calc".into(),
+                referer: None,
+                options: TaskOptions::default(),
+            }))
             .await
             .expect_err("必须拒绝看起来像选项的 URL");
         assert!(matches!(error, ApiError::InvalidRequest(_)));
 
         let error = svc
-            .create(CreateDownloadRequest::default())
+            .create(CreateTaskRequest::Direct(DirectSelection {
+                url: "   ".into(),
+                referer: None,
+                options: TaskOptions::default(),
+            }))
             .await
-            .expect_err("url 与 video_id 都没有时要报错");
+            .expect_err("空 url 要报错");
+        assert!(matches!(error, ApiError::InvalidRequest(_)));
+
+        let error = svc
+            .create(CreateTaskRequest::Torrent(TorrentSelection {
+                token: "missing-token".into(),
+                files: None,
+                options: TaskOptions::default(),
+            }))
+            .await
+            .expect_err("种子 token 不存在要报错");
         assert!(matches!(error, ApiError::InvalidRequest(_)));
     }
 
@@ -2193,10 +2301,7 @@ mod tests {
         let svc = service(dir.path()).await;
 
         let error = svc
-            .create(CreateDownloadRequest {
-                url: Some("https://www.bilibili.com/video/BV1xx".into()),
-                ..Default::default()
-            })
+            .create(ytdlp_request("https://www.bilibili.com/video/BV1xx"))
             .await
             .expect_err("没装 yt-dlp 时应当场拒绝");
         assert!(matches!(error, ApiError::ToolNotReady { .. }));
@@ -2386,9 +2491,11 @@ mod tests {
     }
 
     #[test]
-    fn dto_maps_state_and_eta() {        let row = task::TaskRow {
+    fn dto_maps_state_and_eta() {
+        let row = task::TaskRow {
             id: "id".into(),
             library_id: "test-lib".into(),
+            kind: "ytdlp".into(),
             source: "url".into(),
             provider: Some("bilibili".into()),
             video_id: None,
@@ -2400,6 +2507,11 @@ mod tests {
             quality: "best".into(),
             format_id: None,
             engine: task::ENGINE_YTDLP.into(),
+            file_name: None,
+            file_type: None,
+            extension: None,
+            source_path: None,
+            select_files: None,
             state: "downloading".into(),
             progress: 0.5,
             bytes_downloaded: 50,

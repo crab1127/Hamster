@@ -90,7 +90,7 @@ async function saveImage(url: string, referer?: string): Promise<void> {
 }
 
 async function collectPage(url: string, kind: RecentItem["kind"], title?: string): Promise<void> {
-  const reply = await createCollect({ url, title });
+  const reply = await createCollect({ kind: "ytdlp", selection: { url, title } });
   if (reply.ok) {
     await pushRecent(item(kind, url, "collecting", reply.data.id));
     await bumpBadge(false);

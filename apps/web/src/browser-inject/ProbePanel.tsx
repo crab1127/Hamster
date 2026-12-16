@@ -12,6 +12,9 @@ import {
   formatDuration,
   formatSize,
   hostOf,
+  probeFormats,
+  probeThumb,
+  probeTitle,
   readDroppedUrl,
 } from "./bridge";
 import type { IngestState, ProbeEntry, ProbeFormatView, ProbeResultView } from "./types";
@@ -317,7 +320,7 @@ export function ProbePanel({
           <div className="empty">
             <div className="title">{translate("把链接拖进来，或点「解析本页」")}</div>
             <p className="desc">
-              {" "}{translate("B 站 / YouTube 等页面交给服务端 yt-dlp；图片直链走同步导入。 解析结果会列出可选格式；切到「嗅探」再回来也不会丢。")}{" "}</p>
+              {" "}{translate("B 站 / YouTube 等页面交给服务端 yt-dlp，图集交给 gallery-dl，图片与直链走 HTTP 下载。 解析结果会列出可选格式；切到「嗅探」再回来也不会丢。")}{" "}</p>
           </div>
         )}
 
@@ -326,17 +329,18 @@ export function ProbePanel({
             {entries.map((entry) => {
               const open = expanded.includes(entry.url);
               const result = entry.result;
-              const formats = result ? sortFormats(result.formats || []) : [];
+              const formats = result ? sortFormats(probeFormats(result)) : [];
               const st = status[entry.url]?.phase ?? "idle";
               const stMsg = status[entry.url]?.message;
-              const title =
-                result?.title ||
-                (entry.state === "pending" ? translate("解析中…") : hostOf(entry.url));
+              const title = result
+                ? probeTitle(result, hostOf(entry.url))
+                : entry.state === "pending"
+                  ? translate("解析中…")
+                  : hostOf(entry.url);
               const failed = entry.state === "error";
-              const noFormats =
-                result != null &&
-                result.route === "collect" &&
-                formats.length === 0;
+              const thumb = result ? probeThumb(result) : null;
+              const ytdlp = result?.kind === "ytdlp" ? result.content : null;
+              const noFormats = result != null && result.kind === "ytdlp" && formats.length === 0;
 
               return (
                 <li key={entry.url} className="probe-entry">
@@ -346,10 +350,10 @@ export function ProbePanel({
                     onClick={() => toggleEntry(entry.url)}
                     aria-expanded={open}
                   >
-                    {result?.thumbnail_url ? (
+                    {thumb ? (
                       <img
                         className="probe-thumb"
-                        src={result.thumbnail_url}
+                        src={thumb}
                         alt=""
                         referrerPolicy="no-referrer"
                       />
@@ -368,19 +372,25 @@ export function ProbePanel({
                       >
                         {entry.state === "pending"
                           ? translate("解析中…（视频页通常几秒）")
-                          : failed
+                          : failed || !result
                             ? entry.error || translate("解析失败")
                             : [
-                                result?.provider ?? hostOf(entry.url),
-                                result?.uploader,
-                                result?.duration_ms
-                                  ? formatDuration(result.duration_ms)
+                                ytdlp?.provider ?? hostOf(entry.url),
+                                ytdlp?.uploader,
+                                ytdlp?.duration_ms
+                                  ? formatDuration(ytdlp.duration_ms)
                                   : null,
-                                result?.route === "import"
-                                  ? translate("图片")
-                                  : formats.length > 0
-                                    ? translate("{{p0}} 个格式", { p0: formats.length })
-                                    : translate("直链"),
+                                result.kind === "gallery_dl"
+                                  ? translate("图集 · {{p0}} 项", {
+                                      p0: result.content.entry_count,
+                                    })
+                                  : result.kind === "torrent"
+                                    ? translate("种子 · {{p0}} 个文件", {
+                                        p0: result.content.files.length,
+                                      })
+                                    : formats.length > 0
+                                      ? translate("{{p0}} 个格式", { p0: formats.length })
+                                      : translate("直链"),
                               ]
                                 .filter(Boolean)
                                 .join(" · ")}
@@ -394,18 +404,28 @@ export function ProbePanel({
                   {open && result && (
                     <div className="probe-body">
                       <div className="meta-line" title={entry.url}>
-                        {result.cached
-                          ? translate("命中缓存")
-                          : result.elapsed_ms != null
-                            ? translate("解析耗时 {{p0}}s", { p0: (result.elapsed_ms / 1000).toFixed(1) })
-                            : hostOf(entry.url)}
-                        {result.is_playlist
-                          ? translate(" · 播放列表（{{p0}} 个）", { p0: result.entry_count ?? "?" })
+                        {result.kind === "ytdlp"
+                          ? result.content.cached
+                            ? translate("命中缓存")
+                            : result.content.elapsed_ms != null
+                              ? translate("解析耗时 {{p0}}s", {
+                                  p0: (result.content.elapsed_ms / 1000).toFixed(1),
+                                })
+                              : hostOf(entry.url)
+                          : result.kind === "gallery_dl"
+                            ? translate("图集共 {{p0}} 项", { p0: result.content.entry_count })
+                            : result.kind === "torrent"
+                              ? translate("种子 · {{p0}} 个文件", {
+                                  p0: result.content.files.length,
+                                })
+                              : translate("直链")}
+                        {ytdlp?.is_playlist
+                          ? translate(" · 播放列表（{{p0}} 个）", { p0: ytdlp.entry_count ?? "?" })
                           : ""}
                         {` · ${hostOf(entry.url)}`}
                       </div>
 
-                      {result.is_playlist && (
+                      {ytdlp?.is_playlist && (
                         <p className="probe-hint">
                           {" "}{translate("播放列表本轮只下第一个条目；整批请到素材库采集页粘贴合集地址。")}{" "}</p>
                       )}
@@ -471,11 +491,13 @@ export function ProbePanel({
                               ? translate("已提交")
                               : st === "error"
                                 ? translate("重试下载")
-                                : result.route === "import"
-                                  ? translate("导入这张图片")
-                                  : entry.selector
-                                    ? translate("下载选中格式")
-                                    : translate("下载（默认画质）")}
+                                : result.kind === "direct"
+                                  ? translate("下载这个直链")
+                                  : result.kind === "gallery_dl"
+                                    ? translate("下载整组图集")
+                                    : entry.selector
+                                      ? translate("下载选中格式")
+                                      : translate("下载（默认画质）")}
                         </button>
                         <button
                           type="button"

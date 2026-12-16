@@ -19,10 +19,15 @@ pub const ENGINE_GALLERYDL: &str = "gallerydl";
 /// 小文件 / 无 aria2 时的同步 HTTP 直链。
 pub const ENGINE_HTTP: &str = "http";
 
+/// 种子任务存放在任务目录里的文件名（相对 `downloads/{task_id}/`）。
+pub const TORRENT_SOURCE_NAME: &str = "source.torrent";
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TaskRow {
     pub id: String,
     pub library_id: String,
+    /// 任务类型：direct / ytdlp / gallery_dl / torrent。
+    pub kind: String,
     pub source: String,
     pub provider: Option<String>,
     pub video_id: Option<String>,
@@ -34,8 +39,18 @@ pub struct TaskRow {
     pub quality: String,
     /// probe 选定的格式选择器（迭代 23 / D-079），续传与重试都沿用它。
     pub format_id: Option<String>,
-    /// 下载引擎：`ytdlp`（默认）或 `aria2`（迭代 30 通用直链）。
+    /// 下载引擎：`ytdlp` / `aria2` / `gallerydl` / `http`。
     pub engine: String,
+    /// 用户指定的输出文件名（不含目录）。
+    pub file_name: Option<String>,
+    /// 用户指定的文件类型分类。
+    pub file_type: Option<String>,
+    /// 用户指定的后缀名（不带点）。
+    pub extension: Option<String>,
+    /// 种子任务：相对任务目录的种子文件名。
+    pub source_path: Option<String>,
+    /// 种子任务：选中文件序号（逗号分隔，1 起）。
+    pub select_files: Option<String>,
     pub state: String,
     pub progress: f64,
     pub bytes_downloaded: i64,
@@ -55,6 +70,7 @@ pub struct TaskRow {
 pub struct NewTask {
     pub id: String,
     pub library_id: String,
+    pub kind: String,
     pub source: String,
     pub provider: Option<String>,
     pub video_id: Option<String>,
@@ -66,6 +82,11 @@ pub struct NewTask {
     pub quality: String,
     pub format_id: Option<String>,
     pub engine: String,
+    pub file_name: Option<String>,
+    pub file_type: Option<String>,
+    pub extension: Option<String>,
+    pub source_path: Option<String>,
+    pub select_files: Option<String>,
 }
 
 pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
@@ -73,12 +94,14 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         let now = now_rfc3339();
         sqlx::query(
             "INSERT INTO download_tasks
-                 (id, library_id, source, provider, video_id, url, title, uploader, duration_ms,
-                  thumbnail_url, quality, format_id, engine, state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                 (id, library_id, kind, source, provider, video_id, url, title, uploader,
+                  duration_ms, thumbnail_url, quality, format_id, engine, file_name, file_type,
+                  extension, source_path, select_files, state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         )
         .bind(&task.id)
         .bind(&task.library_id)
+        .bind(&task.kind)
         .bind(&task.source)
         .bind(&task.provider)
         .bind(&task.video_id)
@@ -90,6 +113,11 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         .bind(&task.quality)
         .bind(&task.format_id)
         .bind(&task.engine)
+        .bind(&task.file_name)
+        .bind(&task.file_type)
+        .bind(&task.extension)
+        .bind(&task.source_path)
+        .bind(&task.select_files)
         .bind(&now)
         .bind(&now)
         .execute(&pool)
@@ -342,6 +370,84 @@ pub async fn remove(db: &Db, id: &str) -> anyhow::Result<bool> {
     .await
 }
 
+/// 任务的最终输出文件名（直链 / HTTP / 种子单文件用）。
+///
+/// 优先级：用户指定 `file_name` > `title` > URL basename；
+/// 后缀以 `extension` 为准，缺省时沿用名字里已有的后缀或从 URL 推断。
+pub fn output_name(row: &TaskRow) -> String {
+    let title = row.title.as_deref().filter(|title| !title.trim().is_empty());
+    let mut name = match row
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        Some(raw) => download::sanitize_filename(raw),
+        None => download::filename_hint(&row.url, title),
+    };
+
+    let has_ext = std::path::Path::new(&name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some();
+    let target_ext = row
+        .extension
+        .as_deref()
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
+        .or_else(|| {
+            if has_ext {
+                None
+            } else {
+                download::url_extension(&row.url)
+            }
+        });
+    if let Some(ext) = target_ext {
+        let stem = std::path::Path::new(&name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(&name)
+            .to_string();
+        name = format!("{stem}.{ext}");
+    }
+
+    if name.is_empty() || name == "_" {
+        "download.bin".to_string()
+    } else {
+        name
+    }
+}
+
+/// yt-dlp 的用户自定义输出模板：`-o` 只接受相对文件名（不含目录）。
+pub fn ytdlp_output_template(row: &TaskRow) -> Option<String> {
+    let raw = row.file_name.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let sanitized = download::sanitize_filename(raw).replace('%', "%%");
+    let stem = std::path::Path::new(&sanitized)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(&sanitized);
+    Some(format!("{stem}.%(ext)s"))
+}
+
+/// 种子任务选中的文件序号（1 起）；空 = 全部。
+pub fn select_files(row: &TaskRow) -> Vec<u32> {
+    row.select_files
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .filter_map(|part| part.trim().parse::<u32>().ok())
+                .filter(|index| *index > 0)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 进程被杀时残留的 `preparing` / `downloading` 收回成 `paused`。
 ///
 /// 与 D-021「残留 running 记一次尝试」不同：下载有 `.part`，恢复零成本，
@@ -361,4 +467,82 @@ pub async fn recover_stale(db: &Db) -> anyhow::Result<u64> {
         Ok(result.rows_affected())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(url: &str) -> TaskRow {
+        TaskRow {
+            id: "id".into(),
+            library_id: "lib".into(),
+            kind: "direct".into(),
+            source: "url".into(),
+            provider: None,
+            video_id: None,
+            url: url.into(),
+            title: None,
+            uploader: None,
+            duration_ms: None,
+            thumbnail_url: None,
+            quality: "best".into(),
+            format_id: None,
+            engine: ENGINE_ARIA2.into(),
+            file_name: None,
+            file_type: None,
+            extension: None,
+            source_path: None,
+            select_files: None,
+            state: STATE_QUEUED.into(),
+            progress: 0.0,
+            bytes_downloaded: 0,
+            bytes_total: 0,
+            error_message: None,
+            file_path: None,
+            asset_id: None,
+            attempts: 0,
+            created_at: "t".into(),
+            updated_at: "t".into(),
+            started_at: None,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn output_name_respects_user_overrides() {
+        let mut task = row("https://cdn.example.com/files/a%20b.pdf?x=1");
+        assert_eq!(output_name(&task), "a b.pdf");
+
+        task.title = Some("我的视频".into());
+        assert_eq!(output_name(&task), "我的视频.pdf");
+
+        task.file_name = Some("自定义 名字".into());
+        assert_eq!(output_name(&task), "自定义 名字.pdf", "缺后缀时沿用 URL 后缀");
+
+        task.extension = Some(".MP4".into());
+        assert_eq!(output_name(&task), "自定义 名字.mp4", "显式后缀覆盖");
+
+        task.file_name = Some("already.mp4".into());
+        task.extension = None;
+        assert_eq!(output_name(&task), "already.mp4");
+    }
+
+    #[test]
+    fn ytdlp_template_sanitizes_and_escapes_percent() {
+        let mut task = row("https://www.bilibili.com/video/BV1xx");
+        task.file_name = Some("a/b:c%100.mp4".into());
+        assert_eq!(
+            ytdlp_output_template(&task).as_deref(),
+            Some("a_b_c%%100.%(ext)s")
+        );
+    }
+
+    #[test]
+    fn select_files_parses_csv() {
+        let mut task = row("https://x");
+        assert!(select_files(&task).is_empty());
+        task.select_files = Some("3,1,2".into());
+        assert_eq!(select_files(&task), vec![3, 1, 2]);
+    }
 }

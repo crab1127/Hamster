@@ -11,3 +11,6 @@
 !/binaries/.gitkeep
 /resources/browser-extension/*
 !/resources/browser-extension/.gitkeep
+
+# build:inject 产物（vite.inject.config.ts 每次构建自动覆盖，勿提交）
+/generated/sniff-overlay.js

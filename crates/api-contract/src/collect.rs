@@ -1,8 +1,11 @@
-//! 素材采集：yt-dlp 搜索与下载任务契约（迭代 18 / D-061）。
+//! 采集：解析与下载任务契约。
 //!
-//! 命名上刻意区分两层：
-//! - `Collect*` 是**采集入口**（关键词搜索、可达性状态）；
-//! - `DownloadTask*` 是**下载任务**（一次真实的文件下载，可暂停 / 恢复）。
+//! 接口分两步，语义不重叠：
+//! - **解析接口只读**：返回 `{ kind, content }`，告诉前端这是哪类资源、可选哪些项；
+//! - **建任务接口是唯一写入口**：`{ kind, selection }` 收到即入队开始下载。
+//!
+//! 类型（[`CollectKind`]）可扩展：新增类型时加枚举值 + 对应的 content / selection 结构。
+//! 浏览器扩展与内置嗅探浮层复用同一套结构。
 //!
 //! 注意 `collect`（采集）与既有的 `collection`（智能合集）不是一回事。
 
@@ -120,12 +123,12 @@ pub struct CollectStatusDTO {
     /// yt-dlp 可用（缺失时搜索与站点页下载会被 409 挡住）。
     pub ready: bool,
     pub ytdlp_version: Option<String>,
-    /// aria2-next 可用（通用直链下载，迭代 30）。
+    /// aria2-next 可用（通用直链 / 种子下载）。
     #[serde(default)]
     pub aria2_ready: bool,
     #[serde(default)]
     pub aria2_version: Option<String>,
-    /// gallery-dl 可用（图集解析，迭代 30）。
+    /// gallery-dl 可用（图集解析）。
     #[serde(default)]
     pub gallerydl_ready: bool,
     #[serde(default)]
@@ -137,30 +140,6 @@ pub struct CollectStatusDTO {
     pub max_concurrent: u32,
     /// 已经是 `ready` 之外的状态时给一句人话（例如「先去设置页安装 yt-dlp」）。
     pub note: Option<String>,
-}
-
-/// 下载引擎（迭代 30）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DownloadEngine {
-    Ytdlp,
-    Aria2,
-}
-
-impl DownloadEngine {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ytdlp => "ytdlp",
-            Self::Aria2 => "aria2",
-        }
-    }
-
-    pub fn parse_loose(raw: Option<&str>) -> Self {
-        match raw.map(str::trim) {
-            Some("aria2") => Self::Aria2,
-            _ => Self::Ytdlp,
-        }
-    }
 }
 
 /// 下载任务状态机：`queued → preparing → downloading → completed`，
@@ -189,182 +168,126 @@ impl DownloadStateDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DownloadTaskDTO {
-    pub id: String,
-    /// 目标库 id。
-    pub library_id: String,
-    /// `search`（从结果里点下载）或 `url`（粘贴直链）。
-    pub source: String,
-    pub provider: Option<String>,
-    pub video_id: Option<String>,
-    pub url: String,
-    pub title: Option<String>,
-    pub uploader: Option<String>,
-    pub duration_ms: Option<i64>,
-    pub thumbnail_url: Option<String>,
-    pub quality: String,
-    /// `ytdlp`（默认）或 `aria2`（迭代 30）。
-    #[serde(default = "default_engine_ytdlp")]
-    pub engine: String,
-    pub state: DownloadStateDto,
-    /// 0.0..=1.0，**单调不减**（多格式文件的总量后到，不能让进度倒退）。
-    pub progress: f32,
-    pub bytes_downloaded: u64,
-    pub bytes_total: u64,
-    /// 瞬时速度（字节/秒），只有正在下载时才有值。
-    pub speed_bps: Option<u64>,
-    /// 估算剩余秒数，只有正在下载且总量已知时才有值。
-    pub eta_seconds: Option<u64>,
-    pub error: Option<String>,
-    pub file_path: Option<String>,
-    /// 入库后的素材 id；`None` 表示还没入库或入库被跳过（副本 / 超限）。
-    pub asset_id: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-    pub finished_at: Option<String>,
+// ============ 任务类型 ============
+
+/// 采集任务类型。数组顺序即展示顺序；新类型直接往后加。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectKind {
+    /// 直链（含图片）：HTTP / aria2 直接下载。
+    Direct,
+    /// 站点页面：yt-dlp 下载。
+    Ytdlp,
+    /// 图集 / 漫画页：gallery-dl 下载整集。
+    GalleryDl,
+    /// 种子文件（`.torrent` 上传）：aria2 下载。
+    Torrent,
+    /// 磁力链接（预留，本期不实现）。
+    Magnet,
+    /// 流媒体分片（预留）。
+    Stream,
+    /// 播放列表（预留）。
+    Playlist,
+    /// 自定义扩展类型（预留）。
+    Custom,
 }
 
-fn default_engine_ytdlp() -> String {
-    "ytdlp".to_string()
+impl CollectKind {
+    pub const ALL: [Self; 8] = [
+        Self::Direct,
+        Self::Ytdlp,
+        Self::GalleryDl,
+        Self::Torrent,
+        Self::Magnet,
+        Self::Stream,
+        Self::Playlist,
+        Self::Custom,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Ytdlp => "ytdlp",
+            Self::GalleryDl => "gallery_dl",
+            Self::Torrent => "torrent",
+            Self::Magnet => "magnet",
+            Self::Stream => "stream",
+            Self::Playlist => "playlist",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Direct => "直链",
+            Self::Ytdlp => "站点视频",
+            Self::GalleryDl => "图集",
+            Self::Torrent => "种子",
+            Self::Magnet => "磁力",
+            Self::Stream => "流媒体",
+            Self::Playlist => "播放列表",
+            Self::Custom => "自定义",
+        }
+    }
+
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == trimmed)
+    }
+
+    /// 本期已实现、能真正建任务的类型。
+    pub const fn is_supported(self) -> bool {
+        matches!(
+            self,
+            Self::Direct | Self::Ytdlp | Self::GalleryDl | Self::Torrent
+        )
+    }
 }
 
-/// `POST /api/downloads`：批量贴 HTTP(S) 直链（迭代 30）。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CreateDirectDownloadsRequest {
-    /// 目标库；缺省时用 `collect.default_library_id`。
-    #[serde(default)]
-    pub library_id: Option<String>,
-    pub urls: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SkippedDownloadDTO {
-    pub url: String,
-    pub reason: String,
-    #[serde(default)]
-    pub asset_id: Option<String>,
-    #[serde(default)]
-    pub task_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CreateDirectDownloadsResponse {
-    pub tasks: Vec<DownloadTaskDTO>,
-    pub skipped: Vec<SkippedDownloadDTO>,
-}
-
-/// `POST /api/collect/resolve`：解析并开始下载（采集页「下载」Tab）。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ResolveDownloadRequest {
-    /// 目标库；缺省时用 `collect.default_library_id`。
-    #[serde(default)]
-    pub library_id: Option<String>,
-    pub url: String,
-    /// 站点页走 yt-dlp 时的画质；缺省 `best`。
-    #[serde(default)]
-    pub quality: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ResolveDownloadResponse {
-    /// `started`（直链已入队）/ `skipped` / `ready`（yt-dlp / gallery-dl 待用户选择）。
-    pub status: String,
-    pub message: Option<String>,
-    pub engine: Option<String>,
-    pub tasks: Vec<DownloadTaskDTO>,
-    #[serde(default)]
-    pub asset_id: Option<String>,
-    /// `status=ready` 时返回，供前端选格式 / 图集项后再建任务。
-    #[serde(default)]
-    pub probe: Option<ProbeResultDTO>,
-}
-
-/// 发起下载。二选一：`url`（直链）或 `video_id + provider`（搜索结果）。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CreateDownloadRequest {
-    /// 目标库；缺省时用 `collect.default_library_id`。
-    #[serde(default)]
-    pub library_id: Option<String>,
-    #[serde(default)]
-    pub url: Option<String>,
-    #[serde(default)]
-    pub video_id: Option<String>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    /// 从搜索结果带过来的展示信息，避免服务端再解析一次。
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub uploader: Option<String>,
-    #[serde(default)]
-    pub duration_ms: Option<i64>,
-    #[serde(default)]
-    pub thumbnail_url: Option<String>,
-    /// 缺省 `best`。
-    #[serde(default)]
-    pub quality: Option<String>,
-    /// 精确格式（迭代 23 / D-079）：probe 返回的 `format_id`，给了就覆盖 `quality`。
-    /// 只接受 `[A-Za-z0-9._+-]`，不能以 `-` 开头——它会被拼进 `yt-dlp -f`。
-    /// gallery-dl 整集用 `__gallery__`；单图则是图片 URL。
-    #[serde(default)]
-    pub format_id: Option<String>,
-    /// `ytdlp` / `aria2` / `gallerydl` / `http` / `auto`（缺省或 auto 时服务端按体积分流）。
-    #[serde(default)]
-    pub engine: Option<String>,
-    /// 防盗链 Referer（页面 URL）；aria2 / http 直链会带上。
-    #[serde(default)]
-    pub referer: Option<String>,
-    /// 嗅探提示：`img` / `video` / `audio`，辅助分类。
-    #[serde(default)]
-    pub hint: Option<String>,
-}
-
-// ============ 链接解析（迭代 23 / D-079） ============
-
-/// 解析结果的粗分类。`playlist` 只做提示，本轮固定 `--no-playlist`。
+/// 媒体大类（展示用，不参与下载分流）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProbeKind {
+pub enum MediaType {
     Video,
     Audio,
     Image,
     Playlist,
-    /// gallery-dl 图集（多图）。
-    Gallery,
     Unknown,
 }
 
-impl ProbeKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Video => "video",
-            Self::Audio => "audio",
-            Self::Image => "image",
-            Self::Playlist => "playlist",
-            Self::Gallery => "gallery",
-            Self::Unknown => "unknown",
-        }
-    }
+// ============ 解析（只读） ============
+
+/// `POST /api/collect/probe` 请求体。
+///
+/// `referer` / `cookie` / `user_agent` 由扩展从原请求头透传（与 `ImportUrlRequest` 同语义）：
+/// 只用于本次解析，不落盘、不记日志。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProbeRequest {
+    pub url: String,
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(default)]
+    pub cookie: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
 }
 
-/// 前端据此选下载通道：`import` 同步图片；`collect` yt-dlp；`gallery` gallery-dl。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProbeRoute {
-    Import,
-    Collect,
-    Gallery,
-}
-
-impl ProbeRoute {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Import => "import",
-            Self::Collect => "collect",
-            Self::Gallery => "gallery",
-        }
-    }
+/// 直链（含图片）解析结果。下载走 HTTP / aria2。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectContent {
+    /// 原始输入地址（去 fragment）。
+    pub url: String,
+    /// 最终地址（跟随重定向后的地址）；通常与 `url` 相同。
+    pub canonical_url: String,
+    /// 建议文件名（已清洗；用户建任务时可改）。
+    pub file_name: String,
+    /// 推断出的后缀名（不带点）。
+    pub extension: Option<String>,
+    /// HEAD 得到的大小（字节）；未知为 `None`。
+    pub size: Option<u64>,
+    pub media_type: MediaType,
 }
 
 /// 一个可选格式。字段都可能缺：直链 / HLS 常常只有 `ext` 与 `protocol`。
@@ -385,39 +308,243 @@ pub struct ProbeFormatDTO {
     pub label: String,
 }
 
-/// `POST /api/collect/probe` 请求体。
-///
-/// `referer` / `cookie` / `user_agent` 由扩展从原请求头透传（与 `ImportUrlRequest` 同语义）：
-/// 只用于本次解析，不落盘、不记日志。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ProbeRequest {
-    pub url: String,
-    #[serde(default)]
-    pub referer: Option<String>,
-    #[serde(default)]
-    pub cookie: Option<String>,
-    #[serde(default)]
-    pub user_agent: Option<String>,
-}
-
+/// 站点页（yt-dlp）解析结果。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProbeResultDTO {
-    pub kind: ProbeKind,
-    pub route: ProbeRoute,
+pub struct YtdlpContent {
     /// 原始输入地址（去 fragment）。
     pub url: String,
-    /// yt-dlp 给的规范化地址；直链通常与 `url` 相同。
+    /// yt-dlp 给的规范化地址；通常与 `url` 相同。
     pub canonical_url: String,
     pub title: String,
     pub uploader: Option<String>,
     pub duration_ms: Option<i64>,
     pub thumbnail_url: Option<String>,
-    /// `bilibili` / `youtube`；认不出为 None。
+    /// `bilibili` / `youtube`；认不出为 `None`。
     pub provider: Option<String>,
+    pub media_type: MediaType,
     pub is_playlist: bool,
     pub entry_count: u32,
     pub formats: Vec<ProbeFormatDTO>,
     /// 命中 5 分钟缓存时为 true（此时 `elapsed_ms` 是 0）。
     pub cached: bool,
     pub elapsed_ms: u64,
+}
+
+/// 图集预览条目。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GalleryItemDTO {
+    /// 1 起的序号。
+    pub index: u32,
+    pub url: String,
+    pub file_name: String,
+    pub extension: Option<String>,
+}
+
+/// 图集（gallery-dl）解析结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GalleryDlContent {
+    pub url: String,
+    pub title: String,
+    /// 实际解析到的条目数（可能大于 `items.len()`，`items` 只是前 80 项预览）。
+    pub entry_count: u32,
+    pub items: Vec<GalleryItemDTO>,
+}
+
+/// 种子内的一个文件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TorrentFileDTO {
+    /// 1 起的序号，与 aria2 `--select-file` 一致。
+    pub index: u32,
+    /// 种子内相对路径。
+    pub path: String,
+    pub size: u64,
+}
+
+/// 种子解析结果。上传后服务端暂存内容并给出 token，建任务时带回。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TorrentContent {
+    /// 暂存 token（30 分钟内有效，建任务时消费掉）。
+    pub token: String,
+    /// 种子名称（通常为顶层目录名）。
+    pub name: String,
+    pub total_size: u64,
+    pub files: Vec<TorrentFileDTO>,
+    /// 暂存过期时间 RFC3339。
+    pub expires_at: String,
+}
+
+/// `POST /api/collect/probe` 响应：`{ kind, content }`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "content", rename_all = "snake_case")]
+pub enum ProbeResponseDTO {
+    Direct(DirectContent),
+    Ytdlp(YtdlpContent),
+    GalleryDl(GalleryDlContent),
+    Torrent(TorrentContent),
+}
+
+impl ProbeResponseDTO {
+    pub const fn kind(&self) -> CollectKind {
+        match self {
+            Self::Direct(_) => CollectKind::Direct,
+            Self::Ytdlp(_) => CollectKind::Ytdlp,
+            Self::GalleryDl(_) => CollectKind::GalleryDl,
+            Self::Torrent(_) => CollectKind::Torrent,
+        }
+    }
+}
+
+// ============ 建任务（唯一写入口） ============
+
+/// 建任务时的公共可选项。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskOptions {
+    /// 目标库；缺省时用 `collect.default_library_id`。
+    #[serde(default)]
+    pub library_id: Option<String>,
+    /// 下载后的文件名（不含目录；后缀可省，由 `extension` / 来源推断）。
+    #[serde(default)]
+    pub file_name: Option<String>,
+    /// 文件类型分类（自由文本，如 `video` / `audio` / `image` / `document`）。
+    #[serde(default)]
+    pub file_type: Option<String>,
+    /// 文件后缀名（不带点，如 `mp4` / `jpg`）。
+    #[serde(default)]
+    pub extension: Option<String>,
+}
+
+/// 直链任务的选择信息。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectSelection {
+    pub url: String,
+    /// 防盗链 Referer（页面 URL）。
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(flatten)]
+    pub options: TaskOptions,
+}
+
+/// 站点页任务的选择信息。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YtdlpSelection {
+    pub url: String,
+    /// 画质档（`best` / `p1080` / `p720` / `audio`）；给了 `format_id` 时以 `format_id` 为准。
+    #[serde(default)]
+    pub quality: Option<String>,
+    /// 解析返回的格式选择器（如 `137+ba`）；为空则按 `quality` 走。
+    #[serde(default)]
+    pub format_id: Option<String>,
+    /// 解析带过来的展示 / 回填信息，避免服务端再解析一次。
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub uploader: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(flatten)]
+    pub options: TaskOptions,
+}
+
+/// 图集任务的选择信息（整集下载）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GalleryDlSelection {
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(flatten)]
+    pub options: TaskOptions,
+}
+
+/// 种子任务的选择信息。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TorrentSelection {
+    /// 种子上传解析返回的 token。
+    pub token: String,
+    /// 只下载这些文件序号（1 起，对应 `files[].index`）；空 / 缺省 = 全部。
+    #[serde(default)]
+    pub files: Option<Vec<u32>>,
+    #[serde(flatten)]
+    pub options: TaskOptions,
+}
+
+/// `POST /api/collect/tasks` 请求体：`{ kind, selection }`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "selection", rename_all = "snake_case")]
+pub enum CreateTaskRequest {
+    Direct(DirectSelection),
+    Ytdlp(YtdlpSelection),
+    GalleryDl(GalleryDlSelection),
+    Torrent(TorrentSelection),
+}
+
+impl CreateTaskRequest {
+    pub const fn kind(&self) -> CollectKind {
+        match self {
+            Self::Direct(_) => CollectKind::Direct,
+            Self::Ytdlp(_) => CollectKind::Ytdlp,
+            Self::GalleryDl(_) => CollectKind::GalleryDl,
+            Self::Torrent(_) => CollectKind::Torrent,
+        }
+    }
+
+    pub fn options(&self) -> &TaskOptions {
+        match self {
+            Self::Direct(sel) => &sel.options,
+            Self::Ytdlp(sel) => &sel.options,
+            Self::GalleryDl(sel) => &sel.options,
+            Self::Torrent(sel) => &sel.options,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DownloadTaskDTO {
+    pub id: String,
+    /// 目标库 id。
+    pub library_id: String,
+    /// 任务类型：`direct` / `ytdlp` / `gallery_dl` / `torrent`。
+    pub kind: String,
+    /// `search`（从结果里点下载）或 `url`（粘贴链接）。
+    pub source: String,
+    pub provider: Option<String>,
+    pub video_id: Option<String>,
+    pub url: String,
+    pub title: Option<String>,
+    pub uploader: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub thumbnail_url: Option<String>,
+    pub quality: String,
+    /// `ytdlp`（默认）或 `aria2` / `gallerydl` / `http`。
+    #[serde(default = "default_engine_ytdlp")]
+    pub engine: String,
+    /// 用户指定的输出文件名（不含目录）。
+    pub file_name: Option<String>,
+    /// 用户指定的文件类型分类。
+    pub file_type: Option<String>,
+    /// 用户指定的后缀名（不带点）。
+    pub extension: Option<String>,
+    pub state: DownloadStateDto,
+    /// 0.0..=1.0，**单调不减**（多格式文件的总量后到，不能让进度倒退）。
+    pub progress: f32,
+    pub bytes_downloaded: u64,
+    pub bytes_total: u64,
+    /// 瞬时速度（字节/秒），只有正在下载时才有值。
+    pub speed_bps: Option<u64>,
+    /// 估算剩余秒数，只有正在下载且总量已知时才有值。
+    pub eta_seconds: Option<u64>,
+    pub error: Option<String>,
+    pub file_path: Option<String>,
+    /// 入库后的素材 id；`None` 表示还没入库或入库被跳过（副本 / 超限）。
+    pub asset_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub finished_at: Option<String>,
+}
+
+fn default_engine_ytdlp() -> String {
+    "ytdlp".to_string()
 }

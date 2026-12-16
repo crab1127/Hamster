@@ -173,10 +173,12 @@ const panel: ResourceNode = {
     noPageUrlHint: "读不到当前标签页地址：只能粘贴或拖入链接。",
     emptyTitle: "把链接拖进来，或点「解析本页」",
     emptyDesc:
-      "B 站 / YouTube 这类页面交给服务端的 yt-dlp 处理，图片直链走同步导入。解析结果会列出可选格式，挑一个再下载；结果会一直留着，接着解析下一个不会清掉它。",
+      "B 站 / YouTube 这类页面交给服务端的 yt-dlp 处理，图集交给 gallery-dl，图片与直链走 HTTP 下载。解析结果会列出可选格式，挑一个再下载；结果会一直留着，接着解析下一个不会清掉它。",
     pending: "解析中…（视频页要跑一次 yt-dlp，通常几秒）",
     parseFailed: "解析失败",
     image: "图片",
+    galleryCount: "图集 · {{count}} 项",
+    torrentCount: "种子 · {{count}} 个文件",
     formatsCount: "{{count}} 个格式",
     directLink: "直链",
     cached: "命中缓存",
@@ -188,7 +190,8 @@ const panel: ResourceNode = {
     noFormats:
       "这个地址没有列出可选格式（多为直链）。直接下载会走 yt-dlp 的默认选择器。",
     downloadAria: "下载这个链接",
-    importImage: "导入这张图片",
+    downloadDirect: "下载这个直链",
+    downloadGallery: "下载整组图集",
     downloadSelected: "下载选中格式",
     downloadDefault: "下载（默认画质）",
     reparseTitle: "重新解析（服务端缓存 5 分钟，想拿最新格式就点这个）",

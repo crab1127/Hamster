@@ -22,7 +22,7 @@ import type {
   ImportUrlRequest,
   ImportUrlResult,
   ProbeRequest,
-  ProbeResult,
+  ProbeResponse,
   ScreenshotQuery,
   ScreenshotResult,
 } from "@/shared/messages";
@@ -151,7 +151,7 @@ export function importUrl(
   });
 }
 
-/** `POST /api/collect/tasks`：把整页 / 直链交给 yt-dlp 建下载任务。 */
+/** `POST /api/collect/tasks`：按类型与选择信息建下载任务（收到即入队下载）。 */
 export function createCollect(request: CollectCreateRequest): Promise<ApiReply<CollectTaskView>> {
   return call<CollectTaskView>(COLLECT_TASKS_PATH, { method: "POST", body: request });
 }
@@ -162,12 +162,12 @@ export function listCollect(): Promise<ApiReply<CollectTaskView[]>> {
 }
 
 /**
- * `POST /api/collect/probe`：解析一个链接（yt-dlp `-J`），返回类型 / 标题 / 可选格式。
+ * `POST /api/collect/probe`：纯解析一个链接，返回 `{ kind, content }`。
  *
  * 与 import 一样，把原站请求头补上：B 站这类站点不带 Referer 会直接 403，
  * 而拖进来的链接多半正是从那个页面复制的。请求头按被解析的地址查。
  */
-export function probeUrl(request: ProbeRequest): Promise<ApiReply<ProbeResult>> {
+export function probeUrl(request: ProbeRequest): Promise<ApiReply<ProbeResponse>> {
   const captured = getRequestHeaders(request.url);
   const enriched: ProbeRequest = {
     ...request,
@@ -175,7 +175,7 @@ export function probeUrl(request: ProbeRequest): Promise<ApiReply<ProbeResult>> 
     cookie: request.cookie ?? captured?.cookie ?? undefined,
     user_agent: request.user_agent ?? captured?.userAgent ?? undefined,
   };
-  return call<ProbeResult>(COLLECT_PROBE_PATH, {
+  return call<ProbeResponse>(COLLECT_PROBE_PATH, {
     method: "POST",
     body: enriched,
     // 服务端上限 30s（跑一次 yt-dlp），这边给足余量。

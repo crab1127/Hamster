@@ -21,7 +21,6 @@ const GLOBAL_PATHS = [
   "/api/models",
   "/api/tools",
   "/api/collect",
-  "/api/downloads",
   "/api/tasks",
   "/api/notifications",
   "/api/settings",

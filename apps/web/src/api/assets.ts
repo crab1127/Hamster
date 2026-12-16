@@ -64,14 +64,10 @@ import type {
   UpdateModelPreferencesRequest,
   CollectSearchResponseDTO,
   CollectStatusDTO,
-  CreateDirectDownloadsRequest,
-  CreateDirectDownloadsResponse,
-  CreateDownloadRequest,
+  CreateTaskRequest,
   DownloadTaskDTO,
   ProbeRequest,
-  ProbeResultDTO,
-  ResolveDownloadRequest,
-  ResolveDownloadResponse,
+  ProbeResponseDTO,
   InstallToolRequest,
   ToolPreferencesDTO,
   ToolReleaseDTO,
@@ -190,7 +186,7 @@ const PATHS = {
   collect: `${PREFIX}/collect`,
   collectSearch: `${PREFIX}/collect/search`,
   collectProbe: `${PREFIX}/collect/probe`,
-  collectResolve: `${PREFIX}/collect/resolve`,
+  collectProbeTorrent: `${PREFIX}/collect/probe/torrent`,
   collectTasks: `${PREFIX}/collect/tasks`,
   collectTask: (id: string) => `${PREFIX}/collect/tasks/${encodeURIComponent(id)}`,
   collectTaskPause: (id: string) =>
@@ -199,7 +195,6 @@ const PATHS = {
     `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/resume`,
   collectTaskCancel: (id: string) =>
     `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/cancel`,
-  downloads: `${PREFIX}/downloads`,
   scan: `${PREFIX}/assets/scan`,
   scanStatus: (scanId: string) =>
     `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/status`,
@@ -553,21 +548,22 @@ export const collectApi = {
       )}&limit=${limit}`,
     ),
 
-  /** 链接解析（yt-dlp -J），可能较慢。 */
+  /** 链接解析（只读）：返回 `{ kind, content }`，不产生下载副作用。 */
   probe: (request: ProbeRequest) =>
-    apiFetch<ProbeResultDTO>(PATHS.collectProbe, { method: "POST", body: request }),
+    apiFetch<ProbeResponseDTO>(PATHS.collectProbe, { method: "POST", body: request }),
 
-  /** 解析并开始下载：直链 → aria2，页面链 → yt-dlp（迭代 30）。 */
-  resolve: (request: ResolveDownloadRequest) =>
-    apiFetch<ResolveDownloadResponse>(PATHS.collectResolve, { method: "POST", body: request }),
-
-  /** 批量 HTTP(S) 直链下载（aria2）。 */
-  createDownloads: (request: CreateDirectDownloadsRequest) =>
-    apiFetch<CreateDirectDownloadsResponse>(PATHS.downloads, { method: "POST", body: request }),
+  /** 种子上传解析：原始 `.torrent` 字节，返回 `{ kind: "torrent", content }`（含 token）。 */
+  probeTorrent: (bytes: Blob | ArrayBuffer | Uint8Array) =>
+    apiFetchRaw<ProbeResponseDTO>(PATHS.collectProbeTorrent, {
+      method: "POST",
+      body: bytes,
+      contentType: "application/x-bittorrent",
+    }),
 
   tasks: () => apiFetch<DownloadTaskDTO[]>(PATHS.collectTasks),
 
-  create: (request: CreateDownloadRequest) =>
+  /** 创建任务（收到即入队开始下载）。 */
+  create: (request: CreateTaskRequest) =>
     apiFetch<DownloadTaskDTO>(PATHS.collectTasks, { method: "POST", body: request }),
 
   pause: (id: string) =>

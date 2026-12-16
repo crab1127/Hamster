@@ -19,32 +19,11 @@ export interface IngestState {
   message?: string;
 }
 
-export interface ProbeFormatView {
-  format_id: string;
-  selector: string;
-  label: string;
-  height?: number | null;
-  filesize?: number | null;
-  vcodec?: string | null;
-  protocol?: string | null;
-}
+import type { ProbeFormatDTO, ProbeResponseDTO } from "@/api/types";
 
-export interface ProbeResultView {
-  kind: string;
-  route: "import" | "collect" | string;
-  url: string;
-  canonical_url: string;
-  title: string;
-  uploader?: string | null;
-  duration_ms?: number | null;
-  thumbnail_url?: string | null;
-  provider?: string | null;
-  formats: ProbeFormatView[];
-  cached?: boolean;
-  elapsed_ms?: number;
-  is_playlist?: boolean;
-  entry_count?: number;
-}
+export type ProbeFormatView = ProbeFormatDTO;
+/** 解析结果与契约 `ProbeResponseDTO` 同构：`{ kind, content }` 判别联合。 */
+export type ProbeResultView = ProbeResponseDTO;
 
 export type ProbeEntryState = "pending" | "ok" | "error";
 

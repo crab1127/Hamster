@@ -90,6 +90,11 @@ fn load_asset(state: &AppState, key: &str) -> Option<(String, Vec<u8>)> {
 pub async fn serve_spa(uri: Uri, State(state): State<AppState>) -> Response {
     let key = asset_key(uri.path());
 
+    // 未匹配的 API 路径不能落进 SPA 首页：否则未知接口会返回 200 + index.html。
+    if key == "api" || key.starts_with("api/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
     if let Some((path, bytes)) = load_asset(&state, &key) {
         return bytes_response(&path, bytes);
     }

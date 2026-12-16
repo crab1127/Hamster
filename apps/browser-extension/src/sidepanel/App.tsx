@@ -658,11 +658,8 @@ export default function App() {
             pageUrl={tabUrl}
             pageTitle={tab?.title ?? ""}
             busy={ingest.creating}
-            onCollect={(url, kind, label, selector) => {
-              void ingest.startCollect(url, kind, label, selector);
-            }}
-            onImportImage={(url, label, referer) => {
-              void ingest.importDirect(url, label, referer);
+            onCollect={(request, label, recentKind) => {
+              void ingest.startCollect(request, { label, recentKind });
             }}
           />
         )}

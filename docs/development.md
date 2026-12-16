@@ -27,6 +27,8 @@ pnpm install
 | Docker 镜像 | `pnpm docker:build` / `docker compose up -d --build`（见 [deploy.md](./deploy.md)） |
 | 桌面打包 | `pnpm pack` / `pnpm pack:win` / `pnpm pack:msi` |
 
+`apps/desktop/generated/sniff-overlay.js` 是 `build:inject` 产物，已 git 忽略，每次构建自动覆盖。全新 clone 后若直接跑桌面 Rust 命令（`cargo tauri dev` / `cargo check --workspace`），需先执行 `pnpm --filter web build:inject` 生成该文件，否则 `include_str!` 找不到文件；日常开发由 `pnpm dev:web` 的 inject watch 负责持续生成。
+
 ## 3. 改功能时的落点
 
 | 改动 | 落点 |

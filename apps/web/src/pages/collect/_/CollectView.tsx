@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
@@ -16,10 +17,12 @@ import { collectApi } from "@/api/assets";
 import { useLibraries, useResolvedLibraryId } from "@/api/useCurrentLibrary";
 import type {
   CollectQuality,
+  CreateTaskRequest,
   DownloadState,
   DownloadTaskDTO,
   ProbeFormatDTO,
-  ProbeResultDTO,
+  ProbeResponseDTO,
+  TaskOptions,
 } from "@/api/types";
 import { describeError } from "@/lib/errors";
 import { formatBytes, formatDuration } from "@/lib/format";
@@ -85,26 +88,45 @@ function speedText(task: DownloadTaskDTO): string | undefined {
   return translate("{{p0}} · 剩 {{p1}}", { p0: speed, p1: eta });
 }
 
-function engineLabel(task: DownloadTaskDTO): string | undefined {
-  if (task.engine === "aria2") return translate("直链");
-  if (task.engine === "http") return "HTTP";
-  if (task.engine === "gallerydl") return translate("图集");
-  if (task.engine === "ytdlp" || !task.engine) return "yt-dlp";
-  return task.engine;
+function kindLabel(task: DownloadTaskDTO): string {
+  switch (task.kind) {
+    case "direct":
+      return translate("直链");
+    case "gallery_dl":
+      return translate("图集");
+    case "torrent":
+      return translate("种子");
+    default:
+      return "yt-dlp";
+  }
 }
 
-function defaultSelector(probe: ProbeResultDTO): string {
-  if (probe.route === "gallery") {
-    return probe.formats.find((f) => f.selector === "__gallery__")?.selector
-      ?? probe.formats[0]?.selector
-      ?? "";
+function mediaTypeLabel(value?: string | null): string | undefined {
+  switch (value) {
+    case "video":
+      return translate("视频");
+    case "audio":
+      return translate("音频");
+    case "image":
+      return translate("图片");
+    case "playlist":
+      return translate("播放列表");
+    case "unknown":
+      return translate("文件");
+    default:
+      return undefined;
   }
-  return probe.formats[0]?.selector ?? "";
 }
+
+function defaultSelector(formats: ProbeFormatDTO[]): string {
+  return formats[0]?.selector ?? "";
+}
+
+type SelectedFormatExt = string | undefined;
 
 /**
- * 素材采集（迭代 18 → 30）：
- * 直链 → aria2 直接开下；yt-dlp / gallery-dl → 先出结果，用户选择后再下。
+ * 素材采集：
+ * 解析（只读）→ 用户确认选择与输出文件名 → 创建任务（收到即开始下载）。
  */
 export function CollectView() {
   const queryClient = useQueryClient();
@@ -126,8 +148,13 @@ export function CollectView() {
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
-  const [probe, setProbe] = useState<ProbeResultDTO | null>(null);
+  const [probe, setProbe] = useState<ProbeResponseDTO | null>(null);
   const [selector, setSelector] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [fileType, setFileType] = useState("");
+  const [extension, setExtension] = useState("");
+  const [torrentSelection, setTorrentSelection] = useState<number[]>([]);
+  const torrentInputRef = useRef<HTMLInputElement | null>(null);
 
   const statusQuery = useQuery({
     queryKey: ["collect", "status"],
@@ -161,24 +188,80 @@ export function CollectView() {
 
   const refreshTasks = () => queryClient.invalidateQueries({ queryKey: ["collect", "tasks"] });
 
-  const resolveMutation = useMutation({
-    mutationFn: collectApi.resolve,
-    onSuccess: async (data) => {
-      setError(null);
-      if (data.status === "ready" && data.probe) {
-        setProbe(data.probe);
-        setSelector(defaultSelector(data.probe));
-        setHint(data.message ?? translate("请选择后下载"));
-      } else {
-        setProbe(null);
-        setSelector("");
-        setHint(data.message ?? (data.status === "skipped" ? translate("已跳过") : translate("已加入下载队列")));
-        await refreshTasks();
+  const clearSelection = () => {
+    setProbe(null);
+    setSelector("");
+    setTorrentSelection([]);
+  };
+
+  const applyProbe = (data: ProbeResponseDTO) => {
+    clearSelection();
+    setError(null);
+    setProbe(data);
+    setFileName("");
+    setFileType("");
+    setExtension("");
+    switch (data.kind) {
+      case "direct": {
+        setFileName(data.content.file_name);
+        setExtension(data.content.extension ?? "");
+        setFileType(
+          data.content.media_type === "unknown" ? "" : data.content.media_type,
+        );
+        setHint(translate("这是一个直链，确认文件名后即可下载"));
+        break;
       }
-    },
+      case "ytdlp": {
+        setSelector(defaultSelector(data.content.formats));
+        setFileType(
+          data.content.media_type === "unknown" ? "" : data.content.media_type,
+        );
+        setHint(
+          data.content.cached
+            ? translate("解析到「{{p0}}」（缓存），请选择格式后下载", { p0: data.content.title })
+            : translate("解析到「{{p0}}」，请选择格式后下载", { p0: data.content.title }),
+        );
+        break;
+      }
+      case "gallery_dl": {
+        setFileType("image");
+        setHint(
+          translate("解析到图集「{{p0}}」（{{p1}} 项），确认后下载整集", {
+            p0: data.content.title,
+            p1: data.content.entry_count,
+          }),
+        );
+        break;
+      }
+      case "torrent": {
+        setTorrentSelection(data.content.files.map((file) => file.index));
+        setHint(
+          translate("已解析种子「{{p0}}」（{{p1}} 个文件），勾选要下载的文件", {
+            p0: data.content.name,
+            p1: data.content.files.length,
+          }),
+        );
+        break;
+      }
+    }
+  };
+
+  const probeMutation = useMutation({
+    mutationFn: collectApi.probe,
+    onSuccess: applyProbe,
     onError: (cause) => {
       setHint(null);
-      setProbe(null);
+      clearSelection();
+      setError(describeError(cause));
+    },
+  });
+
+  const torrentMutation = useMutation({
+    mutationFn: (file: File) => collectApi.probeTorrent(file),
+    onSuccess: applyProbe,
+    onError: (cause) => {
+      setHint(null);
+      clearSelection();
       setError(describeError(cause));
     },
   });
@@ -188,8 +271,10 @@ export function CollectView() {
     onSuccess: async () => {
       setError(null);
       setHint(translate("已加入下载队列"));
-      setProbe(null);
-      setSelector("");
+      clearSelection();
+      setFileName("");
+      setFileType("");
+      setExtension("");
       await refreshTasks();
     },
     onError: (cause) => setError(describeError(cause)),
@@ -215,10 +300,11 @@ export function CollectView() {
     onError: (cause) => setError(describeError(cause)),
   });
 
-  const busy = resolveMutation.isPending || createMutation.isPending;
-  const canParse = url.trim().length > 0 && !resolveMutation.isPending;
+  const busy =
+    probeMutation.isPending || torrentMutation.isPending || createMutation.isPending;
+  const canParse = url.trim().length > 0 && !probeMutation.isPending;
 
-  const submitResolve = () => {
+  const submitProbe = () => {
     const trimmed = url.trim();
     if (!trimmed) {
       setError(translate("先粘贴链接"));
@@ -229,62 +315,129 @@ export function CollectView() {
       return;
     }
     setHint(null);
-    setProbe(null);
-    resolveMutation.mutate({
-      url: trimmed,
-      quality: defaultQuality,
-      library_id: targetLibraryId,
-    });
+    clearSelection();
+    probeMutation.mutate({ url: trimmed });
   };
 
-  const submitSelected = () => {
-    if (!probe || !selector) {
-      setError(translate("先选择要下载的项"));
+  const submitTorrentFile = (file: File | undefined) => {
+    if (!file) {
       return;
     }
     if (!targetLibraryId) {
       setError(translate("先建一个资源库再采集"));
       return;
     }
-
-    if (probe.route === "gallery") {
-      if (selector === "__gallery__") {
-        createMutation.mutate({
-          library_id: targetLibraryId,
-          url: probe.canonical_url || probe.url,
-          title: probe.title,
-          thumbnail_url: probe.thumbnail_url ?? undefined,
-          engine: "gallerydl",
-          format_id: `count:${probe.entry_count ?? probe.formats.length - 1}`,
-        });
-        return;
-      }
-      // 单图：走 aria2 直链
-      createMutation.mutate({
-        library_id: targetLibraryId,
-        url: selector,
-        title: probe.formats.find((f) => f.selector === selector)?.label ?? probe.title,
-        engine: "aria2",
-      });
-      return;
-    }
-
-    // yt-dlp：选格式后下载
-    createMutation.mutate({
-      library_id: targetLibraryId,
-      url: probe.canonical_url || probe.url,
-      title: probe.title,
-      uploader: probe.uploader ?? undefined,
-      duration_ms: probe.duration_ms ?? undefined,
-      thumbnail_url: probe.thumbnail_url ?? undefined,
-      provider: probe.provider ?? undefined,
-      quality: defaultQuality,
-      format_id: selector,
-      engine: "ytdlp",
-    });
+    setHint(null);
+    setUrl("");
+    clearSelection();
+    torrentMutation.mutate(file);
   };
 
-  const formatChoices: ProbeFormatDTO[] = probe?.formats ?? [];
+  const buildOptions = (): TaskOptions => {
+    const options: TaskOptions = {
+      library_id: targetLibraryId ?? undefined,
+    };
+    const name = fileName.trim();
+    if (name) {
+      options.file_name = name;
+    }
+    const type = fileType.trim();
+    if (type) {
+      options.file_type = type;
+    }
+    const ext = extension.trim().replace(/^\.+/, "");
+    if (ext) {
+      options.extension = ext;
+    }
+    return options;
+  };
+
+  const submitCreate = () => {
+    if (!probe) {
+      setError(translate("先解析链接"));
+      return;
+    }
+    if (!targetLibraryId) {
+      setError(translate("先建一个资源库再采集"));
+      return;
+    }
+    const options = buildOptions();
+    let request: CreateTaskRequest;
+    switch (probe.kind) {
+      case "direct": {
+        request = {
+          kind: "direct",
+          selection: {
+            ...options,
+            url: probe.content.canonical_url || probe.content.url,
+          },
+        };
+        break;
+      }
+      case "ytdlp": {
+        request = {
+          kind: "ytdlp",
+          selection: {
+            ...options,
+            url: probe.content.canonical_url || probe.content.url,
+            title: probe.content.title,
+            uploader: probe.content.uploader ?? undefined,
+            duration_ms: probe.content.duration_ms ?? undefined,
+            thumbnail_url: probe.content.thumbnail_url ?? undefined,
+            provider: probe.content.provider ?? undefined,
+            quality: defaultQuality,
+            format_id: selector || undefined,
+          },
+        };
+        break;
+      }
+      case "gallery_dl": {
+        request = {
+          kind: "gallery_dl",
+          selection: {
+            ...options,
+            url: probe.content.url,
+            title: probe.content.title,
+          },
+        };
+        break;
+      }
+      case "torrent": {
+        const all = probe.content.files.length;
+        const picked = torrentSelection.slice().sort((a, b) => a - b);
+        if (picked.length === 0) {
+          setError(translate("至少选择一个要下载的文件"));
+          return;
+        }
+        request = {
+          kind: "torrent",
+          selection: {
+            ...options,
+            token: probe.content.token,
+            files: picked.length === all ? undefined : picked,
+          },
+        };
+        break;
+      }
+    }
+    setError(null);
+    createMutation.mutate(request);
+  };
+
+  const toggleTorrentFile = (index: number) => {
+    setTorrentSelection((current) =>
+      current.includes(index)
+        ? current.filter((item) => item !== index)
+        : [...current, index],
+    );
+  };
+
+  const ytdlpFormats: ProbeFormatDTO[] = probe?.kind === "ytdlp" ? probe.content.formats : [];
+
+  const isSelectedFormatExt = (): SelectedFormatExt =>
+    probe?.kind === "ytdlp"
+      ? probe.content.formats.find((fmt) => fmt.selector === selector)?.ext ?? undefined
+      : undefined;
 
   return (
     <Content className="flex min-h-0 flex-1 flex-col">
@@ -302,7 +455,7 @@ export function CollectView() {
           <h1 className="relative mt-5 text-center text-2xl font-semibold tracking-tight text-foreground">
             {" "}{translate("解析链接，开始下载")}{" "}</h1>
           <p className="relative mt-2 text-center text-sm text-muted-foreground">
-            {" "}{translate("粘贴视频、音频或文件页面的地址")}{" "}</p>
+            {" "}{translate("粘贴视频、音频或文件页面的地址，也可以上传种子文件")}{" "}</p>
 
           <div
             role="tablist"
@@ -322,7 +475,7 @@ export function CollectView() {
                     setTab(item.id);
                     setError(null);
                     setHint(null);
-                    setProbe(null);
+                    clearSelection();
                   }}
                   className={[
                     "rounded-full px-4 py-1.5 text-sm transition-colors",
@@ -346,7 +499,7 @@ export function CollectView() {
                   onChange={(event) => setUrl(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
-                      submitResolve();
+                      submitProbe();
                     }
                   }}
                   placeholder={translate("粘贴页面 URL，例如 https://www.bilibili.com/video/BV...")}
@@ -366,30 +519,57 @@ export function CollectView() {
                 )}
                 <Button
                   type="button"
+                  variant="outline"
+                  className="h-9 shrink-0 rounded-full px-3"
+                  disabled={busy}
+                  onClick={() => torrentInputRef.current?.click()}
+                  data-testid="collect-torrent-upload"
+                  title={translate("上传 .torrent 种子文件")}
+                >
+                  <Upload className="size-4" aria-hidden />
+                  <span className="ml-1 hidden sm:inline">{translate("种子")}</span>
+                </Button>
+                <input
+                  ref={torrentInputRef}
+                  type="file"
+                  accept=".torrent,application/x-bittorrent"
+                  className="hidden"
+                  data-testid="collect-torrent-input"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    submitTorrentFile(file);
+                    // 允许重复选择同一个文件
+                    event.target.value = "";
+                  }}
+                />
+                <Button
+                  type="button"
                   className="h-9 rounded-full px-5"
                   disabled={!canParse}
-                  onClick={submitResolve}
+                  onClick={submitProbe}
                   data-testid="collect-resolve-button"
                 >
-                  {resolveMutation.isPending ? translate("解析中…") : translate("解析")}
+                  {probeMutation.isPending ? translate("解析中…") : translate("解析")}
                 </Button>
               </div>
 
               <p className="mt-3 text-center text-[11px] text-muted-foreground">
-                {statusQuery.data
-                  ? [
-                      statusQuery.data.aria2_ready
-                        ? `aria2 ${statusQuery.data.aria2_version ?? ""}`.trim()
-                        : translate("未装 aria2"),
-                      statusQuery.data.ready
-                        ? `yt-dlp ${statusQuery.data.ytdlp_version ?? ""}`.trim()
-                        : translate("未装 yt-dlp"),
-                      statusQuery.data.gallerydl_ready
-                        ? `gallery-dl ${statusQuery.data.gallerydl_version ?? ""}`.trim()
-                        : translate("未装 gallery-dl"),
-                      translate("并发 {{p0}}", { p0: statusQuery.data.max_concurrent }),
-                    ].join(" · ")
-                  : translate("连接服务端…")}
+                {torrentMutation.isPending
+                  ? translate("正在解析种子…")
+                  : statusQuery.data
+                    ? [
+                        statusQuery.data.aria2_ready
+                          ? `aria2 ${statusQuery.data.aria2_version ?? ""}`.trim()
+                          : translate("未装 aria2"),
+                        statusQuery.data.ready
+                          ? `yt-dlp ${statusQuery.data.ytdlp_version ?? ""}`.trim()
+                          : translate("未装 yt-dlp"),
+                        statusQuery.data.gallerydl_ready
+                          ? `gallery-dl ${statusQuery.data.gallerydl_version ?? ""}`.trim()
+                          : translate("未装 gallery-dl"),
+                        translate("并发 {{p0}}", { p0: statusQuery.data.max_concurrent }),
+                      ].join(" · ")
+                    : translate("连接服务端…")}
               </p>
             </div>
           ) : (
@@ -426,9 +606,17 @@ export function CollectView() {
           >
             <div className="mx-auto flex w-full max-w-2xl gap-3">
               <div className="h-16 w-24 shrink-0 overflow-hidden rounded-md bg-muted">
-                {probe.thumbnail_url ? (
+                {probe.kind === "ytdlp" && probe.content.thumbnail_url ? (
                   <img
-                    src={probe.thumbnail_url}
+                    src={probe.content.thumbnail_url}
+                    alt=""
+                    className="size-full object-cover"
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : probe.kind === "gallery_dl" && probe.content.items[0] ? (
+                  <img
+                    src={probe.content.items[0].url}
                     alt=""
                     className="size-full object-cover"
                     loading="lazy"
@@ -437,57 +625,208 @@ export function CollectView() {
                 ) : null}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium" title={probe.title}>
-                  {probe.title}
-                </p>
-                <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                  {[
-                    probe.route === "gallery" ? translate("图集") : translate("视频"),
-                    probe.uploader,
-                    formatDuration(probe.duration_ms ?? undefined),
-                    probe.entry_count ? translate("{{p0}} 项", { p0: probe.entry_count }) : undefined,
-                    probe.provider,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
+                {probe.kind === "direct" && (
+                  <>
+                    <p className="truncate text-sm font-medium" title={probe.content.file_name}>
+                      {probe.content.file_name}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {[
+                        translate("直链"),
+                        mediaTypeLabel(probe.content.media_type),
+                        probe.content.extension,
+                        probe.content.size ? formatBytes(probe.content.size) : undefined,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </>
+                )}
 
-                <div className="mt-3 max-h-48 space-y-1.5 overflow-y-auto pr-1">
-                  {formatChoices.map((fmt) => (
-                    <label
-                      key={fmt.selector}
-                      className="flex cursor-pointer items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-xs hover:border-border hover:bg-muted/40"
-                    >
-                      <input
-                        type="radio"
-                        name="collect-probe-format"
-                        className="mt-0.5"
-                        checked={selector === fmt.selector}
-                        onChange={() => setSelector(fmt.selector)}
-                      />
-                      <span className="min-w-0 break-all">{fmt.label || fmt.selector}</span>
-                    </label>
-                  ))}
+                {probe.kind === "ytdlp" && (
+                  <>
+                    <p className="truncate text-sm font-medium" title={probe.content.title}>
+                      {probe.content.title}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {[
+                        mediaTypeLabel(probe.content.media_type) ?? translate("视频"),
+                        probe.content.uploader,
+                        formatDuration(probe.content.duration_ms ?? undefined),
+                        probe.content.entry_count
+                          ? translate("{{p0}} 项", { p0: probe.content.entry_count })
+                          : undefined,
+                        probe.content.provider,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                    <div className="mt-3 max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                      {ytdlpFormats.map((fmt) => (
+                        <label
+                          key={fmt.selector}
+                          className="flex cursor-pointer items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-xs hover:border-border hover:bg-muted/40"
+                        >
+                          <input
+                            type="radio"
+                            name="collect-probe-format"
+                            className="mt-0.5"
+                            checked={selector === fmt.selector}
+                            onChange={() => setSelector(fmt.selector)}
+                          />
+                          <span className="min-w-0 break-all">{fmt.label || fmt.selector}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {probe.kind === "gallery_dl" && (
+                  <>
+                    <p className="truncate text-sm font-medium" title={probe.content.title}>
+                      {probe.content.title}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {[
+                        translate("图集"),
+                        translate("{{p0}} 项", { p0: probe.content.entry_count }),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                    <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto pr-1 text-[11px] text-muted-foreground">
+                      {probe.content.items.slice(0, 20).map((item) => (
+                        <li key={`${item.index}-${item.url}`} className="truncate" title={item.url}>
+                          {item.index}. {item.file_name}
+                        </li>
+                      ))}
+                      {probe.content.entry_count > 20 && (
+                        <li>{translate("…以及另外 {{p0}} 项", { p0: probe.content.entry_count - 20 })}</li>
+                      )}
+                    </ul>
+                  </>
+                )}
+
+                {probe.kind === "torrent" && (
+                  <>
+                    <p className="truncate text-sm font-medium" title={probe.content.name}>
+                      {probe.content.name}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {[
+                        translate("种子"),
+                        translate("{{p0}} 个文件", { p0: probe.content.files.length }),
+                        formatBytes(probe.content.total_size),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                    <div className="mt-2 flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        className="text-emerald-600 hover:underline"
+                        onClick={() =>
+                          setTorrentSelection(probe.content.files.map((file) => file.index))
+                        }
+                      >
+                        {translate("全选")}
+                      </button>
+                      <button
+                        type="button"
+                        className="text-muted-foreground hover:underline"
+                        onClick={() => setTorrentSelection([])}
+                      >
+                        {translate("清空")}
+                      </button>
+                      <span className="text-muted-foreground">
+                        {translate("已选 {{p0}}/{{p1}}", {
+                          p0: torrentSelection.length,
+                          p1: probe.content.files.length,
+                        })}
+                      </span>
+                    </div>
+                    <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto pr-1 text-[11px]">
+                      {probe.content.files.slice(0, 200).map((file) => (
+                        <li key={`${file.index}-${file.path}`} className="flex items-start gap-2">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={torrentSelection.includes(file.index)}
+                            onChange={() => toggleTorrentFile(file.index)}
+                          />
+                          <span className="min-w-0 flex-1 break-all" title={file.path}>
+                            {file.path}
+                          </span>
+                          <span className="shrink-0 text-muted-foreground">
+                            {formatBytes(file.size)}
+                          </span>
+                        </li>
+                      ))}
+                      {probe.content.files.length > 200 && (
+                        <li className="text-muted-foreground">
+                          {translate("…以及另外 {{p0}} 个文件", {
+                            p0: probe.content.files.length - 200,
+                          })}
+                        </li>
+                      )}
+                    </ul>
+                  </>
+                )}
+
+                {/* 下载后的文件名 / 类型 / 后缀（可选） */}
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+                    {translate("文件名（可选）")}
+                    <input
+                      value={fileName}
+                      onChange={(event) => setFileName(event.target.value)}
+                      placeholder={translate("缺省用解析结果")}
+                      data-testid="collect-file-name"
+                      className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground outline-none focus:border-emerald-500/60"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+                    {translate("后缀名（可选）")}
+                    <input
+                      value={extension}
+                      onChange={(event) => setExtension(event.target.value)}
+                      placeholder={isSelectedFormatExt() ?? "mp4"}
+                      data-testid="collect-file-extension"
+                      className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground outline-none focus:border-emerald-500/60"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+                    {translate("文件类型（可选）")}
+                    <input
+                      value={fileType}
+                      onChange={(event) => setFileType(event.target.value)}
+                      placeholder="video / audio / image"
+                      data-testid="collect-file-type"
+                      className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground outline-none focus:border-emerald-500/60"
+                    />
+                  </label>
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button
                     type="button"
                     size="sm"
-                    disabled={busy || !selector}
-                    onClick={submitSelected}
+                    disabled={busy}
+                    onClick={submitCreate}
                     data-testid="collect-probe-download"
                   >
                     <Download className="size-3.5" aria-hidden />
-                    {createMutation.isPending ? translate("提交中…") : translate("下载所选")}
+                    {createMutation.isPending ? translate("提交中…") : translate("开始下载")}
                   </Button>
                   <Button
                     type="button"
                     size="sm"
                     variant="ghost"
                     onClick={() => {
-                      setProbe(null);
-                      setSelector("");
+                      clearSelection();
+                      setFileName("");
+                      setFileType("");
+                      setExtension("");
                       setHint(null);
                     }}
                   >
@@ -514,7 +853,7 @@ export function CollectView() {
 
           {tasks.length === 0 && !tasksQuery.isLoading && (
             <p className="px-5 pb-4 text-[11px] text-muted-foreground">
-              {" "}{translate("还没有任务。粘贴链接后点「解析」；站点页 / 图集需选择后再下载。")}{" "}</p>
+              {" "}{translate("还没有任务。粘贴链接后点「解析」确认，或上传种子文件开始下载。")}{" "}</p>
           )}
 
           <ul className="divide-y divide-border">
@@ -524,7 +863,7 @@ export function CollectView() {
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-2">
                       <p className="truncate text-xs" title={task.title ?? task.url}>
-                        {task.title ?? task.video_id ?? task.url}
+                        {task.title ?? task.video_id ?? task.url ?? task.file_name}
                       </p>
                       <span
                         className={`shrink-0 text-[11px] ${stateClass(task)}`}
@@ -535,7 +874,8 @@ export function CollectView() {
                     </div>
                     <p className="truncate text-[11px] text-muted-foreground">
                       {[
-                        engineLabel(task),
+                        kindLabel(task),
+                        task.file_name,
                         task.uploader,
                         task.engine === "gallerydl"
                           ? task.bytes_total > 0

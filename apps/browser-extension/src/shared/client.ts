@@ -13,7 +13,7 @@ import type {
   NetworkReply,
   ProbeReply,
   ProbeRequest,
-  ProbeResult,
+  ProbeResponse,
   RecentItem,
   RecentReply,
   SniffReply,
@@ -224,7 +224,7 @@ export function requestImport(request: ImportUrlRequest, requestUrl?: string): P
   });
 }
 
-/** 把整页 / 直链交给 yt-dlp 建采集任务。 */
+/** 按类型与选择信息建采集任务（direct / ytdlp / gallery_dl / torrent）。 */
 export function requestCollectCreate(request: CollectCreateRequest): Promise<CollectCreateReply> {
   return callBackend<CollectTaskView>({ type: MESSAGE.collectCreate, collect: request });
 }
@@ -243,7 +243,7 @@ export function requestCollectList(): Promise<CollectListReply> {
  * 这里再套一个 2.5s 会把正常的解析全掐死。
  */
 export function requestProbe(request: ProbeRequest): Promise<ProbeReply> {
-  return callBackend<ProbeResult>({ type: MESSAGE.probe, probe: request });
+  return callBackend<ProbeResponse>({ type: MESSAGE.probe, probe: request });
 }
 
 /** 「最近入库」记录（后台维护在 chrome.storage.local，侧栏打开时拉一次以清角标）。 */

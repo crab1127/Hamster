@@ -18,12 +18,15 @@ pub mod ytdlp;
 
 pub use aria2::{build_args as aria2_build_args, Aria2Mode, Aria2Request};
 pub use classify::{
-    classify, looks_like_direct_file, looks_like_image, looks_like_magnet, looks_like_stream,
-    looks_like_torrent, SourceKind,
+    canonical_extension, classify, classify_content_type, extension_from_content_type,
+    is_image_ext, looks_like_direct_file, looks_like_image, looks_like_magnet, looks_like_stream,
+    looks_like_torrent, ResponseKind, SourceKind,
 };
 pub use config::{DownloadConfig, DEFAULT_SMALL_FILE_THRESHOLD_BYTES};
 pub use engine::{choose_engine, ChooseError, Engine};
-pub use filename::{filename_hint, sanitize_filename, YTDLP_OUTPUT_TEMPLATE};
+pub use filename::{
+    filename_hint, sanitize_filename, url_basename, url_extension, YTDLP_OUTPUT_TEMPLATE,
+};
 pub use ytdlp::{
     clamp_limit, download_args, parse_done_line, parse_error_line, parse_probe_json,
     parse_progress_line, parse_search_json, probe_args, search_args, search_target,

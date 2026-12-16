@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use hdm_api_contract::{ProbeFormatDTO, ProbeKind, ProbeResultDTO, ProbeRoute};
+use hdm_api_contract::{GalleryDlContent, GalleryItemDTO};
 use model_runtime::{ProgressLine, ToolId};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -30,7 +30,7 @@ pub struct GalleryItem {
 }
 
 /// `gallery-dl -j`：不下文件，只吐 NDJSON。
-pub async fn probe(exe: &Path, url: &str) -> Result<ProbeResultDTO, String> {
+pub async fn probe(exe: &Path, url: &str) -> Result<GalleryDlContent, String> {
     let mut command = tokio::process::Command::new(exe);
     command
         .args(["-j", "--range", &format!("1-{PROBE_ITEM_LIMIT}"), url])
@@ -61,7 +61,7 @@ pub async fn probe(exe: &Path, url: &str) -> Result<ProbeResultDTO, String> {
         return Err(hint.to_string());
     }
 
-    Ok(to_probe_dto(url, &items))
+    Ok(to_probe_content(url, &items))
 }
 
 pub fn parse_dump_json(text: &str) -> Vec<GalleryItem> {
@@ -106,7 +106,7 @@ pub fn parse_dump_json(text: &str) -> Vec<GalleryItem> {
     items
 }
 
-pub fn to_probe_dto(page_url: &str, items: &[GalleryItem]) -> ProbeResultDTO {
+pub fn to_probe_content(page_url: &str, items: &[GalleryItem]) -> GalleryDlContent {
     let title = page_url
         .split(['?', '#'])
         .next()
@@ -114,58 +114,33 @@ pub fn to_probe_dto(page_url: &str, items: &[GalleryItem]) -> ProbeResultDTO {
         .filter(|segment| !segment.is_empty())
         .unwrap_or("图集");
 
-    let mut formats = Vec::with_capacity(items.len() + 1);
-    formats.push(ProbeFormatDTO {
-        format_id: "__gallery__".into(),
-        selector: "__gallery__".into(),
-        ext: None,
-        height: None,
-        fps: None,
-        vcodec: None,
-        acodec: None,
-        filesize: None,
-        protocol: Some("gallery".into()),
-        label: format!("下载全部（{} 项）", items.len()),
-    });
-    for (index, item) in items.iter().enumerate() {
-        let name = item
-            .filename
-            .clone()
-            .or_else(|| {
-                item.extension
-                    .as_ref()
-                    .map(|ext| format!("image-{}.{ext}", index + 1))
-            })
-            .unwrap_or_else(|| format!("image-{}", index + 1));
-        formats.push(ProbeFormatDTO {
-            format_id: format!("{}", index + 1),
-            selector: item.url.clone(),
-            ext: item.extension.clone(),
-            height: None,
-            fps: None,
-            vcodec: None,
-            acodec: None,
-            filesize: None,
-            protocol: Some("http".into()),
-            label: name,
-        });
-    }
+    let entries = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let file_name = item
+                .filename
+                .clone()
+                .or_else(|| {
+                    item.extension
+                        .as_ref()
+                        .map(|ext| format!("image-{}.{ext}", index + 1))
+                })
+                .unwrap_or_else(|| format!("image-{}", index + 1));
+            GalleryItemDTO {
+                index: index as u32 + 1,
+                url: item.url.clone(),
+                file_name,
+                extension: item.extension.clone(),
+            }
+        })
+        .collect();
 
-    ProbeResultDTO {
-        kind: ProbeKind::Gallery,
-        route: ProbeRoute::Gallery,
+    GalleryDlContent {
         url: page_url.to_string(),
-        canonical_url: page_url.to_string(),
         title: title.to_string(),
-        uploader: None,
-        duration_ms: None,
-        thumbnail_url: items.first().map(|item| item.url.clone()),
-        provider: None,
-        is_playlist: true,
         entry_count: items.len() as u32,
-        formats,
-        cached: false,
-        elapsed_ms: 0,
+        items: entries,
     }
 }
 
@@ -379,9 +354,11 @@ mod tests {
         let items = parse_dump_json(text);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].extension.as_deref(), Some("jpg"));
-        let dto = to_probe_dto("https://www.pixiv.net/users/1", &items);
-        assert_eq!(dto.route, ProbeRoute::Gallery);
-        assert_eq!(dto.formats[0].selector, "__gallery__");
-        assert_eq!(dto.formats.len(), 3);
+        let content = to_probe_content("https://www.pixiv.net/users/1", &items);
+        assert_eq!(content.entry_count, 2);
+        assert_eq!(content.items.len(), 2);
+        assert_eq!(content.items[0].index, 1);
+        assert_eq!(content.items[0].file_name, "001");
+        assert_eq!(content.items[1].url, "https://i.pximg.net/b.png");
     }
 }

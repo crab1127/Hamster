@@ -178,10 +178,12 @@ const panel: ResourceNode = {
       "Cannot read the current tab URL: paste or drop a link instead.",
     emptyTitle: "Drop a link here, or click \"Resolve this page\"",
     emptyDesc:
-      "Pages like Bilibili / YouTube are handled by the server's yt-dlp, while direct image links are imported synchronously. Results list selectable formats; pick one and download. Results stay until you clear them, so resolving the next link won't wipe them.",
+      "Pages like Bilibili / YouTube are handled by the server's yt-dlp, galleries by gallery-dl, and images / direct links via HTTP download. Results list selectable formats; pick one and download. Results stay until you clear them, so resolving the next link won't wipe them.",
     pending: "Resolving… (video pages run yt-dlp once; usually a few seconds)",
     parseFailed: "Resolve failed",
     image: "Image",
+    galleryCount: "Gallery · {{count}} items",
+    torrentCount: "Torrent · {{count}} files",
     formatsCount: "{{count}} formats",
     directLink: "Direct link",
     cached: "Cache hit",
@@ -193,7 +195,8 @@ const panel: ResourceNode = {
     noFormats:
       "No selectable formats were listed for this URL (usually a direct link). Downloading will use yt-dlp's default selector.",
     downloadAria: "Download this link",
-    importImage: "Import this image",
+    downloadDirect: "Download this link",
+    downloadGallery: "Download whole gallery",
     downloadSelected: "Download selected format",
     downloadDefault: "Download (default quality)",
     reparseTitle:

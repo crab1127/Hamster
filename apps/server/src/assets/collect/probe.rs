@@ -1,38 +1,104 @@
-//! 链接解析：把用户粘贴的地址交给 yt-dlp 探测可用格式（迭代 23 / D-079）。
+//! 链接解析：把用户粘贴的地址交给 yt-dlp 探测可用格式。
 //!
 //! 为什么不自己写站点解析：yt-dlp 上游有几千个 extractor，站点改版跟着升级即可；
 //! 扩展里内置提取器（参考插件 anycdm 的做法）维护成本极高，站点一改版就全废。
 //!
-//! 分层：`run` 只负责跑进程拿 JSON，`to_dto` 负责把 `ProbeInfo` 翻成契约结构。
+//! 分层：`run` 只负责跑进程拿 JSON，`to_content` 负责把 `ProbeInfo` 翻成契约结构。
 //! 判型与选择器拼接都在纯函数里，便于单测；进程调用只有 `run` 一处。
 
 use std::{path::Path, time::Duration};
 
-use hdm_api_contract::{ProbeFormatDTO, ProbeKind, ProbeResultDTO, ProbeRoute};
+use hdm_api_contract::{DirectContent, MediaType, ProbeFormatDTO, YtdlpContent};
 use model_runtime::{parse_probe_json, probe_args, ProbeInfo};
 
 /// 解析是同步阻塞用户的：B 站单视频约 1s，慢站十几秒。30s 兜住，再长就该报错。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// 能直接走图片导入的后缀。命中就不跑 yt-dlp——它对图床经常直接失败，还慢。
-const IMAGE_EXT: [&str; 16] = [
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "avif", "heic", "heif", "ico",
-    "svg", "tga", "qoi", "hdr",
-];
 
 /// 音频后缀：`formats` 为空时靠它判「纯音频直链」。
 const AUDIO_EXT: [&str; 12] = [
     "mp3", "m4a", "aac", "flac", "wav", "opus", "ogg", "wma", "aiff", "aif", "weba", "oga",
 ];
 
-/// 图片地址判定。命中直接给 `route=import`，前端走同步导入。
+/// 视频文件后缀（仅用于直链媒体大类判定）。
+const VIDEO_EXT: [&str; 16] = [
+    "mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "3gp", "ogv", "asf", "m2ts", "mts", "vob",
+    "f4v", "wmv", "mpg",
+];
+
+/// 图片地址判定。
 pub fn looks_like_image(url: &str) -> bool {
     download::looks_like_image(url)
 }
 
-/// 通用文件直链判定。命中走 HTTP/aria2，不跑 yt-dlp（流媒体分片除外）。
+/// 通用文件直链判定（含图片）。命中走 HTTP/aria2，不跑 yt-dlp（流媒体分片除外）。
 pub fn looks_like_direct_file(url: &str) -> bool {
     download::looks_like_direct_file(url) && !download::looks_like_stream(url)
+}
+
+/// 后缀是否是图片（白名单只在 `download` 里维护一份）。
+pub fn is_image_ext(ext: &str) -> bool {
+    download::is_image_ext(ext)
+}
+
+/// 直链的媒体大类（展示用；响应 Content-Type 可判定时以响应为准）。
+pub fn media_type_of_url(url: &str) -> MediaType {
+    let ext = download::url_extension(url).unwrap_or_default();
+    if download::is_image_ext(&ext) {
+        MediaType::Image
+    } else if AUDIO_EXT.contains(&ext.as_str()) {
+        MediaType::Audio
+    } else if VIDEO_EXT.contains(&ext.as_str()) {
+        MediaType::Video
+    } else {
+        MediaType::Unknown
+    }
+}
+
+/// 直链（含图片）解析结果。`size` 由调用方 HEAD 得到（失败传 `None`）。
+///
+/// 判型与后缀都以响应 `Content-Type` 为准（`text/html` 不会走到这里）；
+/// 响应没给可用信息时再退回 URL 后缀。
+pub fn direct_content(url: &str, size: Option<u64>, content_type: Option<&str>) -> DirectContent {
+    let kind = download::classify_content_type(content_type);
+    let media_type = match kind {
+        download::ResponseKind::Image => MediaType::Image,
+        download::ResponseKind::Audio => MediaType::Audio,
+        download::ResponseKind::Video => MediaType::Video,
+        _ => media_type_of_url(url),
+    };
+
+    let ct_ext = download::extension_from_content_type(content_type);
+    let extension = ct_ext
+        .clone()
+        .or_else(|| download::url_extension(url).map(|ext| download::canonical_extension(&ext)));
+    let base = download::filename_hint(url, None);
+    let file_name = match &ct_ext {
+        Some(ext) => replace_extension(&base, ext),
+        None => base,
+    };
+
+    DirectContent {
+        url: url.to_string(),
+        canonical_url: url.to_string(),
+        file_name: if file_name.is_empty() || file_name == "_" {
+            "download.bin".to_string()
+        } else {
+            file_name
+        },
+        extension,
+        size,
+        media_type,
+    }
+}
+
+/// 用响应后缀替换文件名原有后缀（`x~q75.awebp` + `webp` → `x~q75.webp`）。
+fn replace_extension(name: &str, ext: &str) -> String {
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(name);
+    format!("{stem}.{ext}")
 }
 
 /// 跑一次解析。失败时返回一句可直接展示给用户的话。
@@ -86,37 +152,11 @@ fn describe_failure(stderr: &str) -> String {
         .unwrap_or_else(|| "这个地址解析不出媒体：可能不是视频页，或站点需要登录".to_string())
 }
 
-/// 图片直链的最小结果：没有格式列表，前端只显示标题与「导入」按钮。
-pub fn image_dto(url: &str, elapsed_ms: u64) -> ProbeResultDTO {
-    let name = url
-        .split(['?', '#'])
-        .next()
-        .and_then(|path| path.rsplit('/').next())
-        .filter(|segment| !segment.is_empty())
-        .unwrap_or(url);
-    ProbeResultDTO {
-        kind: ProbeKind::Image,
-        route: ProbeRoute::Import,
-        url: url.to_string(),
-        canonical_url: url.to_string(),
-        title: name.to_string(),
-        uploader: None,
-        duration_ms: None,
-        thumbnail_url: Some(url.to_string()),
-        provider: None,
-        is_playlist: false,
-        entry_count: 0,
-        formats: Vec::new(),
-        cached: false,
-        elapsed_ms,
-    }
-}
-
-/// `ProbeInfo` → 契约 DTO。
+/// `ProbeInfo` → 契约内容。
 ///
-/// `kind` / `route` 在这里一次性定好：前端只按 `route` 选通道，不再自己判类型，
+/// `media_type` 在这里一次性定好：前端只按类型展示，不再自己判类型，
 /// 否则判型逻辑会在两端各写一份，早晚漂移。
-pub fn to_dto(info: ProbeInfo, url: &str, elapsed_ms: u64, cached: bool) -> ProbeResultDTO {
+pub fn to_content(info: &ProbeInfo, url: &str, elapsed_ms: u64, cached: bool) -> YtdlpContent {
     let formats: Vec<ProbeFormatDTO> = info
         .formats
         .iter()
@@ -135,27 +175,20 @@ pub fn to_dto(info: ProbeInfo, url: &str, elapsed_ms: u64, cached: bool) -> Prob
         })
         .collect();
 
-    let kind = classify(&info, &formats);
-    let route = if kind == ProbeKind::Image {
-        ProbeRoute::Import
-    } else {
-        ProbeRoute::Collect
-    };
-
-    ProbeResultDTO {
-        kind,
-        route,
+    let media_type = classify(info, &formats);
+    YtdlpContent {
         url: url.to_string(),
         canonical_url: info.webpage_url.clone().unwrap_or_else(|| url.to_string()),
         title: if info.title.trim().is_empty() {
             url.to_string()
         } else {
-            info.title
+            info.title.clone()
         },
-        uploader: info.uploader,
+        uploader: info.uploader.clone(),
         duration_ms: info.duration_ms,
-        thumbnail_url: info.thumbnail_url,
+        thumbnail_url: info.thumbnail_url.clone(),
         provider: provider_of(info.extractor.as_deref()),
+        media_type,
         is_playlist: info.is_playlist,
         entry_count: info.entry_count,
         formats,
@@ -165,12 +198,9 @@ pub fn to_dto(info: ProbeInfo, url: &str, elapsed_ms: u64, cached: bool) -> Prob
 }
 
 /// 粗分类。顺序有讲究：**图片优先**——同一张图也可能被 yt-dlp 报成一条 video 格式。
-fn classify(info: &ProbeInfo, formats: &[ProbeFormatDTO]) -> ProbeKind {
-    if info.ext.as_deref().is_some_and(|ext| {
-        let ext = ext.to_ascii_lowercase();
-        IMAGE_EXT.contains(&ext.as_str())
-    }) {
-        return ProbeKind::Image;
+fn classify(info: &ProbeInfo, formats: &[ProbeFormatDTO]) -> MediaType {
+    if info.ext.as_deref().is_some_and(is_image_ext) {
+        return MediaType::Image;
     }
 
     if !formats.is_empty() {
@@ -183,16 +213,17 @@ fn classify(info: &ProbeInfo, formats: &[ProbeFormatDTO]) -> ProbeKind {
                 .unwrap_or(false)
         });
         return if only_audio {
-            ProbeKind::Audio
+            MediaType::Audio
         } else {
-            ProbeKind::Video
+            MediaType::Video
         };
     }
 
     match info.ext.as_deref().map(str::to_ascii_lowercase) {
-        Some(ext) if AUDIO_EXT.contains(&ext.as_str()) => ProbeKind::Audio,
-        Some(_) => ProbeKind::Video,
-        None => ProbeKind::Unknown,
+        Some(ext) if AUDIO_EXT.contains(&ext.as_str()) => MediaType::Audio,
+        Some(_) => MediaType::Video,
+        None if info.is_playlist => MediaType::Playlist,
+        None => MediaType::Unknown,
     }
 }
 
@@ -243,6 +274,7 @@ mod tests {
         assert!(looks_like_direct_file("https://cdn.example.com/a/file.PDF?x=1"));
         assert!(looks_like_direct_file("https://cdn.example.com/v/clip.mp4"));
         assert!(looks_like_direct_file("https://cdn.example.com/pkg.zip"));
+        assert!(looks_like_direct_file("https://cdn.example.com/pic/a.jpg"));
         assert!(!looks_like_direct_file("https://www.bilibili.com/video/BV1xx"));
         assert!(!looks_like_direct_file("https://example.com/page?file=a.pdf"));
     }
@@ -258,12 +290,11 @@ mod tests {
             ],
             ..Default::default()
         };
-        let dto = to_dto(info, "https://a.com/v", 0, false);
-        assert_eq!(dto.kind, ProbeKind::Video);
-        assert_eq!(dto.route, ProbeRoute::Collect);
-        assert_eq!(dto.formats[0].selector, "137+ba");
-        assert_eq!(dto.formats[1].selector, "18");
-        assert_eq!(dto.formats[2].selector, "140");
+        let content = to_content(&info, "https://a.com/v", 0, false);
+        assert_eq!(content.media_type, MediaType::Video);
+        assert_eq!(content.formats[0].selector, "137+ba");
+        assert_eq!(content.formats[1].selector, "18");
+        assert_eq!(content.formats[2].selector, "140");
     }
 
     #[test]
@@ -273,17 +304,47 @@ mod tests {
             formats: vec![format("140", None, "none", "mp4a")],
             ..Default::default()
         };
-        let dto = to_dto(info, "https://a.com/a", 0, false);
-        assert_eq!(dto.kind, ProbeKind::Audio);
-        assert_eq!(dto.formats[0].label, "仅音频 · mp4");
+        let content = to_content(&info, "https://a.com/a", 0, false);
+        assert_eq!(content.media_type, MediaType::Audio);
+        assert_eq!(content.formats[0].label, "仅音频 · mp4");
     }
 
     #[test]
-    fn image_dto_routes_to_import() {
-        let dto = image_dto("https://a.com/pic/cover.jpg?x=1", 0);
-        assert_eq!(dto.kind, ProbeKind::Image);
-        assert_eq!(dto.route, ProbeRoute::Import);
-        assert_eq!(dto.title, "cover.jpg");
+    fn direct_content_infers_name_and_media_type() {
+        let content = direct_content("https://a.com/pic/cover.jpg?x=1", Some(1024), None);
+        assert_eq!(content.file_name, "cover.jpg");
+        assert_eq!(content.extension.as_deref(), Some("jpg"));
+        assert_eq!(content.media_type, MediaType::Image);
+        assert_eq!(content.size, Some(1024));
+        assert_eq!(content.url, content.canonical_url);
+    }
+
+    #[test]
+    fn direct_content_prefers_response_content_type() {
+        // 字节图床的 `.awebp` 后缀不在白名单，但响应是 image/webp
+        let content = direct_content(
+            "https://p9-xtjj-sign.byteimg.com/x~tplv-abc:q75.awebp?rk3s=1",
+            Some(4096),
+            Some("image/webp"),
+        );
+        assert_eq!(content.extension.as_deref(), Some("webp"));
+        assert!(content.file_name.ends_with(".webp"));
+        assert_eq!(content.media_type, MediaType::Image);
+
+        // 响应类型覆盖后缀冲突：`.bin` 实际是音频
+        let audio = direct_content(
+            "https://cdn.example.com/track.bin",
+            None,
+            Some("audio/mpeg; charset=binary"),
+        );
+        assert_eq!(audio.extension.as_deref(), Some("mp3"));
+        assert_eq!(audio.file_name, "track.mp3");
+        assert_eq!(audio.media_type, MediaType::Audio);
+
+        // 无响应类型时退回 URL 后缀
+        let fallback = direct_content("https://cdn.example.com/v/clip.mp4", None, None);
+        assert_eq!(fallback.extension.as_deref(), Some("mp4"));
+        assert_eq!(fallback.media_type, MediaType::Video);
     }
 
     #[test]

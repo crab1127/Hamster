@@ -4,15 +4,21 @@ import { fileNameOf } from "@/shared/media";
 import type { MediaItem } from "@/shared/media";
 import { runImportQueue } from "@/shared/importer";
 import type { ImportJob, ImportState } from "@/shared/importer";
-import type { ApiReply, CollectTaskView, ImportUrlResult, RecentItem } from "@/shared/messages";
+import type {
+  ApiReply,
+  CollectCreateRequest,
+  CollectTaskView,
+  ImportUrlResult,
+  RecentItem,
+} from "@/shared/messages";
 
 /**
  * 侧栏的入库编排（迭代 20 批次 5 / D-071）。
  *
  * 两路分开，但共用一份「选中集合」：
  * - 图片 → `POST /api/import/url`，并发 3 队列，每条一个状态机（shared/importer.ts）
- * - 音视频 → `POST /api/collect/tasks`（yt-dlp），建完任务轮询 `GET /api/collect/tasks`
- *   更新进度。视频页常是 `blob:` 流，所以另有「采集本页」用页面地址建一个任务。
+ * - 音视频 / 页面 → `POST /api/collect/tasks`（新契约 `{kind, selection}`），
+ *   建完任务轮询 `GET /api/collect/tasks` 更新进度。
  *
  * 状态都按 `scopeKey`（标签页 + URL + 刷新序号）隔离：换页 / 刷新后勾选与
  * 已完成状态自动归零，避免上一页的「已入库」贴到这一页的同名资源上。
@@ -37,6 +43,16 @@ const POLL_MS = 2_000;
 interface Scoped<T> {
   key: string;
   value: T;
+}
+
+/** 建任务时顺带写入「最近入库」的展示信息。 */
+export interface CollectMeta {
+  label: string;
+  recentKind: RecentItem["kind"];
+}
+
+function requestUrl(request: CollectCreateRequest): string {
+  return request.kind === "torrent" ? request.selection.token : request.selection.url;
 }
 
 export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) {
@@ -137,28 +153,19 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
     [],
   );
 
-  /** 建一个采集任务并纳入轮询。 */
+  /** 建一个采集任务（新契约 `{kind, selection}`）并纳入轮询。 */
   const startCollect = useCallback(
-    async (
-      url: string,
-      kind: "video" | "audio" | "page",
-      label: string,
-      formatId?: string,
-    ) => {
+    async (request: CollectCreateRequest, meta: CollectMeta) => {
+      const url = requestUrl(request);
       setCreating(true);
       try {
-        const reply = await requestCollectCreate({
-          url,
-          title: kind === "page" ? pageTitle || undefined : label,
-          // 解析面板选中的格式（`137+ba` 这种）。服务端会再洗一遍才拼进 `-f`。
-          format_id: formatId,
-        });
+        const reply = await requestCollectCreate(request);
         if (!reply.ok) {
           // 建任务失败也记一条，侧栏重开时能看到原因。
           pushRecentItem({
-            key: `${kind}|${url}`,
-            kind: kind === "page" ? "page" : kind,
-            label,
+            key: `${meta.recentKind}|${url}`,
+            kind: meta.recentKind,
+            label: meta.label,
             url,
             status: "error",
             detail: `${reply.code}: ${reply.message}`,
@@ -170,9 +177,9 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
         taskIdsRef.current.add(task.id);
         setTasks((prev) => [task, ...prev.filter((entry) => entry.id !== task.id)]);
         pushRecentItem({
-          key: `${kind}|${url}`,
-          kind: kind === "page" ? "page" : kind,
-          label,
+          key: `${meta.recentKind}|${url}`,
+          kind: meta.recentKind,
+          label: meta.label,
           url,
           status: "collecting",
           detail: task.id,
@@ -182,13 +189,13 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
         setCreating(false);
       }
     },
-    [pageTitle],
+    [],
   );
 
   /**
    * 入库选中项。
    *
-   * 图片走并发 3 队列；音视频去重后逐个建 collect 任务（直链可采）。
+   * 图片走并发 3 队列；音视频去重后逐个建 direct 任务（嗅探到的是直链资源）。
    * 已完成（done/deduped）的条目不再重发，但失败项可以重新勾选重试。
    */
   const importSelected = useCallback(
@@ -233,7 +240,17 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
               continue;
             }
             seen.add(item.url);
-            await startCollect(item.url, kind, item.label);
+            await startCollect(
+              {
+                kind: "direct",
+                selection: {
+                  url: item.url,
+                  referer: pageUrl || undefined,
+                  file_name: fileNameOf(item.url),
+                },
+              },
+              { label: item.label || fileNameOf(item.url), recentKind: kind },
+            );
           }
         }
       } finally {
@@ -249,33 +266,14 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
     if (!pageUrl) {
       return;
     }
-    void startCollect(pageUrl, "page", pageTitle || fileNameOf(pageUrl));
+    void startCollect(
+      {
+        kind: "ytdlp",
+        selection: { url: pageUrl, title: pageTitle || undefined },
+      },
+      { label: pageTitle || fileNameOf(pageUrl), recentKind: "page" },
+    );
   }, [pageUrl, pageTitle, startCollect]);
-
-  /**
-   * 解析面板里「下载」一个图片直链：走同步 import，不建 yt-dlp 任务。
-   *
-   * `referer` 用解析时的页面地址——很多图床没有 Referer 就 403，
-   * 而用户拖进来的链接正是从那个页面复制的。
-   */
-  const importDirect = useCallback(
-    async (url: string, label: string, referer?: string) => {
-      setCreating(true);
-      try {
-        return await sendImport({
-          id: `probe|${url}`,
-          url,
-          fileName: fileNameOf(url),
-          referer,
-          requestUrl: url,
-          label,
-        });
-      } finally {
-        setCreating(false);
-      }
-    },
-    [sendImport],
-  );
 
   // 只在「还有非终态任务」时开轮询；派生布尔做依赖，避免 tasks 一变就重建定时器。
   const hasActive = useMemo(() => tasks.some((task) => !isTerminal(task)), [tasks]);
@@ -318,6 +316,5 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
     importSelected,
     collectPage,
     startCollect,
-    importDirect,
   };
 }

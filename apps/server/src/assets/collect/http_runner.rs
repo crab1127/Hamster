@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use download::{filename_hint, BROWSER_USER_AGENT};
+use download::BROWSER_USER_AGENT;
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::{task, CollectService};
@@ -27,7 +27,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         return;
     }
 
-    let out_name = filename_hint(&row.url, row.title.as_deref());
+    let out_name = task::output_name(&row);
     let referer = svc.referer_of(&row.id);
     svc.set_state(&row.id, task::STATE_DOWNLOADING).await;
 

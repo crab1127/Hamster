@@ -821,6 +821,8 @@ export interface DownloadTaskDTO {
   id: string;
   /** 目标资源库 */
   library_id: string;
+  /** 任务类型：direct / ytdlp / gallery_dl / torrent */
+  kind: string;
   source: string;
   provider?: string;
   video_id?: string;
@@ -830,8 +832,14 @@ export interface DownloadTaskDTO {
   duration_ms?: number;
   thumbnail_url?: string;
   quality: string;
-  /** `ytdlp`（默认）或 `aria2`（迭代 30） */
+  /** `ytdlp`（默认）/ `aria2` / `gallerydl` / `http` */
   engine?: string;
+  /** 用户指定的输出文件名（不含目录） */
+  file_name?: string | null;
+  /** 用户指定的文件类型分类 */
+  file_type?: string | null;
+  /** 用户指定的后缀名（不带点） */
+  extension?: string | null;
   state: DownloadState;
   progress: number;
   bytes_downloaded: number;
@@ -846,60 +854,28 @@ export interface DownloadTaskDTO {
   finished_at?: string;
 }
 
-export interface CreateDownloadRequest {
-  /** 目标库；缺省用默认采集库 */
-  library_id?: string;
-  url?: string;
-  video_id?: string;
-  provider?: string;
-  title?: string;
-  uploader?: string;
-  duration_ms?: number;
-  thumbnail_url?: string;
-  quality?: string;
-  /** probe 返回的格式选择器（如 `137+ba`）；图集整集用 `count:N` */
-  format_id?: string;
-  /** ytdlp / aria2 / gallerydl / http / auto */
-  engine?: string;
-  /** 防盗链 Referer（页面 URL） */
-  referer?: string;
-  /** 嗅探提示：img / video / audio */
-  hint?: string;
-}
+// ============ 采集解析 / 建任务契约 ============
 
-export interface ResolveDownloadRequest {
-  /** 目标库；缺省用默认采集库 */
-  library_id?: string;
+/** 任务类型（可扩展）；本期实现 direct / ytdlp / gallery_dl / torrent。 */
+export type CollectKind =
+  | "direct"
+  | "ytdlp"
+  | "gallery_dl"
+  | "torrent"
+  | "magnet"
+  | "stream"
+  | "playlist"
+  | "custom";
+
+export type MediaType = "video" | "audio" | "image" | "playlist" | "unknown";
+
+export interface DirectContent {
   url: string;
-  quality?: string;
-}
-
-export interface ResolveDownloadResponse {
-  status: string;
-  message?: string | null;
-  engine?: string | null;
-  tasks: DownloadTaskDTO[];
-  asset_id?: string | null;
-  /** status=ready 时返回，供选择格式 / 图集项 */
-  probe?: ProbeResultDTO | null;
-}
-
-export interface CreateDirectDownloadsRequest {
-  /** 目标库；缺省用默认采集库 */
-  library_id?: string;
-  urls: string[];
-}
-
-export interface SkippedDownloadDTO {
-  url: string;
-  reason: string;
-  asset_id?: string | null;
-  task_id?: string | null;
-}
-
-export interface CreateDirectDownloadsResponse {
-  tasks: DownloadTaskDTO[];
-  skipped: SkippedDownloadDTO[];
+  canonical_url: string;
+  file_name: string;
+  extension?: string | null;
+  size?: number | null;
+  media_type: MediaType;
 }
 
 export interface ProbeFormatDTO {
@@ -915,9 +891,7 @@ export interface ProbeFormatDTO {
   label: string;
 }
 
-export interface ProbeResultDTO {
-  kind: string;
-  route: "import" | "collect" | string;
+export interface YtdlpContent {
   url: string;
   canonical_url: string;
   title: string;
@@ -925,12 +899,95 @@ export interface ProbeResultDTO {
   duration_ms?: number | null;
   thumbnail_url?: string | null;
   provider?: string | null;
+  media_type: MediaType;
   is_playlist?: boolean;
   entry_count?: number;
   formats: ProbeFormatDTO[];
   cached?: boolean;
   elapsed_ms?: number;
 }
+
+export interface GalleryItemDTO {
+  index: number;
+  url: string;
+  file_name: string;
+  extension?: string | null;
+}
+
+export interface GalleryDlContent {
+  url: string;
+  title: string;
+  entry_count: number;
+  items: GalleryItemDTO[];
+}
+
+export interface TorrentFileDTO {
+  index: number;
+  path: string;
+  size: number;
+}
+
+export interface TorrentContent {
+  token: string;
+  name: string;
+  total_size: number;
+  files: TorrentFileDTO[];
+  expires_at: string;
+}
+
+/** `POST /api/collect/probe` 响应：`{ kind, content }`。 */
+export type ProbeResponseDTO =
+  | { kind: "direct"; content: DirectContent }
+  | { kind: "ytdlp"; content: YtdlpContent }
+  | { kind: "gallery_dl"; content: GalleryDlContent }
+  | { kind: "torrent"; content: TorrentContent };
+
+/** 建任务公共可选项。 */
+export interface TaskOptions {
+  /** 目标库；缺省用默认采集库 */
+  library_id?: string;
+  /** 下载后的文件名（不含目录；后缀可省） */
+  file_name?: string;
+  /** 文件类型分类（自由文本，如 video / audio / image） */
+  file_type?: string;
+  /** 文件后缀名（不带点，如 mp4） */
+  extension?: string;
+}
+
+export interface DirectSelection extends TaskOptions {
+  url: string;
+  referer?: string;
+}
+
+export interface YtdlpSelection extends TaskOptions {
+  url: string;
+  quality?: string;
+  /** 解析返回的格式选择器（如 `137+ba`）；为空则按 quality 走 */
+  format_id?: string;
+  title?: string;
+  uploader?: string;
+  duration_ms?: number;
+  thumbnail_url?: string;
+  provider?: string;
+}
+
+export interface GalleryDlSelection extends TaskOptions {
+  url: string;
+  title?: string;
+}
+
+export interface TorrentSelection extends TaskOptions {
+  token: string;
+  /** 只下载这些文件序号（1 起）；缺省全部 */
+  files?: number[];
+}
+
+/** `POST /api/collect/tasks` 请求体：`{ kind, selection }`。 */
+export type CreateTaskRequest =
+  | { kind: "direct"; selection: DirectSelection }
+  | { kind: "ytdlp"; selection: YtdlpSelection }
+  | { kind: "gallery_dl"; selection: GalleryDlSelection }
+  | { kind: "torrent"; selection: TorrentSelection };
 
 export interface ProbeRequest {
   url: string;

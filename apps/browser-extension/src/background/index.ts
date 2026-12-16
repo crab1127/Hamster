@@ -16,7 +16,7 @@ import type {
   ImportUrlResult,
   NetworkReply,
   ProbeReply,
-  ProbeResult,
+  ProbeResponse,
   RecentItem,
   RecentReply,
 } from "@/shared/messages";
@@ -150,7 +150,8 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
 
   if (type === MESSAGE.collectCreate) {
     const request = message.collect;
-    if (!request?.url) {
+    const selection = request?.selection as { url?: unknown; token?: unknown } | undefined;
+    if (!request?.kind || !selection || (request.kind === "torrent" ? !selection.token : !selection.url)) {
       sendResponse({
         ok: false,
         code: "INVALID_REQUEST",
@@ -187,7 +188,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
     }
     probeUrl(request)
       .then((reply): ProbeReply => reply)
-      .catch((error: unknown): ApiReply<ProbeResult> => offline<ProbeResult>(error))
+      .catch((error: unknown): ApiReply<ProbeResponse> => offline<ProbeResponse>(error))
       .then(sendResponse);
     return true;
   }

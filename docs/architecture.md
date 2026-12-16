@@ -81,7 +81,7 @@ apps/browser-extension              apps/mcp (hdm-mcp)
 
 HTTP 路由约定（见 `router.rs` 的 `rewire_library`）：
 
-- **全局接口**（无库前缀）：`/api/libraries`、`/api/models`、`/api/tools`、`/api/collect*`、`/api/tasks`、`/api/downloads`…
+- **全局接口**（无库前缀）：`/api/libraries`、`/api/models`、`/api/tools`、`/api/collect*`、`/api/tasks`…
 - **库接口**：`/{library_id}/api/...` 被改写为 `/api/...` 并注入 `LibraryContext`
 - **裸 `/api/...`**：落到「默认库」（`app_settings` 里的 `collect.default_library_id`），供扩展等无库上下文的客户端使用
 

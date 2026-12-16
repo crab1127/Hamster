@@ -254,8 +254,9 @@ pub fn search_args(provider: Provider, keyword: &str, limit: u32) -> Vec<String>
 
 /// 下载参数。
 ///
-/// `output_dir` 由调用方决定；输出模板固定为标题优先（见
-/// [`crate::filename::YTDLP_OUTPUT_TEMPLATE`]），不接受用户自定义模板，
+/// `output_dir` 由调用方决定；输出模板默认标题优先（见
+/// [`crate::filename::YTDLP_OUTPUT_TEMPLATE`]）；`output_template` 只在用户显式
+/// 指定文件名时传入，必须是**不含目录**的相对文件名模板（如 `我的视频.%(ext)s`），
 /// 避免 `../` 把文件写到下载目录之外。
 pub fn download_args(
     url: &str,
@@ -265,6 +266,8 @@ pub fn download_args(
     subtitle_dir: Option<&std::path::Path>,
     // probe 给的选择器（可能形如 `137+ba`）；给了就覆盖 `quality` 的 4 档。
     format_id: Option<&str>,
+    // 用户自定义输出模板（相对文件名）；缺省用标题模板。
+    output_template: Option<&str>,
 ) -> Vec<String> {
     // 选择器后面仍挂 `/bv*+ba/b` 兜底：probe 时能下的格式，到下载时可能已经过期
     // （B 站链接有签名有效期），宁可降档下成功，也不要直接失败。
@@ -328,7 +331,11 @@ pub fn download_args(
         output_dir.to_string_lossy().replace('\\', "/")
     ));
     args.push("-o".to_string());
-    args.push(crate::filename::YTDLP_OUTPUT_TEMPLATE.to_string());
+    args.push(
+        output_template
+            .unwrap_or(crate::filename::YTDLP_OUTPUT_TEMPLATE)
+            .to_string(),
+    );
     args.push(url.to_string());
     args
 }
@@ -834,6 +841,7 @@ mod tests {
             Some(std::path::Path::new("C:/ffmpeg/bin")),
             Some(std::path::Path::new("C:/tmp/subs")),
             None,
+            None,
         );
         assert!(video.windows(2).any(|w| w[0] == "-f" && w[1].contains("height<=720")));
         assert!(video
@@ -869,7 +877,7 @@ mod tests {
             "需要 after_video 完成行兜底"
         );
 
-        let audio = download_args("https://example.com/x", Quality::Audio, dir, None, None, None);
+        let audio = download_args("https://example.com/x", Quality::Audio, dir, None, None, None, None);
         assert!(audio.iter().any(|a| a == "--extract-audio"));
         assert!(audio.windows(2).any(|w| w[0] == "--audio-format" && w[1] == "mp3"));
         assert!(!audio.iter().any(|a| a == "--merge-output-format"));
@@ -890,6 +898,7 @@ mod tests {
             dir,
             Some(std::path::Path::new("C:/ffmpeg/bin")),
             Some(subs),
+            None,
             None,
         );
         assert!(args.iter().any(|a| a == "--write-subs"));
@@ -920,6 +929,7 @@ mod tests {
             std::path::Path::new("C:/tmp/dl"),
             None,
             Some(std::path::Path::new("C:/tmp/subs")),
+            None,
             None,
         );
         assert!(!args.iter().any(|a| a == "--convert-subs"));
@@ -1114,9 +1124,26 @@ mod tests {
             None,
             None,
             Some("137+ba"),
+            None,
         );
         assert!(args
             .windows(2)
             .any(|w| w[0] == "-f" && w[1] == "137+ba/bv*+ba/b"));
+    }
+
+    #[test]
+    fn download_args_can_use_custom_output_template() {
+        let args = download_args(
+            "https://example.com/a.mp4",
+            Quality::Best,
+            std::path::Path::new("C:/tmp/dl"),
+            None,
+            None,
+            None,
+            Some("我的视频.%(ext)s"),
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-o" && w[1] == "我的视频.%(ext)s"));
     }
 }

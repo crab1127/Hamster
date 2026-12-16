@@ -103,7 +103,7 @@ const ext: ResourceNode = {
   background: {
     missingTabId: "缺少标签页 ID",
     missingImageUrl: "缺少图片地址",
-    missingCollectUrl: "缺少采集地址",
+    missingCollectUrl: "缺少采集任务参数",
     missingProbeUrl: "缺少要解析的链接",
   },
 };

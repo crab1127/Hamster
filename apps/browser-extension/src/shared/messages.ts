@@ -116,20 +116,96 @@ export type ApiReply<T> =
 
 export type ImportReply = ApiReply<ImportUrlResult>;
 
-/** `POST /api/collect/tasks` 请求体，只用到契约 `CreateDownloadRequest` 的这几个字段。 */
-export interface CollectCreateRequest {
+// ============ 采集解析 / 建任务（与 crates/api-contract/src/collect.rs 对齐）============
+
+/** 任务类型（可扩展）；本期实现 direct / ytdlp / gallery_dl / torrent。 */
+export type CollectKind =
+  | "direct"
+  | "ytdlp"
+  | "gallery_dl"
+  | "torrent"
+  | "magnet"
+  | "stream"
+  | "playlist"
+  | "custom";
+
+export type MediaType = "video" | "audio" | "image" | "playlist" | "unknown";
+
+export interface DirectContent {
   url: string;
-  title?: string;
-  thumbnail_url?: string;
-  quality?: string;
-  /**
-   * 解析结果里选中的格式选择器（可能形如 `137+ba`，见 `ProbeFormatDTO.selector`）。
-   * 服务端会先用白名单洗一遍再拼进 `yt-dlp -f`；不传则按 `quality` 走默认。
-   */
-  format_id?: string;
+  canonical_url: string;
+  file_name: string;
+  extension?: string | null;
+  size?: number | null;
+  media_type: MediaType;
 }
 
-// ============ 链接解析（迭代 23 / D-079）============
+/** 一个可选格式（契约 `ProbeFormatDTO`）。字段都可能缺：直链 / HLS 常常只有 ext 与 protocol。 */
+export interface ProbeFormat {
+  format_id: string;
+  /** 真正传给下载接口的值：纯视频轨已拼成 `137+ba`，原样透传。 */
+  selector: string;
+  ext?: string | null;
+  height?: number | null;
+  fps?: number | null;
+  vcodec?: string | null;
+  acodec?: string | null;
+  filesize?: number | null;
+  protocol?: string | null;
+  /** 服务端拼好的展示标签（`1080p · mp4 · 42.1 MB`），前端不必再拼。 */
+  label: string;
+}
+
+export interface YtdlpContent {
+  url: string;
+  canonical_url: string;
+  title: string;
+  uploader?: string | null;
+  duration_ms?: number | null;
+  thumbnail_url?: string | null;
+  provider?: string | null;
+  media_type: MediaType;
+  is_playlist?: boolean;
+  entry_count?: number;
+  formats: ProbeFormat[];
+  cached?: boolean;
+  elapsed_ms?: number;
+}
+
+export interface GalleryItem {
+  index: number;
+  url: string;
+  file_name: string;
+  extension?: string | null;
+}
+
+export interface GalleryDlContent {
+  url: string;
+  title: string;
+  entry_count: number;
+  items: GalleryItem[];
+}
+
+export interface TorrentFile {
+  index: number;
+  path: string;
+  size: number;
+}
+
+export interface TorrentContent {
+  token: string;
+  name: string;
+  total_size: number;
+  files: TorrentFile[];
+  expires_at: string;
+}
+
+/** `POST /api/collect/probe` 响应：`{ kind, content }`。 */
+export type ProbeResponse =
+  | { kind: "direct"; content: DirectContent }
+  | { kind: "ytdlp"; content: YtdlpContent }
+  | { kind: "gallery_dl"; content: GalleryDlContent }
+  | { kind: "torrent"; content: TorrentContent };
 
 /** `POST /api/collect/probe` 请求体（契约 `ProbeRequest`）。 */
 export interface ProbeRequest {
@@ -139,46 +215,53 @@ export interface ProbeRequest {
   user_agent?: string;
 }
 
-export type ProbeKind = "video" | "audio" | "image" | "playlist" | "unknown";
-
-/** 前端只按 `route` 选通道，不再自己判类型（判型逻辑只在服务端有一份）。 */
-export type ProbeRoute = "import" | "collect";
-
-/** 一个可选格式（契约 `ProbeFormatDTO`）。字段都可能缺：直链 / HLS 常常只有 ext 与 protocol。 */
-export interface ProbeFormat {
-  format_id: string;
-  /** 真正传给下载接口的值：纯视频轨已拼成 `137+ba`，原样透传。 */
-  selector: string;
-  ext: string | null;
-  height: number | null;
-  fps: number | null;
-  vcodec: string | null;
-  acodec: string | null;
-  filesize: number | null;
-  protocol: string | null;
-  /** 服务端拼好的展示标签（`1080p · mp4 · 42.1 MB`），前端不必再拼。 */
-  label: string;
+/** 建任务公共可选项。 */
+export interface TaskOptions {
+  library_id?: string;
+  /** 下载后的文件名（不含目录；后缀可省）。 */
+  file_name?: string;
+  /** 文件类型分类（自由文本，如 video / audio / image）。 */
+  file_type?: string;
+  /** 文件后缀名（不带点，如 mp4）。 */
+  extension?: string;
 }
 
-export interface ProbeResult {
-  kind: ProbeKind;
-  route: ProbeRoute;
+export interface DirectSelection extends TaskOptions {
   url: string;
-  canonical_url: string;
-  title: string;
-  uploader: string | null;
-  duration_ms: number | null;
-  thumbnail_url: string | null;
-  provider: string | null;
-  is_playlist: boolean;
-  entry_count: number;
-  formats: ProbeFormat[];
-  /** 命中 5 分钟缓存时为 true（此时 `elapsed_ms` 为 0）。 */
-  cached: boolean;
-  elapsed_ms: number;
+  referer?: string;
 }
 
-export type ProbeReply = ApiReply<ProbeResult>;
+export interface YtdlpSelection extends TaskOptions {
+  url: string;
+  quality?: string;
+  /** 解析返回的格式选择器（如 `137+ba`）；为空则按 quality 走。 */
+  format_id?: string;
+  title?: string;
+  uploader?: string;
+  duration_ms?: number;
+  thumbnail_url?: string;
+  provider?: string;
+}
+
+export interface GalleryDlSelection extends TaskOptions {
+  url: string;
+  title?: string;
+}
+
+export interface TorrentSelection extends TaskOptions {
+  token: string;
+  /** 只下载这些文件序号（1 起）；缺省全部。 */
+  files?: number[];
+}
+
+/** `POST /api/collect/tasks` 请求体：`{ kind, selection }`。 */
+export type CollectCreateRequest =
+  | { kind: "direct"; selection: DirectSelection }
+  | { kind: "ytdlp"; selection: YtdlpSelection }
+  | { kind: "gallery_dl"; selection: GalleryDlSelection }
+  | { kind: "torrent"; selection: TorrentSelection };
+
+export type ProbeReply = ApiReply<ProbeResponse>;
 
 /** 采集任务在扩展侧需要的字段（`DownloadTaskDTO` 的子集，snake_case）。 */
 export interface CollectTaskView {

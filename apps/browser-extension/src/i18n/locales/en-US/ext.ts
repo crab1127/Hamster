@@ -111,7 +111,7 @@ const ext: ResourceNode = {
   background: {
     missingTabId: "Missing tab ID",
     missingImageUrl: "Missing image URL",
-    missingCollectUrl: "Missing collection URL",
+    missingCollectUrl: "Missing collection task parameters",
     missingProbeUrl: "Missing URL to resolve",
   },
 };

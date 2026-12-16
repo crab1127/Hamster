@@ -5,18 +5,15 @@ import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@/lib/env";
-import { collectApi, importApi } from "@/api/assets";
-import type { ProbeResultDTO } from "@/api/types";
+import { collectApi } from "@/api/assets";
+import type { CreateTaskRequest, ProbeResponseDTO } from "@/api/types";
 
 interface SniffIngestRequest {
   label: string;
+  /** 状态回填用的 URL（与页内卡片 key 对应）。 */
   url: string;
-  type: string;
-  name?: string;
-  pageUrl?: string;
-  formatId?: string;
-  thumbnailUrl?: string;
-  probeRoute?: string;
+  /** 新契约建任务请求（页内直接拼好，主窗只负责提交）。 */
+  request: CreateTaskRequest;
 }
 
 interface SniffProbeRequest {
@@ -26,37 +23,16 @@ interface SniffProbeRequest {
 }
 
 async function ingest(req: SniffIngestRequest): Promise<{ ok: boolean; message: string }> {
-  const kind = (req.type || "").toLowerCase();
-  const route = (req.probeRoute || "").toLowerCase();
   try {
-    // 图片 / probe 的 import 路由：同步 HTTP 入库
-    if (kind === "img" || kind === "image" || route === "import") {
-      const res = await importApi.fromUrl({
-        url: req.url,
-        referer: req.pageUrl,
-        file_name: req.name,
-      });
-      return {
-        ok: true,
-        message: res.deduped ? translate("已在库中") : translate("已入库"),
-      };
-    }
-
-    // 解析结果带 formatId → yt-dlp；嗅探音视频直链 → auto（HTTP/aria2）
-    const hasFormat = Boolean(req.formatId?.trim());
-    const engine = hasFormat ? "ytdlp" : "auto";
-    await collectApi.create({
-      url: req.url,
-      title: req.name,
-      thumbnail_url: req.thumbnailUrl,
-      format_id: req.formatId,
-      engine,
-      referer: req.pageUrl,
-      hint: kind === "video" || kind === "audio" ? kind : undefined,
-    });
+    await collectApi.create(req.request);
     return {
       ok: true,
-      message: hasFormat ? translate("已加入 yt-dlp 下载") : translate("已加入下载队列"),
+      message:
+        req.request.kind === "ytdlp"
+          ? translate("已加入 yt-dlp 下载")
+          : req.request.kind === "gallery_dl"
+            ? translate("已加入图集下载")
+            : translate("已加入下载队列"),
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -73,7 +49,7 @@ function probeReplyScript(
   url: string,
   ok: boolean,
   message: string,
-  result: ProbeResultDTO | null,
+  result: ProbeResponseDTO | null,
 ): string {
   const payload = JSON.stringify({ url, ok, message, result });
   return `try{window.__HDM_SNIFF_PROBE_RESULT__&&window.__HDM_SNIFF_PROBE_RESULT__(${payload})}catch(e){}`;

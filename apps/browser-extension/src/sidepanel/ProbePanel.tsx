@@ -16,7 +16,12 @@ import {
 } from "lucide-react";
 import { requestProbe } from "@/shared/client";
 import { formatDuration, hostOf } from "@/shared/media";
-import type { ProbeFormat, ProbeResult } from "@/shared/messages";
+import type {
+  CollectCreateRequest,
+  ProbeFormat,
+  ProbeResponse,
+  RecentItem,
+} from "@/shared/messages";
 
 /**
  * 链接解析面板（迭代 23 / D-079）。
@@ -71,8 +76,99 @@ function isAudioOnly(format: ProbeFormat): boolean {
 }
 
 /** 默认选最高画质；纯音频排在后面，用户要的话自己点。 */
-function bestSelector(result: ProbeResult): string {
-  return sortFormats(result.formats)[0]?.selector ?? "";
+function bestSelector(result: ProbeResponse): string {
+  if (result.kind !== "ytdlp") {
+    return "";
+  }
+  return sortFormats(result.content.formats)[0]?.selector ?? "";
+}
+
+function probeTitle(result: ProbeResponse, fallback: string): string {
+  switch (result.kind) {
+    case "direct":
+      return result.content.file_name || fallback;
+    case "ytdlp":
+      return result.content.title || fallback;
+    case "gallery_dl":
+      return result.content.title || fallback;
+    case "torrent":
+      return result.content.name || fallback;
+  }
+}
+
+function probeThumb(result: ProbeResponse | null): string | null {
+  return result?.kind === "ytdlp" ? (result.content.thumbnail_url ?? null) : null;
+}
+
+function probeFormats(result: ProbeResponse): ProbeFormat[] {
+  return result.kind === "ytdlp" ? result.content.formats : [];
+}
+
+function probeRecentKind(result: ProbeResponse): RecentItem["kind"] {
+  if (result.kind === "gallery_dl") {
+    return "image";
+  }
+  if (result.kind === "ytdlp") {
+    return result.content.media_type === "audio" ? "audio" : "video";
+  }
+  if (result.kind === "direct") {
+    return result.content.media_type === "image"
+      ? "image"
+      : result.content.media_type === "audio"
+        ? "audio"
+        : "video";
+  }
+  return "page";
+}
+
+/** 解析结果 → 建任务请求；无法直接建任务（如种子需上传文件）时返回 null。 */
+function probeTaskRequest(
+  result: ProbeResponse,
+  selector: string,
+  referer?: string,
+): CollectCreateRequest | null {
+  switch (result.kind) {
+    case "direct": {
+      const content = result.content;
+      return {
+        kind: "direct",
+        selection: {
+          url: content.canonical_url || content.url,
+          referer,
+          file_name: content.file_name || undefined,
+          file_type: content.media_type !== "unknown" ? content.media_type : undefined,
+          extension: content.extension || undefined,
+        },
+      };
+    }
+    case "ytdlp": {
+      const content = result.content;
+      return {
+        kind: "ytdlp",
+        selection: {
+          url: content.canonical_url || content.url,
+          format_id: selector || undefined,
+          title: content.title || undefined,
+          uploader: content.uploader ?? undefined,
+          duration_ms: content.duration_ms ?? undefined,
+          thumbnail_url: content.thumbnail_url ?? undefined,
+          provider: content.provider ?? undefined,
+        },
+      };
+    }
+    case "gallery_dl": {
+      const content = result.content;
+      return {
+        kind: "gallery_dl",
+        selection: {
+          url: content.url,
+          title: content.title || undefined,
+        },
+      };
+    }
+    case "torrent":
+      return null;
+  }
 }
 
 /** 一条解析记录。`url` 即主键：同一地址重复解析只刷新这一条，不堆重复项。 */
@@ -83,7 +179,7 @@ interface ProbeEntry {
   /** 同一地址连续解析两次时，用来丢掉先回来的那次。 */
   seq: number;
   state: "pending" | "ok" | "error";
-  result: ProbeResult | null;
+  result: ProbeResponse | null;
   error: string | null;
   selector: string;
   at: number;
@@ -130,15 +226,13 @@ interface ProbePanelProps {
   /** 当前标签页地址：作为「解析本页」的入口，也是解析时的 Referer 兜底。 */
   pageUrl: string;
   pageTitle: string;
-  /** 建 yt-dlp 采集任务（音视频 / 播放列表）。 */
-  onCollect: (url: string, kind: "video" | "audio", label: string, selector?: string) => void;
-  /** 图片直链走同步 import。 */
-  onImportImage: (url: string, label: string, referer?: string) => void;
+  /** 按解析结果组装好的建任务请求（`{kind, selection}`）。 */
+  onCollect: (request: CollectCreateRequest, label: string, recentKind: RecentItem["kind"]) => void;
   /** 采集任务创建中（禁用下载按钮）。 */
   busy: boolean;
 }
 
-export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy }: ProbePanelProps) {
+export function ProbePanel({ pageUrl, pageTitle, onCollect, busy }: ProbePanelProps) {
   const { t } = useTranslation("panel");
   const { t: tc } = useTranslation();
   const { entries, expanded } = useSyncExternalStore(subscribeProbe, getProbeStore, getProbeStore);
@@ -273,13 +367,16 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
     if (entry.result === null) {
       return;
     }
-    const target = entry.result.canonical_url || entry.url;
-    if (entry.result.route === "import") {
-      onImportImage(target, entry.result.title, entry.referer || undefined);
+    const result = entry.result;
+    const request = probeTaskRequest(result, entry.selector, entry.referer || pageUrl || undefined);
+    if (request === null) {
       return;
     }
-    const kind = entry.result.kind === "audio" ? "audio" : "video";
-    onCollect(target, kind, entry.result.title, entry.selector || undefined);
+    onCollect(
+      request,
+      probeTitle(result, hostOf(entry.url) || entry.url),
+      probeRecentKind(result),
+    );
   };
 
   // 面板挂载期间一直监听拖拽：用户不会先瞄准某个小区域再拖，整块面板都该是落点。
@@ -431,9 +528,13 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
             {entries.map((entry) => {
               const open = expanded.includes(entry.url);
               const result = entry.result;
-              const formats = result === null ? [] : sortFormats(result.formats);
-              const noFormats = result !== null && result.route === "collect" && formats.length === 0;
-              const title = result?.title || hostOf(entry.url) || entry.url;
+              const formats = result === null ? [] : sortFormats(probeFormats(result));
+              const ytdlp = result?.kind === "ytdlp" ? result.content : null;
+              const thumb = probeThumb(result);
+              const noFormats = result !== null && result.kind === "ytdlp" && formats.length === 0;
+              const title = result
+                ? probeTitle(result, hostOf(entry.url) || entry.url)
+                : hostOf(entry.url) || entry.url;
               const failed = entry.state === "error";
 
               return (
@@ -449,9 +550,9 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                     aria-expanded={open}
                     className="flex w-full items-start gap-2 p-1.5 text-left transition-colors hover:bg-muted/40"
                   >
-                    {result?.thumbnail_url != null ? (
+                    {thumb !== null ? (
                       <img
-                        src={result.thumbnail_url}
+                        src={thumb}
                         alt=""
                         referrerPolicy="no-referrer"
                         className="h-10 w-16 shrink-0 rounded border object-cover"
@@ -478,19 +579,21 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                       >
                         {entry.state === "pending"
                           ? t("probe.pending")
-                          : failed
+                          : failed || result === null
                             ? (entry.error ?? t("probe.parseFailed"))
                             : [
-                                result?.provider ?? hostOf(entry.url),
-                                result?.uploader,
-                                result?.duration_ms != null
-                                  ? formatDuration(result.duration_ms / 1000)
+                                ytdlp?.provider ?? hostOf(entry.url),
+                                ytdlp?.uploader,
+                                ytdlp?.duration_ms != null
+                                  ? formatDuration(ytdlp.duration_ms / 1000)
                                   : null,
-                                result?.route === "import"
-                                  ? t("probe.image")
-                                  : formats.length > 0
-                                    ? t("probe.formatsCount", { count: formats.length })
-                                    : t("probe.directLink"),
+                                result.kind === "gallery_dl"
+                                  ? t("probe.galleryCount", { count: result.content.entry_count })
+                                  : result.kind === "torrent"
+                                    ? t("probe.torrentCount", { count: result.content.files.length })
+                                    : formats.length > 0
+                                      ? t("probe.formatsCount", { count: formats.length })
+                                      : t("probe.directLink"),
                               ]
                                 .filter((part): part is string => Boolean(part))
                                 .join(" · ")}
@@ -507,18 +610,24 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                   {open && result !== null && (
                     <div className="space-y-2 border-t p-2">
                       <p className="truncate text-[10px] text-muted-foreground" title={entry.url}>
-                        {result.cached
-                          ? t("probe.cached")
-                          : t("probe.parseTime", {
-                              seconds: (result.elapsed_ms / 1000).toFixed(1),
-                            })}
-                        {result.is_playlist
-                          ? t("probe.playlistSuffix", { count: result.entry_count })
+                        {result.kind === "ytdlp"
+                          ? result.content.cached
+                            ? t("probe.cached")
+                            : t("probe.parseTime", {
+                                seconds: ((result.content.elapsed_ms ?? 0) / 1000).toFixed(1),
+                              })
+                          : result.kind === "gallery_dl"
+                            ? t("probe.galleryCount", { count: result.content.entry_count })
+                            : result.kind === "torrent"
+                              ? t("probe.torrentCount", { count: result.content.files.length })
+                              : t("probe.directLink")}
+                        {ytdlp?.is_playlist
+                          ? t("probe.playlistSuffix", { count: ytdlp.entry_count ?? 0 })
                           : ""}
                         {` · ${hostOf(entry.url)}`}
                       </p>
 
-                      {result.is_playlist && (
+                      {ytdlp?.is_playlist && (
                         <p className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] leading-snug text-amber-700">
                           {t("probe.playlistNotice")}
                         </p>
@@ -552,7 +661,7 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                                       <Music4 className="size-3 shrink-0 opacity-60" />
                                     )}
                                     <span className="min-w-0 flex-1 truncate">{format.label}</span>
-                                    {format.protocol !== null && format.protocol.includes("m3u8") && (
+                                    {format.protocol != null && format.protocol.includes("m3u8") && (
                                       <span className="shrink-0 rounded-sm bg-muted px-1 text-[10px] text-muted-foreground">
                                         HLS
                                       </span>
@@ -580,11 +689,13 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, onImportImage, busy 
                           aria-label={t("probe.downloadAria")}
                         >
                           <Download />
-                          {result.route === "import"
-                            ? t("probe.importImage")
-                            : entry.selector !== ""
-                              ? t("probe.downloadSelected")
-                              : t("probe.downloadDefault")}
+                          {result.kind === "direct"
+                            ? t("probe.downloadDirect")
+                            : result.kind === "gallery_dl"
+                              ? t("probe.downloadGallery")
+                              : entry.selector !== ""
+                                ? t("probe.downloadSelected")
+                                : t("probe.downloadDefault")}
                         </Button>
                         <Button
                           variant="outline"

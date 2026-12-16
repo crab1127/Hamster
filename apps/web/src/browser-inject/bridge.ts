@@ -1,4 +1,5 @@
-import type { ProbeResultView } from "./types";
+import type { CreateTaskRequest } from "@/api/types";
+import type { ProbeFormatView, ProbeResultView } from "./types";
 
 /** 向主窗 emit Tauri 事件。 */
 export function emit(name: string, payload: unknown) {
@@ -80,13 +81,86 @@ export function fileNameFromUrl(url: string): string {
 }
 
 export function bestSelector(result: ProbeResultView): string {
-  const formats = [...(result.formats || [])].sort((a, b) => {
+  if (result.kind !== "ytdlp") return "";
+  const formats = [...(result.content.formats || [])].sort((a, b) => {
     const ha = a.height ?? 0;
     const hb = b.height ?? 0;
     if (ha !== hb) return hb - ha;
     return (b.filesize ?? 0) - (a.filesize ?? 0);
   });
   return formats[0]?.selector ?? "";
+}
+
+/** 结果标题（各类型字段不同，统一取法）。 */
+export function probeTitle(result: ProbeResultView, fallback: string): string {
+  switch (result.kind) {
+    case "direct":
+      return result.content.file_name || fallback;
+    case "ytdlp":
+      return result.content.title || fallback;
+    case "gallery_dl":
+      return result.content.title || fallback;
+    case "torrent":
+      return result.content.name || fallback;
+  }
+}
+
+export function probeThumb(result: ProbeResultView): string | null {
+  return result.kind === "ytdlp" ? (result.content.thumbnail_url ?? null) : null;
+}
+
+export function probeFormats(result: ProbeResultView): ProbeFormatView[] {
+  return result.kind === "ytdlp" ? (result.content.formats ?? []) : [];
+}
+
+/** 解析结果 → 建任务请求；无法直接建任务（如种子需上传文件）时返回 null。 */
+export function probeTaskRequest(
+  result: ProbeResultView,
+  selector: string,
+  referer?: string,
+): CreateTaskRequest | null {
+  switch (result.kind) {
+    case "direct": {
+      const content = result.content;
+      return {
+        kind: "direct",
+        selection: {
+          url: content.canonical_url || content.url,
+          referer,
+          file_name: content.file_name || undefined,
+          file_type: content.media_type !== "unknown" ? content.media_type : undefined,
+          extension: content.extension || undefined,
+        },
+      };
+    }
+    case "ytdlp": {
+      const content = result.content;
+      return {
+        kind: "ytdlp",
+        selection: {
+          url: content.canonical_url || content.url,
+          format_id: selector || undefined,
+          title: content.title || undefined,
+          uploader: content.uploader ?? undefined,
+          duration_ms: content.duration_ms ?? undefined,
+          thumbnail_url: content.thumbnail_url ?? undefined,
+          provider: content.provider ?? undefined,
+        },
+      };
+    }
+    case "gallery_dl": {
+      const content = result.content;
+      return {
+        kind: "gallery_dl",
+        selection: {
+          url: content.url,
+          title: content.title || undefined,
+        },
+      };
+    }
+    case "torrent":
+      return null;
+  }
 }
 
 export function hostOf(url: string): string {
