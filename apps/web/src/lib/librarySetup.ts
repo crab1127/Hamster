@@ -21,7 +21,7 @@ export function folderName(path: string): string {
 
 /**
  * 弹目录选择框。用户取消、非桌面端都返回 `null`——调用方只判断「有没有路径」。
- * 浏览器模式没有原生对话框，建库必须回桌面端。
+ * 浏览器模式请用手填路径（见各建库对话框的 path 输入框）。
  */
 export async function pickLibraryRoot(): Promise<string | null> {
   if (!isDesktop()) {
@@ -29,6 +29,20 @@ export async function pickLibraryRoot(): Promise<string | null> {
   }
   const picked = await pickAssets("folders");
   return picked[0] ?? null;
+}
+
+/**
+ * 解析建库根目录：桌面优先系统选目录；浏览器（或桌面已填路径）用手填绝对路径。
+ */
+export async function resolveLibraryRoot(typedPath?: string): Promise<string | null> {
+  const typed = typedPath?.trim() ?? "";
+  if (isDesktop()) {
+    if (typed) {
+      return typed;
+    }
+    return pickLibraryRoot();
+  }
+  return typed || null;
 }
 
 /**

@@ -92,6 +92,9 @@ pub enum ApiError {
     DownloadTaskState(String),
     #[error("not implemented")]
     NotImplemented,
+    /// 独立部署启用了 `HDM_AUTH_TOKEN`，请求未带有效口令。
+    #[error("unauthorized")]
+    Unauthorized,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -133,6 +136,7 @@ impl ApiError {
             | Self::LibraryUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::RangeNotSatisfiable => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -174,6 +178,7 @@ impl ApiError {
             Self::NoSourceUrl => "NO_SOURCE_URL",
             Self::SubtitleFetchFailed(_) => "SUBTITLE_FETCH_FAILED",
             Self::NotImplemented => "NOT_IMPLEMENTED",
+            Self::Unauthorized => "UNAUTHORIZED",
             Self::Internal(_) => "INTERNAL_ERROR",
         }
     }

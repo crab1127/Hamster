@@ -57,6 +57,10 @@ pub struct ServerConfig {
     pub db_path: PathBuf,
     /// ffmpeg 可执行文件；None 表示未配置，视频/音频缩略图任务会返回 FFMPEG_UNAVAILABLE。
     pub ffmpeg_path: Option<PathBuf>,
+    /// 独立部署访问口令。`None` = 不鉴权（本机默认）；Docker/NAS 暴露网络前应设置。
+    pub auth_token: Option<String>,
+    /// 覆盖嵌入的前端目录（开发热修 / 自定义 UI）。`None` 用编译进二进制的 `web/`。
+    pub web_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +104,8 @@ impl Default for ServerConfig {
             data_dir,
             app_dir: None,
             ffmpeg_path: None,
+            auth_token: None,
+            web_dir: None,
         }
     }
 }
@@ -171,10 +177,12 @@ impl ServerConfig {
         }
     }
 
-    /// 独立部署：读取 HDM_SERVER_HOST / HDM_SERVER_PORT / HDM_SERVER_CORS_ORIGIN。
+    /// 独立部署：读取 HDM_SERVER_HOST / HDM_SERVER_PORT / HDM_SERVER_CORS_ORIGIN 等。
     ///
     /// CORS 来源支持逗号分隔，例如：
     /// `HDM_SERVER_CORS_ORIGIN=https://app.example.com,https://admin.example.com`
+    ///
+    /// Docker / NAS 暴露端口时务必设置 `HDM_AUTH_TOKEN`，并把 `HDM_SERVER_HOST=0.0.0.0`。
     pub fn from_env() -> Self {
         let mut config = Self::default();
         if let Ok(host) = std::env::var("HDM_SERVER_HOST") {
@@ -218,6 +226,18 @@ impl ServerConfig {
             let ffmpeg = ffmpeg.trim();
             if !ffmpeg.is_empty() {
                 config.ffmpeg_path = Some(PathBuf::from(ffmpeg));
+            }
+        }
+        if let Ok(token) = std::env::var("HDM_AUTH_TOKEN") {
+            let token = token.trim();
+            if !token.is_empty() {
+                config.auth_token = Some(token.to_string());
+            }
+        }
+        if let Ok(dir) = std::env::var("MEDIAFORGE_WEB_DIR") {
+            let dir = dir.trim();
+            if !dir.is_empty() {
+                config.web_dir = Some(normalize_dir(dir));
             }
         }
         config

@@ -5,6 +5,7 @@ import { Toaster } from "@hdm/ui/components/toast";
 import { TooltipProvider } from "@hdm/ui/components/tooltip";
 import { AppRouter } from "@/router/appRouter.tsx";
 import { KeepAliveProvider } from "@/router/keepAlive";
+import { AuthGate } from "@/components/AuthGate";
 import { rootQueryClient } from "@/lib/queryClient";
 import { ThemeProvider } from "@/theme/ThemeProvider";
 import { isTauri } from "@/lib/env";
@@ -35,13 +36,15 @@ function App() {
         <QueryClientProvider client={rootQueryClient}>
           <TooltipProvider>
             <Toaster>
-              <Router>
-                <KeepAliveProvider>
-                  <LocaleRefresh>
-                    <AppRouter pages={pages} defaultPage={defaultPage} />
-                  </LocaleRefresh>
-                </KeepAliveProvider>
-              </Router>
+              <AuthGate>
+                <Router>
+                  <KeepAliveProvider>
+                    <LocaleRefresh>
+                      <AppRouter pages={pages} defaultPage={defaultPage} />
+                    </LocaleRefresh>
+                  </KeepAliveProvider>
+                </Router>
+              </AuthGate>
             </Toaster>
           </TooltipProvider>
         </QueryClientProvider>

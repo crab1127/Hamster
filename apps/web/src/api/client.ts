@@ -1,5 +1,6 @@
 import { i18n, translate } from "@/i18n";
 import { invoke } from "@tauri-apps/api/core";
+import { authHeaders, clearAuthToken } from "@/lib/authToken";
 import { isTauri } from "@/lib/env";
 import { libraryPrefix } from "@/store/libraryStore";
 import type { ErrorResponse } from "./types";
@@ -15,6 +16,7 @@ let baseUrlPromise: Promise<string> | undefined;
  */
 const GLOBAL_PATHS = [
   "/api/health",
+  "/api/auth",
   "/api/libraries",
   "/api/models",
   "/api/tools",
@@ -136,10 +138,17 @@ async function toApiError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, message, details);
 }
 
+/** 401 时清掉本地口令，下一轮 AuthGate / 重试会重新要口令。 */
+function rememberUnauthorized(error: ApiError): void {
+  if (error.status === 401 || error.code === "UNAUTHORIZED") {
+    clearAuthToken();
+  }
+}
+
 /** 统一请求入口：自动拼 query、序列化 body、解析 `ErrorResponse`、处理 204。 */
 export async function apiFetch<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const baseUrl = await getApiBaseUrl();
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...authHeaders() };
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
@@ -151,11 +160,14 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: options.signal,
+      credentials: "same-origin",
     },
   );
 
   if (!response.ok) {
-    throw await toApiError(response);
+    const error = await toApiError(response);
+    rememberUnauthorized(error);
+    throw error;
   }
   // 204 / 202 等无 body 的接口（删除、异步安装）没有 JSON 可解析。
   if (response.status === 204 || response.status === 205) {
@@ -188,13 +200,17 @@ export async function apiFetchRaw<T>(
   const response = await fetch(`${baseUrl}${withLibrary(path)}${buildQueryString(options.query)}`, {
     method: options.method ?? "POST",
     headers: {
+      ...authHeaders(),
       "Content-Type": options.contentType ?? "application/octet-stream",
     },
     body: options.body as BodyInit,
     signal: options.signal,
+    credentials: "same-origin",
   });
   if (!response.ok) {
-    throw await toApiError(response);
+    const error = await toApiError(response);
+    rememberUnauthorized(error);
+    throw error;
   }
   if (response.status === 204 || response.status === 205) {
     return undefined as T;

@@ -23,6 +23,8 @@ pnpm install
 | Rust check / test | `pnpm check:rust` / `pnpm test:rust` |
 | 前端构建 | `pnpm --filter web build` |
 | 服务端 release | `pnpm build:server` |
+| 独立 server（嵌入网页 UI） | `pnpm pack:server` → `dist/server/<os-arch>/` |
+| Docker 镜像 | `pnpm docker:build` / `docker compose up -d --build`（见 [deploy.md](./deploy.md)） |
 | 桌面打包 | `pnpm pack` / `pnpm pack:win` / `pnpm pack:msi` |
 
 ## 3. 改功能时的落点

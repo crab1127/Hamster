@@ -55,7 +55,7 @@ import { queryKeys } from "@assets/_/hooks";
 import { describeError } from "@/lib/errors";
 import { formatBytes } from "@/lib/format";
 import { isDesktop, pickAssets, revealPath } from "@/lib/desktop";
-import { createLibrary, pickLibraryRoot } from "@/lib/librarySetup";
+import { createLibrary, resolveLibraryRoot } from "@/lib/librarySetup";
 import { useScanContext } from "@assets/_/ScanProvider";
 import { rootQueryClient } from "@/lib/queryClient";
 
@@ -86,6 +86,7 @@ export function LibrarySwitcher() {
   /** 备份是否连同库内文件（托管素材 / 缩略图 / 字幕）一起复制。 */
   const [includeFiles, setIncludeFiles] = useState(true);
   const [nameInput, setNameInput] = useState("");
+  const [rootPath, setRootPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -183,8 +184,13 @@ export function LibrarySwitcher() {
       return;
     }
     // 选目录与建库都走 `lib/librarySetup`，和首次引导页共用同一套「取消 / 落默认库」语义。
-    const root = await pickLibraryRoot();
+    const root = await resolveLibraryRoot(rootPath);
     if (!root) {
+      setError(
+        desktop
+          ? translate("请选择或填写库目录")
+          : translate("请填写服务端本机上的库目录绝对路径"),
+      );
       return;
     }
     setBusy(true);
@@ -193,6 +199,7 @@ export function LibrarySwitcher() {
       const created = await createLibrary(root, trimmed);
       setCreateOpen(false);
       setNameInput("");
+      setRootPath("");
       navigate(`/library/${encodeURIComponent(created.id)}/assets`);
     } catch (cause) {
       setError(describeError(cause));
@@ -467,7 +474,16 @@ export function LibrarySwitcher() {
       </DropdownMenu>
 
       {/* 新建：名称 + 目录两步，和引导页同一套建库链路 */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          setCreateOpen(open);
+          if (!open) {
+            setRootPath("");
+            setError(null);
+          }
+        }}
+      >
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>{translate("新建资源库")}</DialogTitle>
@@ -487,18 +503,36 @@ export function LibrarySwitcher() {
             }}
             className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
           />
+          <input
+            value={rootPath}
+            placeholder={
+              desktop
+                ? translate("库目录（可留空后用对话框选择）")
+                : translate("库目录绝对路径（服务端本机）")
+            }
+            aria-label={translate("库目录路径")}
+            onChange={(event) => setRootPath(event.target.value)}
+            className="mt-2 h-8 w-full rounded-md border border-input bg-transparent px-2 font-mono text-[11px] outline-none focus-visible:border-ring"
+          />
           <p className="text-[11px] text-muted-foreground">
-            {" "}{translate("下一步选择库目录；已有内容的目录会被识别为该目录对应的库，不会覆盖。")}{" "}</p>
+            {desktop
+              ? translate("下一步选择库目录；已有内容的目录会被识别为该目录对应的库，不会覆盖。")
+              : translate("填写运行 server 的机器（或 Docker 容器）上的绝对路径。")}
+          </p>
           {error && <p className="text-[11px] text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
               {" "}{translate("取消")}{" "}</Button>
             <Button
               size="sm"
-              disabled={!desktop || !nameInput.trim() || busy}
+              disabled={!nameInput.trim() || busy || (!desktop && !rootPath.trim())}
               onClick={() => void submitCreate()}
             >
-              {busy ? translate("创建中…") : desktop ? translate("选择目录并创建") : translate("仅桌面端可建库")}
+              {busy
+                ? translate("创建中…")
+                : desktop && !rootPath.trim()
+                  ? translate("选择目录并创建")
+                  : translate("创建资源库")}
             </Button>
           </DialogFooter>
         </DialogContent>

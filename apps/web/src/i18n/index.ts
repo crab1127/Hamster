@@ -40,10 +40,12 @@ export async function persistLocale(locale: Locale): Promise<void> {
   try {
     // 动态导入避免与 api/client 形成循环（client 依赖全局 translate）。
     const { getApiBaseUrl } = await import("@/api/client");
+    const { authHeaders } = await import("@/lib/authToken");
     const base = await getApiBaseUrl();
     await fetch(`${base}/api/settings`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      credentials: "same-origin",
       body: JSON.stringify({ values: { "ui.locale": locale } }),
     });
   } catch {

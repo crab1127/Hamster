@@ -17,6 +17,10 @@ path = "src/main.rs"
 axum = "0.8.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "time", "process"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
+# 独立部署：把 apps/web/dist 拷进 web/ 后编译进二进制；可用 MEDIAFORGE_WEB_DIR 覆盖。
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
+# 读可执行文件同级 `.env`（已存在的环境变量优先，不被覆盖）。
+dotenvy = "0.15"
 hdm-api-contract = { path = "../../crates/api-contract" }
 hdm-mcp-core = { path = "../../crates/mcp-core" }
 download = { path = "../../crates/download" }

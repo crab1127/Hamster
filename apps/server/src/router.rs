@@ -1,7 +1,9 @@
 use axum::{
     extract::{OriginalUri, Request, State},
     http::{
-        header::{ACCEPT, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, RANGE},
+        header::{
+            self, ACCEPT, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, RANGE,
+        },
         HeaderName, HeaderValue, Method, Uri,
     },
     middleware::{self, Next},
@@ -42,8 +44,10 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
             CONTENT_TYPE,
             ACCEPT,
             RANGE,
+            header::AUTHORIZATION,
             HeaderName::from_static("if-none-match"),
             HeaderName::from_static("if-range"),
+            HeaderName::from_static(crate::auth::AUTH_HEADER),
         ])
         .expose_headers([CONTENT_RANGE, ACCEPT_RANGES, CONTENT_LENGTH, ETAG]);
 
@@ -57,9 +61,12 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
 
     // 路由与 merge 必须在 with_state 之前完成，否则 Router<AppState> 与 Router<()> 类型不匹配。
     // with_state 只出现一次、放最后，产出可直接交给 axum::serve 的 Router。
+    //
+    // `/` 与未匹配路径落到嵌入的 SPA（或 MEDIAFORGE_WEB_DIR）；桌面壳仍由 Tauri 托管前端，
+    // 独立 `server` 二进制则单文件即可打开完整网页版。
     let app = Router::new()
-        .route("/", get(root))
         .route(HEALTH_PATH, get(health))
+        .merge(crate::auth::router())
         // MCP Streamable HTTP：独立部署给远程 Agent（不走库前缀）。
         .merge(crate::mcp::router())
         // 全局路由（库注册表 / 模型 / 工具 / 采集 / 任务中心）：不属于任何库。
@@ -71,6 +78,7 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
         .merge(crate::assets::notifications::router())
         .merge(crate::settings_api::router())
         .merge(library_routes)
+        .fallback(crate::web::serve_spa)
         .with_state(state.clone());
 
     // 外面再套一层，只做「剥前缀 + 认库」。位置很关键：`Router::layer` 是**路由匹配之后**
@@ -79,9 +87,12 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
     //
     // CorsLayer 必须在 rewire **之外**：认库失败时中间件直接返回，若 CORS 还在内层
     // `app` 上，预检 OPTIONS 会变成无 CORS 头的 404，浏览器只报「CORS / network error」。
+    //
+    // 鉴权在 CORS 内侧、rewire 外侧：预检放行；业务 API 在改写库前缀前就要校验口令。
     Ok(Router::new()
         .fallback_service(app)
-        .layer(middleware::from_fn_with_state(state, rewire_library))
+        .layer(middleware::from_fn_with_state(state.clone(), rewire_library))
+        .layer(middleware::from_fn_with_state(state, crate::auth::require_auth))
         .layer(cors)
         // TraceLayer 放最外层：日志里保留带库前缀的原始路径。
         .layer(TraceLayer::new_for_http()))
@@ -158,10 +169,6 @@ fn build_allow_origin(config: &ServerConfig) -> Result<AllowOrigin, ConfigError>
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(AllowOrigin::list(origins))
-}
-
-async fn root() -> &'static str {
-    "hdm-server is running"
 }
 
 /// DB 异常时返回 503 + ErrorResponse；成功时保持 HealthResponse 形状不变。

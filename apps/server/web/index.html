@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HDM Server</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 36rem;
+        margin: 4rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+        color: #1a1a1a;
+      }
+      code {
+        font-size: 0.9em;
+        background: #f3f3f3;
+        padding: 0.1em 0.35em;
+        border-radius: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>HDM Server</h1>
+    <p>
+      这是编译占位页。完整网页版请先构建前端再编服务端：
+    </p>
+    <p><code>pnpm pack:server</code></p>
+    <p>或开发时：</p>
+    <p><code>pnpm --filter web build</code> → 拷入 <code>apps/server/web</code> → <code>cargo build -p server</code></p>
+  </body>
+</html>

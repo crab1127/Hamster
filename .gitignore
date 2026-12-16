@@ -47,3 +47,9 @@ apps/server/data
 *.db-wal
 *.db-shm
 apps/web/dist-verify
+
+# pack:server 产物；apps/server/web 仅保留占位 index.html 进库
+/dist/server/
+apps/server/web/**
+!apps/server/web/index.html
+apps/server/.web-embed-stamp

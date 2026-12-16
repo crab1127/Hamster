@@ -61,7 +61,7 @@ apps/browser-extension              apps/mcp (hdm-mcp)
 ```
 
 - **内嵌模式**：桌面启动时 `ServerConfig::embedded_library(app_dir)`，在 `18321–18331` 找空闲口；扩展与 MCP 用同一区间（并可读 `{app_dir}/server_url`）。
-- **独立模式**：`ServerConfig::from_env`，默认 `127.0.0.1:18321`，只试一个端口。
+- **独立模式**：`ServerConfig::from_env`，默认 `127.0.0.1:18321`，只试一个端口；`pnpm pack:server` 把 `apps/web/dist` 嵌入二进制，未匹配路由回落 SPA。Docker / NAS 见 [deploy.md](./deploy.md)（`HDM_SERVER_HOST=0.0.0.0` + `HDM_AUTH_TOKEN`）。
 - **无窗常驻**：`app.windows` 为空；交互启动默认出窗，`--background` / 开机自启不起窗；关窗不退出进程。
 - **MCP（两路）**：
   - 本机：`apps/mcp` stdio `hdm-mcp` → 本机 HTTP；可 `HDM_API_BASE_URL`。

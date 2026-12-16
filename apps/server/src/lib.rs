@@ -2,6 +2,7 @@
 //! 也可以编译成独立二进制单独部署。
 
 pub mod assets;
+pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -15,6 +16,7 @@ pub mod mcp;
 pub mod router;
 pub mod settings_api;
 pub mod utils;
+pub mod web;
 
 #[cfg(test)]
 pub mod test_support;

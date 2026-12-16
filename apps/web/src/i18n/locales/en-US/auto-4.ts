@@ -46,6 +46,32 @@ const part: ResourceNode = {
   "解析 hdm-mcp 路径失败": "Failed to resolve hdm-mcp path",
   "解析扩展目录失败": "Failed to resolve extension folder",
   "打开扩展目录失败": "Failed to open extension folder",
+  "无法确认服务端鉴权状态": "Could not verify server auth status",
+  "无法连接服务端": "Could not connect to the server",
+  "需要访问口令": "Access token required",
+  "此服务启用了 HDM_AUTH_TOKEN。输入部署时配置的口令后继续。":
+    "This server requires HDM_AUTH_TOKEN. Enter the token configured at deploy time.",
+  "访问口令": "Access token",
+  "请输入访问口令": "Please enter the access token",
+  "口令不正确": "Incorrect token",
+  "校验口令失败": "Failed to verify token",
+  "校验中…": "Verifying…",
+  "进入": "Continue",
+  "正在连接服务…": "Connecting to server…",
+  "请选择或填写库目录": "Pick or enter a library folder",
+  "请填写服务端本机上的库目录绝对路径":
+    "Enter an absolute library path on the server host",
+  "库目录路径": "Library folder path",
+  "可留空，下一步用系统对话框选择": "Leave blank to pick with the system dialog",
+  "例如 /data/libraries/work 或 D:\\Libraries\\work":
+    "e.g. /data/libraries/work or D:\\Libraries\\work",
+  "桌面端也可不填，点击下方按钮用系统对话框选择目录。":
+    "On desktop you can leave this blank and pick a folder with the button below.",
+  "填写运行 server 的机器（或 Docker 容器）上的绝对路径。":
+    "Use an absolute path on the machine (or Docker container) running the server.",
+  "创建资源库": "Create library",
+  "库目录（可留空后用对话框选择）": "Library path (optional; or pick with dialog)",
+  "库目录绝对路径（服务端本机）": "Absolute library path (on the server)",
 };
 
 export default part;

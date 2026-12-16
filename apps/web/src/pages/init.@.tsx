@@ -14,7 +14,7 @@ import { BrandLogo, WindowControls } from "@/components";
 import { useLibraries } from "@/api/useCurrentLibrary";
 import { isDesktop } from "@/lib/desktop";
 import { describeError } from "@/lib/errors";
-import { createLibrary, folderName, pickLibraryRoot } from "@/lib/librarySetup";
+import { createLibrary, folderName, resolveLibraryRoot } from "@/lib/librarySetup";
 import { rootQueryClient } from "@/lib/queryClient";
 
 /**
@@ -27,6 +27,8 @@ import { rootQueryClient } from "@/lib/queryClient";
  *
  * 为什么不在 `/library` 空态就地渲染：素材页要库 id 才进得去，而空态唯一能给的
  * 提示「去库切换器里新建」指向一个进不去的页面。独立一页才能放下建库 / 导入两个入口。
+ *
+ * 浏览器 / Docker 独立部署没有系统目录框：用手填服务端本机（或容器内）绝对路径。
  */
 export default function Init() {
   const query = useLibraries();
@@ -34,6 +36,7 @@ export default function Init() {
   const desktop = isDesktop();
 
   const [name, setName] = useState("");
+  const [rootPath, setRootPath] = useState("");
   const [busy, setBusy] = useState<"create" | "import" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -45,9 +48,14 @@ export default function Init() {
    */
   const run = async (mode: "create" | "import") => {
     setError(null);
-    const root = await pickLibraryRoot();
+    const root = await resolveLibraryRoot(rootPath);
     if (!root) {
-      return; // 用户取消 / 浏览器端没有对话框
+      setError(
+        desktop
+          ? translate("请选择或填写库目录")
+          : translate("请填写服务端本机上的库目录绝对路径"),
+      );
+      return;
     }
     const label = mode === "import" ? folderName(root) : name.trim() || folderName(root);
     setBusy(mode);
@@ -122,11 +130,34 @@ export default function Init() {
         />
         <p className="mt-1 text-[11px] text-muted-foreground">{translate("留空就用目录名。")}</p>
 
+        <label
+          className="mt-4 block text-[11px] font-medium text-muted-foreground"
+          htmlFor="library-root"
+        >
+          {translate("库目录路径")}
+        </label>
+        <input
+          id="library-root"
+          value={rootPath}
+          onChange={(event) => setRootPath(event.target.value)}
+          placeholder={
+            desktop
+              ? translate("可留空，下一步用系统对话框选择")
+              : translate("例如 /data/libraries/work 或 D:\\Libraries\\work")
+          }
+          className="mt-1.5 h-9 w-full rounded-lg border border-input bg-transparent px-2.5 font-mono text-[12px] text-foreground outline-none focus-visible:border-ring"
+        />
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          {desktop
+            ? translate("桌面端也可不填，点击下方按钮用系统对话框选择目录。")
+            : translate("填写运行 server 的机器（或 Docker 容器）上的绝对路径。")}
+        </p>
+
         {error && <p className="mt-3 text-[11px] text-destructive">{error}</p>}
 
         <Button
           className="mt-4 w-full"
-          disabled={!desktop || busy !== null}
+          disabled={busy !== null || (!desktop && !rootPath.trim())}
           onClick={() => void run("create")}
         >
           {busy === "create" ? (
@@ -134,7 +165,10 @@ export default function Init() {
           ) : (
             <FolderPlus className="mr-1.5 size-3.5" aria-hidden />
           )}
-          {" "}{translate("选择目录并创建")}{" "}</Button>
+          {desktop && !rootPath.trim()
+            ? translate("选择目录并创建")
+            : translate("创建资源库")}
+        </Button>
 
         <div className="my-4 h-px bg-border" aria-hidden />
 
@@ -148,7 +182,7 @@ export default function Init() {
             variant="outline"
             size="sm"
             className="shrink-0"
-            disabled={!desktop || busy !== null}
+            disabled={busy !== null || (!desktop && !rootPath.trim())}
             onClick={() => void run("import")}
           >
             {busy === "import" ? (
@@ -158,11 +192,6 @@ export default function Init() {
             )}
             {" "}{translate("导入")}{" "}</Button>
         </div>
-
-        {!desktop && (
-          <p className="mt-4 rounded-lg bg-muted/50 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
-            {" "}{translate("浏览器模式没有目录选择框。请在桌面端建库，建好后这里会自动列出来。")}{" "}</p>
-        )}
       </div>
     </Shell>
   );

@@ -20,7 +20,7 @@
 11. **字幕不是素材。** sidecar + `asset_subtitles` / segments；`.vtt` 不进 `assets`。
 12. **导入用黑名单。** `scan-filter.txt` 为 gitignore 语法，默认尽量准入。
 13. **重复 = 内容全等。** 只比 `full_hash`，不做感知哈希近重复。
-14. **默认无鉴权。** 监听本机；若暴露到局域网/公网必须先补鉴权与 CORS 白名单。
+14. **默认无鉴权。** 监听本机；若暴露到局域网/公网必须设 `HDM_AUTH_TOKEN`（及按需收紧 CORS）。独立 server / Docker 的网页 UI 同源嵌入；浏览器建库用手填服务端路径。
 
 ## 检索
 

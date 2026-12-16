@@ -39,7 +39,7 @@ import type { LibraryDTO, LibraryMetadata } from "@/api/types";
 import { describeError } from "@/lib/errors";
 import { formatBytes } from "@/lib/format";
 import { isDesktop, pickAssets, revealPath } from "@/lib/desktop";
-import { createLibrary, folderName, pickLibraryRoot } from "@/lib/librarySetup";
+import { createLibrary, folderName, resolveLibraryRoot } from "@/lib/librarySetup";
 import { rootQueryClient } from "@/lib/queryClient";
 import { useLibraryStore } from "@/store/libraryStore";
 
@@ -68,6 +68,7 @@ export function LibrariesSettings() {
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [target, setTarget] = useState<LibraryDTO | null>(null);
   const [nameInput, setNameInput] = useState("");
+  const [rootPath, setRootPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -80,6 +81,7 @@ export function LibrariesSettings() {
     setError(null);
     setTarget(library);
     setNameInput(kind === "rename" ? (library?.name ?? "") : "");
+    setRootPath("");
     setDialog(kind);
     if (kind === "backup") {
       setSummary(null);
@@ -101,8 +103,13 @@ export function LibrariesSettings() {
 
   /** 新建与导入走同一个建库接口，区别只在库名来源。 */
   const submitCreate = async (mode: "create" | "import") => {
-    const root = await pickLibraryRoot();
+    const root = await resolveLibraryRoot(rootPath);
     if (!root) {
+      setError(
+        desktop
+          ? translate("请选择或填写库目录")
+          : translate("请填写服务端本机上的库目录绝对路径"),
+      );
       return;
     }
     const name = mode === "import" ? folderName(root) : nameInput.trim() || folderName(root);
@@ -227,10 +234,10 @@ export function LibrariesSettings() {
               {" "}{translate("每个库是独立目录，可整体搬走；移除登记不会删除磁盘文件。")}{" "}</p>
           </div>
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" disabled={!desktop} onClick={() => open("import")}>
+            <Button size="sm" variant="outline" onClick={() => open("import")}>
               <FolderInput className="size-3.5" aria-hidden />
               {" "}{translate("导入已有库")}{" "}</Button>
-            <Button size="sm" disabled={!desktop} onClick={() => open("create")}>
+            <Button size="sm" onClick={() => open("create")}>
               <FolderPlus className="size-3.5" aria-hidden />
               {" "}{translate("新建资源库")}{" "}</Button>
           </div>
@@ -359,17 +366,37 @@ export function LibrariesSettings() {
               className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring"
             />
           )}
+          <input
+            value={rootPath}
+            placeholder={
+              desktop
+                ? translate("库目录（可留空后用对话框选择）")
+                : translate("库目录绝对路径（服务端本机）")
+            }
+            aria-label={translate("库目录路径")}
+            onChange={(event) => setRootPath(event.target.value)}
+            className="h-8 w-full rounded-md border border-input bg-transparent px-2 font-mono text-[11px] outline-none focus-visible:border-ring"
+          />
+          {!desktop && (
+            <p className="text-[11px] text-muted-foreground">
+              {translate("填写运行 server 的机器（或 Docker 容器）上的绝对路径。")}
+            </p>
+          )}
           {error && <p className="text-[11px] text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={close}>
               {" "}{translate("取消")}{" "}</Button>
             <Button
               size="sm"
-              disabled={!desktop || busy}
+              disabled={busy || (!desktop && !rootPath.trim())}
               onClick={() => void submitCreate(dialog === "import" ? "import" : "create")}
             >
               {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
-              {" "}{translate("选择目录并")}{dialog === "import" ? translate("导入") : translate("创建")}
+              {desktop && !rootPath.trim()
+                ? `${translate("选择目录并")}${dialog === "import" ? translate("导入") : translate("创建")}`
+                : dialog === "import"
+                  ? translate("导入")
+                  : translate("创建资源库")}
             </Button>
           </DialogFooter>
         </DialogContent>

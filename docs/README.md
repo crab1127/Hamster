@@ -30,6 +30,7 @@ Agent 日常开发约束见仓库根目录 [`.agent.md`](../.agent.md) 与 `.age
 | 表结构 | `apps/server/migrations/{global,library}/` |
 | 路由注册 | `apps/server/src/router.rs`、`assets/routes.rs` |
 | 端口与目录约定 | `apps/server/src/config.rs` |
+| 独立部署 / Docker / NAS | [deploy.md](./deploy.md) |
 | 前端页面 | `apps/web/src/pages/` |
 
 文档描述现状；与代码冲突时以代码为准，并回改文档。
