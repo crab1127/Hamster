@@ -10,7 +10,7 @@ export default function AssetsFoldersPage() {
   const rootsQuery = useWatchRoots();
   const virtualQuery = useVirtualFolderTree();
   const roots = rootsQuery.data ?? [];
-  const virtuals = flattenVirtualFolders(virtualQuery.data ?? []);
+  const virtuals = flattenVirtualFolders(virtualQuery.data?.tree ?? []);
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">

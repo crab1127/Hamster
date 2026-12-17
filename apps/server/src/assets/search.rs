@@ -1,7 +1,8 @@
 //! 多条件搜索与 FTS5 索引维护。
 //!
-//! `/api/search` 是全库筛选的唯一入口：列表页、智能集合、前端筛选面板最终都落到
-//! [`execute_search`]。因此这里负责三件事：
+//! `/api/search` 是素材列表的唯一实现入口：筛选、排序、语义检索、以及空条件的
+//! 「全库浏览」都落到 [`execute_search`]。`GET /api/assets` 只是兼容薄封装。
+//! 因此这里负责三件事：
 //!
 //! 1. 把 [`SearchRequest`] 校验成内部结构 [`SearchFilter`]（非法输入一律 400）；
 //! 2. 用 `QueryBuilder` 拼动态 SQL，`items` 与 `COUNT(*)` **共用同一套 WHERE**；
@@ -42,7 +43,7 @@ pub struct SearchFilter {
     pub fts: Option<String>,
     /// 自然语言语义检索；与 FTS 互斥，优先语义。
     pub semantic_query: Option<String>,
-    /// 文件名优先、语义兜底：为真时 `fts` 与 `semantic_query` 同时保留，
+    /// 标题/描述 FTS 优先、语义兜底：为真时 `fts` 与 `semantic_query` 同时保留，
     /// 执行层先跑 FTS，零命中再走语义。
     pub semantic_fallback: bool,
     /// 以素材 embedding 找相似。
@@ -71,8 +72,8 @@ pub struct SearchFilter {
     pub modified_before: Option<String>,
     pub usage_status: Option<i32>,
     pub platform_source: Option<String>,
-    /// 归一化的小写 `#rrggbb` 前缀。
-    pub color_prefix: Option<String>,
+    /// 相近色查询中心（已归一的 HSV）；`None` 表示不限颜色。
+    pub color_hsv: Option<super::color::Hsv>,
     /// 需要取反的字段名集合（见 `EXCLUDABLE_FIELDS`）。
     pub exclude: HashSet<String>,
     /// 已带尾部分隔符、可供 LIKE 的路径前缀；`None` 表示不限路径。
@@ -169,11 +170,8 @@ impl SearchFilter {
                 .as_deref()
                 .map(sanitize_fts_query)
                 .filter(|sanitized| !sanitized.is_empty())
-                // 字段限定：非 `all` 时把净化后的表达式包成 FTS 列过滤 `col : (expr)`。
-                // 与「全部」共用同一套前缀匹配语义，只是把匹配范围收窄到一列。
-                .map(|sanitized| match fts_column(request.search_field.unwrap_or_default()) {
-                    Some(column) => format!("{column} : ({sanitized})"),
-                    None => sanitized,
+                .map(|sanitized| {
+                    fts_match_expression(request.search_field.unwrap_or_default(), &sanitized)
                 })
         };
         // 兜底只在「FTS 与语义都在」时成立，其余组合按普通语义 / 普通 FTS 处理。
@@ -206,8 +204,22 @@ impl SearchFilter {
                 .platform_source
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
-            color_prefix: match request.color_dominant.as_deref() {
-                Some(raw) => Some(normalize_hex_prefix(raw)?),
+            color_hsv: match request.color_dominant.as_deref() {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            super::color::normalize_hex_to_hsv(trimmed)
+                                .map(|(_, hsv)| hsv)
+                                .ok_or_else(|| {
+                                    tracing::warn!(raw = trimmed, "color_dominant 必须是 # 开头的 HEX");
+                                    ApiError::InvalidFilter
+                                })?,
+                        )
+                    }
+                }
                 None => None,
             },
             exclude,
@@ -234,7 +246,7 @@ impl SearchFilter {
         self.semantic_query.is_some() || self.similar_to_asset_id.is_some()
     }
 
-    /// 是否走「文件名优先、语义兜底」：先在执行层跑 FTS，零命中才调语义。
+    /// 是否走「标题/描述 FTS 优先、语义兜底」：先在执行层跑 FTS，零命中才调语义。
     pub fn prefers_fts_fallback(&self) -> bool {
         self.semantic_fallback && self.fts.is_some() && self.semantic_query.is_some()
     }
@@ -244,25 +256,61 @@ impl SearchFilter {
     }
 }
 
-/// 关键词字段 → FTS 列名。`All` 返回 `None`（全列匹配，不加列前缀）。
+/// 关键词字段 → FTS MATCH 表达式（已净化的 `sanitized` 再包列过滤）。
 ///
-/// 列名与 `assets_fts` 建表一致：`file_name` / `description` / `tags_text`。
-/// 描述字段只覆盖 `description` 列，不含剪藏正文 `content`；要搜正文用「全部」。
-fn fts_column(field: SearchField) -> Option<&'static str> {
+/// 列名与 `assets_fts` 建表一致。`All` 不加列前缀；`NameDescription` 用
+/// `{file_name description}` 只打标题与描述（智能搜索）。
+fn fts_match_expression(field: SearchField, sanitized: &str) -> String {
     match field {
-        SearchField::All => None,
-        SearchField::Name => Some("file_name"),
-        SearchField::Description => Some("description"),
-        SearchField::Tags => Some("tags_text"),
+        SearchField::All => sanitized.to_string(),
+        SearchField::Name => format!("file_name : ({sanitized})"),
+        SearchField::Description => format!("description : ({sanitized})"),
+        SearchField::NameDescription => {
+            format!("{{file_name description}} : ({sanitized})")
+        }
+        SearchField::Tags => format!("tags_text : ({sanitized})"),
     }
+}
+
+/// 是否带有「素材侧」约束（不含 FTS / 语义）。字幕句命中用它决定要不要叠筛选。
+pub(crate) fn has_asset_metadata_constraints(filter: &SearchFilter) -> bool {
+    !filter.tags.is_empty()
+        || !filter.extensions.is_empty()
+        || filter.min_width.is_some()
+        || filter.max_width.is_some()
+        || filter.min_height.is_some()
+        || filter.max_height.is_some()
+        || filter.min_long_edge.is_some()
+        || filter.max_long_edge.is_some()
+        || !filter.ratings.is_empty()
+        || !filter.orientations.is_empty()
+        || filter.min_duration_ms.is_some()
+        || filter.max_duration_ms.is_some()
+        || filter.min_file_size.is_some()
+        || filter.max_file_size.is_some()
+        || filter.modified_after.is_some()
+        || filter.modified_before.is_some()
+        || filter.usage_status.is_some()
+        || filter.platform_source.is_some()
+        || filter.color_hsv.is_some()
+        || filter.path_prefix.is_some()
+        || filter.virtual_folder_id.is_some()
+        || filter.unclassified
 }
 
 /// 从请求构造筛选条件；`unclassified` 为真时顺带读取真实文件夹（watch_roots）前缀。
 ///
 /// watch_roots 是唯一数据源：素材只要位于任意监控根及其子目录下，就不算未分类。
 /// 这里只查根目录，不逐条比对素材，避免大库 N+1。
-async fn prepare_filter(db: &Db, request: SearchRequest) -> Result<SearchFilter, ApiError> {
+///
+/// 带颜色筛选时先懒回填存量 `color_h/s/v`，避免升级后旧主色搜不到相近色。
+pub(crate) async fn prepare_filter(db: &Db, request: SearchRequest) -> Result<SearchFilter, ApiError> {
     let mut filter = SearchFilter::from_request(request)?;
+    if filter.color_hsv.is_some() {
+        backfill_color_hsv(db)
+            .await
+            .map_err(|error| ApiError::Internal(error.into()))?;
+    }
     if !filter.unclassified {
         return Ok(filter);
     }
@@ -283,6 +331,69 @@ async fn prepare_filter(db: &Db, request: SearchRequest) -> Result<SearchFilter,
         .collect();
 
     Ok(filter)
+}
+
+/// 把已有 `color_dominant` 且尚未写 HSV 的行补齐；幂等。
+async fn backfill_color_hsv(db: &Db) -> anyhow::Result<u64> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, color_dominant FROM assets
+         WHERE color_dominant IS NOT NULL AND color_dominant <> ''
+           AND color_h IS NULL",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+
+    let mut updated = 0u64;
+    for (id, hex) in rows {
+        let Some(hsv) = super::color::hex_to_hsv(&hex) else {
+            continue;
+        };
+        let result = sqlx::query(
+            "UPDATE assets SET color_h = ?, color_s = ?, color_v = ? WHERE id = ?",
+        )
+        .bind(hsv.h)
+        .bind(hsv.s)
+        .bind(hsv.v)
+        .bind(&id)
+        .execute(db.pool())
+        .await?;
+        updated += result.rows_affected();
+    }
+    Ok(updated)
+}
+
+/// 相近色：有彩色按色相环形距离；灰黑白按明度接近 + 低饱和。
+fn push_color_similarity(
+    query: &mut QueryBuilder<'_, Sqlite>,
+    hsv: &super::color::Hsv,
+    negate: bool,
+) {
+    use super::color::{CHROMA_MIN_S, CHROMA_MIN_V, HUE_TOLERANCE_DEG, VALUE_TOLERANCE};
+
+    push_clause(query, negate, |q| {
+        if hsv.s < CHROMA_MIN_S || hsv.v < CHROMA_MIN_V {
+            q.push("a.color_s IS NOT NULL AND a.color_s < ");
+            q.push_bind(CHROMA_MIN_S);
+            q.push(" AND a.color_v IS NOT NULL AND ABS(a.color_v - ");
+            q.push_bind(hsv.v);
+            q.push(") <= ");
+            q.push_bind(VALUE_TOLERANCE);
+        } else {
+            q.push("a.color_h IS NOT NULL AND a.color_s >= ");
+            q.push_bind(CHROMA_MIN_S);
+            q.push(" AND a.color_v >= ");
+            q.push_bind(CHROMA_MIN_V);
+            q.push(" AND MIN(ABS(a.color_h - ");
+            q.push_bind(hsv.h);
+            q.push("), 360.0 - ABS(a.color_h - ");
+            q.push_bind(hsv.h);
+            q.push(")) <= ");
+            q.push_bind(HUE_TOLERANCE_DEG);
+        }
+    });
 }
 
 fn check_range<T: PartialOrd>(name: &str, min: Option<T>, max: Option<T>) -> Result<(), ApiError> {
@@ -335,19 +446,6 @@ fn normalize_strings(values: Option<Vec<String>>, lowercase: bool) -> Vec<String
         .collect()
 }
 
-/// `#ff` / `#FF5722` → 小写前缀；格式不对报 400，避免把 `%` 拼进 LIKE。
-fn normalize_hex_prefix(raw: &str) -> Result<String, ApiError> {
-    let value = raw.trim().to_ascii_lowercase();
-    let digits = value.strip_prefix('#').unwrap_or("");
-    let valid =
-        !digits.is_empty() && digits.len() <= 6 && digits.chars().all(|ch| ch.is_ascii_hexdigit());
-
-    if !valid {
-        tracing::warn!(raw, "color_dominant 必须是 # 开头的 HEX 前缀");
-        return Err(ApiError::InvalidFilter);
-    }
-    Ok(format!("#{digits}"))
-}
 
 /// 星级只允许 0（未评分）或 1–5；非法值直接 400，去重保序。
 fn normalize_ratings(values: Option<Vec<i32>>) -> Result<Vec<i32>, ApiError> {
@@ -460,6 +558,19 @@ fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
         query.push_bind(fts.clone());
         query.push(")");
     }
+
+    push_asset_metadata_filters(query, filter);
+}
+
+/// 素材元数据筛选（标签 / 扩展名 / 虚拟夹 / 路径…），不含 FTS。
+///
+/// 调用方需已 `JOIN assets a`；字幕句命中与素材列表共用这段，保证口径一致。
+pub(crate) fn push_asset_metadata_filters(
+    query: &mut QueryBuilder<'_, Sqlite>,
+    filter: &SearchFilter,
+) {
+    // 字幕 JOIN 只写了 `deleted_at IS NULL`；这里补上附件隐藏口径。
+    query.push(" AND a.attachment_of IS NULL");
 
     // 标签是 AND 语义：每个标签一段子查询，不能合并成 IN (?, ?)。
     // 排除时每个标签单独 NOT IN：排除含任一选中标签的素材。
@@ -598,12 +709,8 @@ fn push_where(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
             q.push_bind(value.clone());
         });
     }
-    if let Some(value) = &filter.color_prefix {
-        // 存的是 `#rrggbb`，前缀匹配即可；LIKE 的通配符在 normalize 阶段已被拒绝。
-        push_clause(query, filter.exclude.contains("color"), |q| {
-            q.push("COALESCE(a.color_dominant, '') LIKE ");
-            q.push_bind(format!("{value}%"));
-        });
+    if let Some(hsv) = &filter.color_hsv {
+        push_color_similarity(query, hsv, filter.exclude.contains("color"));
     }
 
     if let Some(prefix) = &filter.path_prefix {
@@ -754,7 +861,12 @@ async fn execute_semantic_search(
     clip: Option<Arc<ClipService>>,
     text: Option<Arc<TextEmbedService>>,
 ) -> Result<AssetListResponse, ApiError> {
-    let ranked = semantic_rank(db, filter, clip, text).await?;
+    // 语义兜底的前置条件是「FTS 零命中」；若排序候选集仍带 filter.fts 的 MATCH，
+    // 就会用同一个零命中条件再筛一遍，结果恒为空。这里复制一份并清掉 fts，
+    // 其它结构化筛选（标签/扩展名/时间/路径等）原样保留。
+    let mut semantic_filter = filter.clone();
+    semantic_filter.fts = None;
+    let ranked = semantic_rank(db, &semantic_filter, clip, text).await?;
     let total = ranked.len() as i64;
     let start = filter.offset().max(0) as usize;
     let end = (start + filter.page_size as usize).min(ranked.len());
@@ -845,6 +957,13 @@ async fn semantic_rank(
             (model_id, query_vec)
         }
         SemanticEngine::Clip => {
+            // CLIP 只做「以图搜图」：直接取该素材已存好的图像向量当 query。
+            // 文字语义检索请改用 text / subtitle 引擎；CLIP 不再有文字塔。
+            // 先校验入参（与模型是否就绪无关），文字查询直接拒绝。
+            let asset_id = filter
+                .similar_to_asset_id
+                .as_ref()
+                .ok_or(ApiError::InvalidFilter)?;
             let clip = clip.ok_or(ApiError::ModelNotReady)?;
             if !clip.is_clip_enabled() {
                 return Err(ApiError::ModelNotReady);
@@ -853,24 +972,11 @@ async fn semantic_rank(
                 .enabled_model_id()
                 .map_err(ApiError::Internal)?
                 .ok_or(ApiError::ModelNotReady)?;
-            let query_vec = if let Some(text) = &filter.semantic_query {
-                let text = text.clone();
-                let clip = Arc::clone(&clip);
-                tokio::task::spawn_blocking(move || clip.encode_text(&text))
-                    .await
-                    .map_err(|error| {
-                        ApiError::Internal(anyhow::anyhow!("语义编码 panic: {error}"))
-                    })?
-                    .map_err(|_| ApiError::ModelNotReady)?
-            } else if let Some(asset_id) = &filter.similar_to_asset_id {
-                super::embed::load_embedding(db, asset_id, &model_id)
-                    .await?
-                    .ok_or_else(|| {
-                        ApiError::InvalidRequest("该素材尚无向量，请等待 embed 完成".into())
-                    })?
-            } else {
-                return Err(ApiError::InvalidFilter);
-            };
+            let query_vec = super::embed::load_embedding(db, asset_id, &model_id)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::InvalidRequest("该素材尚无向量，请等待 embed 完成".into())
+                })?;
             (model_id, query_vec)
         }
     };
@@ -1499,6 +1605,17 @@ mod tests {
         .await;
         assert_eq!(names(&by_description), vec!["note.png"]);
 
+        let by_name_or_desc = search(
+            &fx.db,
+            r#"{"query":"美食","search_field":"name_description","sort":"file_name","order":"asc"}"#,
+        )
+        .await;
+        assert_eq!(
+            names(&by_name_or_desc),
+            vec!["note.png", "美食之路.png"],
+            "智能搜索字段应命中文件名或描述，不含仅标签命中"
+        );
+
         let by_tags = search(&fx.db, r#"{"query":"美食","search_field":"tags"}"#).await;
         assert_eq!(names(&by_tags), vec!["misc.png"]);
 
@@ -1510,6 +1627,43 @@ mod tests {
         ] {
             assert_eq!(search(&fx.db, json).await.total, 3, "应全列命中: {json}");
         }
+    }
+
+    #[tokio::test]
+    async fn color_similarity_matches_nearby_hues() {
+        let fx = fixture().await;
+        let red = insert_asset(&fx.db, "red.png", "png", 100, 10, None).await;
+        let near = insert_asset(&fx.db, "near-red.png", "png", 100, 10, None).await;
+        let blue = insert_asset(&fx.db, "blue.png", "png", 100, 10, None).await;
+
+        for (id, hex) in [
+            (&red, "#ff0000"),
+            (&near, "#e53935"),
+            (&blue, "#1e88e5"),
+        ] {
+            let hsv = super::super::color::hex_to_hsv(hex).unwrap();
+            sqlx::query(
+                "UPDATE assets SET color_dominant = ?, color_h = ?, color_s = ?, color_v = ? WHERE id = ?",
+            )
+            .bind(hex)
+            .bind(hsv.h)
+            .bind(hsv.s)
+            .bind(hsv.v)
+            .bind(id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        }
+
+        let hit = search(
+            &fx.db,
+            r##"{"color_dominant":"#FF0000","sort":"file_name","order":"asc"}"##,
+        )
+        .await;
+        assert_eq!(names(&hit), vec!["near-red.png", "red.png"]);
+
+        let only_blue = search(&fx.db, r##"{"color_dominant":"#1e88e5"}"##).await;
+        assert_eq!(names(&only_blue), vec!["blue.png"]);
     }
 
     #[tokio::test]
@@ -1912,26 +2066,39 @@ mod tests {
     }
 
     #[test]
-    fn semantic_engine_defaults_to_clip_and_falls_back() {
-        // 缺省 clip
+    fn semantic_engine_defaults_to_text_and_falls_back() {
+        // 缺省 text（CLIP 已退出文字检索）
         let filter = SearchFilter::from_request(SearchRequest::default()).unwrap();
-        assert_eq!(filter.engine, SemanticEngine::Clip);
+        assert_eq!(filter.engine, SemanticEngine::Text);
 
-        // 显式 text
+        // 显式 subtitle 仍可用
         let request: SearchRequest =
-            serde_json::from_str(r#"{"semantic_query":"女","semantic_engine":"text"}"#).unwrap();
+            serde_json::from_str(r#"{"semantic_query":"女","semantic_engine":"subtitle"}"#)
+                .unwrap();
         assert_eq!(
             SearchFilter::from_request(request).unwrap().engine,
-            SemanticEngine::Text
+            SemanticEngine::Subtitle
         );
 
-        // 非法值回落 clip，不报 400
+        // 非法值回落 text，不报 400
         let request: SearchRequest =
             serde_json::from_str(r#"{"semantic_query":"女","semantic_engine":"bge"}"#).unwrap();
         assert_eq!(
             SearchFilter::from_request(request).unwrap().engine,
-            SemanticEngine::Clip
+            SemanticEngine::Text
         );
+    }
+
+    #[tokio::test]
+    async fn clip_engine_with_text_query_is_invalid() {
+        // CLIP 只支持以图搜图，文字查询必须走 text / subtitle。
+        let fx = fixture().await;
+        let request: SearchRequest =
+            serde_json::from_str(r#"{"semantic_query":"女","semantic_engine":"clip"}"#).unwrap();
+        assert!(matches!(
+            execute_search_with_engines(&fx.db, request, None, None).await,
+            Err(ApiError::InvalidFilter)
+        ));
     }
 
     #[test]
@@ -1965,6 +2132,32 @@ mod tests {
             execute_search_with_engines(&fx.db, request, None, Some(text)).await,
             Err(ApiError::ModelNotReady)
         ));
+    }
+
+    #[tokio::test]
+    async fn semantic_fallback_candidates_ignore_fts() {
+        // 回归：智能搜索「FTS 零命中 → 语义兜底」时，候选集不能带着同一个
+        // FTS MATCH 条件，否则用零命中条件再筛一遍，结果恒为空（死锁）。
+        let fx = fixture().await;
+        insert_asset(&fx.db, "cat.png", "png", 100, 10, None).await;
+        insert_asset(&fx.db, "dog.png", "png", 100, 10, None).await;
+
+        let request: SearchRequest = serde_json::from_str(
+            r#"{"query":"不存在的词","semantic_query":"不存在的词","semantic_fallback":true}"#,
+        )
+        .unwrap();
+        let filter = SearchFilter::from_request(request).unwrap();
+        assert!(filter.fts.is_some(), "fallback 模式保留 FTS 供第一步使用");
+
+        // 模拟 execute_semantic_search 里的处理：清掉 fts 再取候选集。
+        let mut semantic_filter = filter.clone();
+        semantic_filter.fts = None;
+        let ids = run_search_ids(&fx.db, &semantic_filter).await.unwrap().ids;
+        assert_eq!(ids.len(), 2, "清掉 fts 后候选集应回到全部素材");
+
+        // 对照：带 fts 的候选集确实为空，证明这是死锁根因。
+        let empty = run_search_ids(&fx.db, &filter).await.unwrap().ids;
+        assert!(empty.is_empty());
     }
 
     #[tokio::test]
@@ -2051,7 +2244,7 @@ mod tests {
         let hit = execute_search_with_engines(
             &fx.db,
             serde_json::from_str(
-                r#"{"query":"sunset","search_field":"name","semantic_query":"sunset","semantic_fallback":true,"semantic_engine":"clip"}"#,
+                r#"{"query":"sunset","search_field":"name","semantic_query":"sunset","semantic_fallback":true,"semantic_engine":"text"}"#,
             )
             .unwrap(),
             None,
@@ -2065,7 +2258,7 @@ mod tests {
         let miss = execute_search_with_engines(
             &fx.db,
             serde_json::from_str(
-                r#"{"query":"nothing","search_field":"name","semantic_query":"nothing","semantic_fallback":true,"semantic_engine":"clip"}"#,
+                r#"{"query":"nothing","search_field":"name","semantic_query":"nothing","semantic_fallback":true,"semantic_engine":"text"}"#,
             )
             .unwrap(),
             None,

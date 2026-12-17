@@ -3,13 +3,19 @@ import { useDeferredValue, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Captions, Film } from "lucide-react";
 
-import { assetsApi } from "@/api/assets";
+import { searchApi } from "@/api/assets";
+import type { SearchRequest } from "@/api/types";
 import { Button } from "@hdm/ui/components/button";
 import { describeError } from "@/lib/errors";
 
 interface SubtitleHitsProps {
   /** 与主搜索框共用的关键词。 */
   query: string;
+  /**
+   * 与主列表同一套素材侧筛选（标签 / 虚拟夹 / 路径前缀等）。
+   * `query` / 语义字段由本组件自行覆盖，不沿用列表的语义引擎。
+   */
+  filters: SearchRequest;
   /** 点击命中：打开该素材详情并跳到 `startMs`。 */
   onPick: (assetId: string, startMs: number) => void;
 }
@@ -34,15 +40,27 @@ const SUBTITLE_MODES = [
  * 有命中才展示；空结果整块隐藏，避免和技术说明抢主列表空态。
  * `semantic` 只影响字幕检索，不改 URL：主搜索框的「语义」是另一条独立链路。
  */
-export function SubtitleHits({ query, onPick }: SubtitleHitsProps) {
+export function SubtitleHits({ query, filters, onPick }: SubtitleHitsProps) {
   const deferred = useDeferredValue(query.trim());
   const [semantic, setSemantic] = useState(false);
   const enabled = deferred.length > 0;
 
   const hits = useQuery({
-    queryKey: ["subtitles", "search", deferred, semantic],
+    queryKey: ["subtitles", "search", deferred, semantic, filters],
     queryFn: ({ signal }) =>
-      assetsApi.searchSubtitles({ query: deferred, semantic, limit: 20 }, signal),
+      searchApi.subtitleHits(
+        {
+          ...filters,
+          query: deferred,
+          semantic_engine: semantic ? "subtitle" : undefined,
+          semantic_query: undefined,
+          similar_to_asset_id: undefined,
+          semantic_fallback: undefined,
+          page: 1,
+          page_size: 20,
+        },
+        signal,
+      ),
     enabled,
     staleTime: 30_000,
     retry: false,

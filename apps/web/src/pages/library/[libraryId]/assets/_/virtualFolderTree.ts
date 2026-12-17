@@ -19,6 +19,110 @@ export function findVirtualFolder(
   return undefined;
 }
 
+/** 在父级末尾插入节点；`parentId === null` 表示根级。 */
+export function insertVirtualFolder(
+  tree: VirtualFolderNodeDTO[],
+  node: VirtualFolderNodeDTO,
+  parentId: string | null = null,
+): VirtualFolderNodeDTO[] {
+  if (parentId === null) {
+    return [...tree, { ...node, parent_id: undefined }];
+  }
+  return tree.map((item) => {
+    if (item.id === parentId) {
+      return {
+        ...item,
+        children: [...item.children, { ...node, parent_id: parentId }],
+      };
+    }
+    return {
+      ...item,
+      children: insertVirtualFolder(item.children, node, parentId),
+    };
+  });
+}
+
+export function renameVirtualFolder(
+  tree: VirtualFolderNodeDTO[],
+  id: string,
+  name: string,
+): VirtualFolderNodeDTO[] {
+  return tree.map((node) => {
+    if (node.id === id) {
+      return { ...node, name };
+    }
+    return { ...node, children: renameVirtualFolder(node.children, id, name) };
+  });
+}
+
+/** 摘出节点（含子树），返回新树与被摘节点。 */
+function extractVirtualFolder(
+  tree: VirtualFolderNodeDTO[],
+  id: string,
+): { tree: VirtualFolderNodeDTO[]; node: VirtualFolderNodeDTO | null } {
+  let extracted: VirtualFolderNodeDTO | null = null;
+  const walk = (nodes: VirtualFolderNodeDTO[]): VirtualFolderNodeDTO[] => {
+    const next: VirtualFolderNodeDTO[] = [];
+    for (const node of nodes) {
+      if (node.id === id) {
+        extracted = node;
+        continue;
+      }
+      next.push({ ...node, children: walk(node.children) });
+    }
+    return next;
+  };
+  return { tree: walk(tree), node: extracted };
+}
+
+/** 换父级 / 同级重排；`index` 省略则落到目标父级末尾。 */
+export function moveVirtualFolder(
+  tree: VirtualFolderNodeDTO[],
+  id: string,
+  parentId: string | null,
+  index?: number,
+): VirtualFolderNodeDTO[] {
+  const { tree: without, node } = extractVirtualFolder(tree, id);
+  if (!node) {
+    return tree;
+  }
+  const moved: VirtualFolderNodeDTO = {
+    ...node,
+    parent_id: parentId ?? undefined,
+  };
+  const insertAt = (siblings: VirtualFolderNodeDTO[]): VirtualFolderNodeDTO[] => {
+    const next = [...siblings];
+    const at =
+      index === undefined ? next.length : Math.max(0, Math.min(index, next.length));
+    next.splice(at, 0, moved);
+    return next;
+  };
+  if (parentId === null) {
+    return insertAt(without);
+  }
+  const insertInto = (nodes: VirtualFolderNodeDTO[]): VirtualFolderNodeDTO[] =>
+    nodes.map((item) => {
+      if (item.id === parentId) {
+        return { ...item, children: insertAt(item.children) };
+      }
+      return { ...item, children: insertInto(item.children) };
+    });
+  return insertInto(without);
+}
+
+/** 删除节点及其子孙。 */
+export function removeVirtualSubtree(
+  tree: VirtualFolderNodeDTO[],
+  id: string,
+): VirtualFolderNodeDTO[] {
+  return tree
+    .filter((node) => node.id !== id)
+    .map((node) => ({
+      ...node,
+      children: removeVirtualSubtree(node.children, id),
+    }));
+}
+
 /** 从根到目标的名称链（含自身），找不到则空数组。 */
 export function virtualFolderBreadcrumb(
   nodes: VirtualFolderNodeDTO[],

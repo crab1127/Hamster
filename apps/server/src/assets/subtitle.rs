@@ -14,10 +14,12 @@ use hdm_api_contract::{
     SubtitleSegmentsDTO, SubtitleTrackDTO, DEFAULT_SUBTITLE_LIMIT, MAX_HIT_TEXT_CHARS,
     MAX_SUBTITLE_LIMIT, TRIGRAM_MIN_CHARS,
 };
-use sqlx::{Row, SqlitePool};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use uuid::Uuid;
 
 use crate::db::Db;
+
+use super::search::{self, SearchFilter};
 
 /// 原站下载来的字幕。
 pub const SOURCE_DOWNLOADED: &str = "downloaded";
@@ -795,6 +797,15 @@ pub async fn search(
     db: &Db,
     request: SubtitleSearchRequest,
 ) -> anyhow::Result<SubtitleSearchResponse> {
+    search_with_asset_filter(db, request, None).await
+}
+
+/// 字面字幕检索；`asset_filter` 叠加与 `/api/search` 相同的素材侧筛选。
+pub async fn search_with_asset_filter(
+    db: &Db,
+    request: SubtitleSearchRequest,
+    asset_filter: Option<&SearchFilter>,
+) -> anyhow::Result<SubtitleSearchResponse> {
     let query = request.query.trim().to_string();
     if query.is_empty() {
         anyhow::bail!("empty query");
@@ -807,7 +818,7 @@ pub async fn search(
     let offset = request.offset.unwrap_or(0) as i64;
 
     let pool = db.pool();
-    let asset_filter = request.asset_id.as_deref();
+    let asset_id = request.asset_id.as_deref();
     // trigram 对 < 3 字符的词恒不命中：只要有一个词太短，整条 MATCH 就空，
     // 所以「全部词都够长」才走 trigram，否则整句退回 LIKE（D-066）。
     let use_trigram = terms
@@ -815,12 +826,13 @@ pub async fn search(
         .all(|term| char_len(term) >= TRIGRAM_MIN_CHARS);
 
     let hits = if use_trigram {
-        query_trigram(pool, &terms, asset_filter, limit, offset).await?
+        query_trigram(pool, &terms, asset_id, asset_filter, limit, offset).await?
     } else {
-        query_like(pool, &terms, asset_filter, limit, offset).await?
+        query_like(pool, &terms, asset_id, asset_filter, limit, offset).await?
     };
-    let total = count_matches(pool, &terms, asset_filter, use_trigram, false).await?;
-    let asset_total = count_matches(pool, &terms, asset_filter, use_trigram, true).await?;
+    let total = count_matches(pool, &terms, asset_id, asset_filter, use_trigram, false).await?;
+    let asset_total =
+        count_matches(pool, &terms, asset_id, asset_filter, use_trigram, true).await?;
 
     let items = enrich(pool, hits).await?;
 
@@ -838,64 +850,84 @@ const HIT_SELECT: &str = "SELECT s.id AS segment_id, s.asset_id, s.lang, s.start
 FROM subtitle_segments s
 JOIN assets a ON a.id = s.asset_id AND a.deleted_at IS NULL";
 
-/// trigram 命中条件：`s.id IN (MATCH 结果)`。MATCH 只认表名，不能写别名。
-fn trigram_predicate(asset_filter: bool) -> String {
-    format!(
+fn push_trigram_match(qb: &mut QueryBuilder<'_, Sqlite>, terms: &[String]) {
+    qb.push(
         "s.id IN (SELECT segment_id FROM subtitle_segments_fts
-                  WHERE subtitle_segments_fts MATCH ?){}",
-        if asset_filter { " AND s.asset_id = ?" } else { "" }
-    )
+                  WHERE subtitle_segments_fts MATCH ",
+    );
+    qb.push_bind(fts_expression_terms(terms));
+    qb.push(")");
 }
 
-/// LIKE 命中条件：每个词一条 `LIKE`，词之间 AND。
-fn like_predicate(terms: usize, asset_filter: bool) -> String {
-    let mut parts: Vec<String> = (0..terms)
-        .map(|_| "(s.text LIKE ? ESCAPE '\\')".to_string())
-        .collect();
-    if asset_filter {
-        parts.push("s.asset_id = ?".to_string());
+fn push_like_match(qb: &mut QueryBuilder<'_, Sqlite>, terms: &[String]) {
+    for (index, term) in terms.iter().enumerate() {
+        if index > 0 {
+            qb.push(" AND ");
+        }
+        qb.push("(s.text LIKE ");
+        qb.push_bind(like_pattern(term));
+        qb.push(" ESCAPE '\\')");
     }
-    parts.join(" AND ")
+}
+
+fn push_asset_scope(
+    qb: &mut QueryBuilder<'_, Sqlite>,
+    asset_id: Option<&str>,
+    asset_filter: Option<&SearchFilter>,
+) {
+    if let Some(id) = asset_id {
+        qb.push(" AND s.asset_id = ");
+        qb.push_bind(id.to_string());
+    }
+    if let Some(filter) = asset_filter {
+        if search::has_asset_metadata_constraints(filter) {
+            search::push_asset_metadata_filters(qb, filter);
+        } else {
+            // 无元数据筛选时仍隐藏剪藏内联附件，与素材列表可见性一致。
+            qb.push(" AND a.attachment_of IS NULL");
+        }
+    } else {
+        qb.push(" AND a.attachment_of IS NULL");
+    }
 }
 
 async fn query_trigram(
     pool: &SqlitePool,
     terms: &[String],
-    asset_filter: Option<&str>,
+    asset_id: Option<&str>,
+    asset_filter: Option<&SearchFilter>,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<HitRow>, sqlx::Error> {
-    let sql = format!(
-        "{HIT_SELECT} WHERE {} ORDER BY s.asset_id, s.start_ms LIMIT ? OFFSET ?",
-        trigram_predicate(asset_filter.is_some())
-    );
-    let mut statement = sqlx::query(&sql).bind(fts_expression_terms(terms));
-    if let Some(asset_id) = asset_filter {
-        statement = statement.bind(asset_id);
-    }
-    let rows = statement.bind(limit).bind(offset).fetch_all(pool).await?;
+    let mut qb = QueryBuilder::new(HIT_SELECT);
+    qb.push(" WHERE ");
+    push_trigram_match(&mut qb, terms);
+    push_asset_scope(&mut qb, asset_id, asset_filter);
+    qb.push(" ORDER BY s.asset_id, s.start_ms LIMIT ");
+    qb.push_bind(limit);
+    qb.push(" OFFSET ");
+    qb.push_bind(offset);
+    let rows = qb.build().fetch_all(pool).await?;
     Ok(rows.into_iter().map(map_hit).collect())
 }
 
 async fn query_like(
     pool: &SqlitePool,
     terms: &[String],
-    asset_filter: Option<&str>,
+    asset_id: Option<&str>,
+    asset_filter: Option<&SearchFilter>,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<HitRow>, sqlx::Error> {
-    let sql = format!(
-        "{HIT_SELECT} WHERE {} ORDER BY s.asset_id, s.start_ms LIMIT ? OFFSET ?",
-        like_predicate(terms.len(), asset_filter.is_some())
-    );
-    let mut statement = sqlx::query(&sql);
-    for term in terms {
-        statement = statement.bind(like_pattern(term));
-    }
-    if let Some(asset_id) = asset_filter {
-        statement = statement.bind(asset_id);
-    }
-    let rows = statement.bind(limit).bind(offset).fetch_all(pool).await?;
+    let mut qb = QueryBuilder::new(HIT_SELECT);
+    qb.push(" WHERE ");
+    push_like_match(&mut qb, terms);
+    push_asset_scope(&mut qb, asset_id, asset_filter);
+    qb.push(" ORDER BY s.asset_id, s.start_ms LIMIT ");
+    qb.push_bind(limit);
+    qb.push(" OFFSET ");
+    qb.push_bind(offset);
+    let rows = qb.build().fetch_all(pool).await?;
     Ok(rows.into_iter().map(map_hit).collect())
 }
 
@@ -918,7 +950,8 @@ fn map_hit(row: sqlx::sqlite::SqliteRow) -> HitRow {
 async fn count_matches(
     pool: &SqlitePool,
     terms: &[String],
-    asset_filter: Option<&str>,
+    asset_id: Option<&str>,
+    asset_filter: Option<&SearchFilter>,
     use_trigram: bool,
     distinct_assets: bool,
 ) -> Result<i64, sqlx::Error> {
@@ -927,29 +960,17 @@ async fn count_matches(
     } else {
         "COUNT(*)"
     };
-    let predicate = if use_trigram {
-        trigram_predicate(asset_filter.is_some())
-    } else {
-        like_predicate(terms.len(), asset_filter.is_some())
-    };
-    let sql = format!(
+    let mut qb = QueryBuilder::new(format!(
         "SELECT {projection} FROM subtitle_segments s
-         JOIN assets a ON a.id = s.asset_id AND a.deleted_at IS NULL
-         WHERE {predicate}"
-    );
-
-    let mut statement = sqlx::query_scalar::<_, i64>(&sql);
+         JOIN assets a ON a.id = s.asset_id AND a.deleted_at IS NULL WHERE "
+    ));
     if use_trigram {
-        statement = statement.bind(fts_expression_terms(terms));
+        push_trigram_match(&mut qb, terms);
     } else {
-        for term in terms {
-            statement = statement.bind(like_pattern(term));
-        }
+        push_like_match(&mut qb, terms);
     }
-    if let Some(asset_id) = asset_filter {
-        statement = statement.bind(asset_id);
-    }
-    statement.fetch_one(pool).await
+    push_asset_scope(&mut qb, asset_id, asset_filter);
+    qb.build_query_scalar().fetch_one(pool).await
 }
 
 /// 给命中片段补上前后各一条上下文。
@@ -1221,8 +1242,36 @@ pub async fn search_semantic(
     model_id: &str,
     query_vec: &[f32],
 ) -> anyhow::Result<SubtitleSearchResponse> {
+    search_semantic_with_asset_filter(db, request, model_id, query_vec, None).await
+}
+
+/// 语义字幕检索 + 可选素材侧筛选（标签 / 虚拟夹等）。
+pub async fn search_semantic_with_asset_filter(
+    db: &Db,
+    request: &SubtitleSearchRequest,
+    model_id: &str,
+    query_vec: &[f32],
+    asset_filter: Option<&SearchFilter>,
+) -> anyhow::Result<SubtitleSearchResponse> {
     let limit = limit_of(request.limit) as usize;
     let offset = request.offset.unwrap_or(0) as usize;
+
+    let allowed_assets = match asset_filter {
+        Some(filter) if search::has_asset_metadata_constraints(filter) => {
+            Some(matching_asset_ids(db, filter).await?)
+        }
+        _ => None,
+    };
+    if let Some(allowed) = allowed_assets.as_ref() {
+        if allowed.is_empty() {
+            return Ok(SubtitleSearchResponse {
+                items: Vec::new(),
+                total: 0,
+                asset_total: 0,
+                matcher: "semantic".to_string(),
+            });
+        }
+    }
 
     let all = load_window_vectors(db.pool(), model_id).await?;
     let mut scored: Vec<(usize, f32)> = all
@@ -1233,6 +1282,9 @@ pub async fn search_semantic(
                 .asset_id
                 .as_deref()
                 .is_none_or(|asset_id| window.asset_id == asset_id)
+                && allowed_assets
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&window.asset_id))
         })
         .map(|(index, window)| (index, model_runtime::cosine_similarity(query_vec, &window.embedding)))
         .filter(|(_, score)| *score >= SEMANTIC_MIN_SCORE)
@@ -1280,6 +1332,17 @@ pub async fn search_semantic(
         asset_total,
         matcher: "semantic".to_string(),
     })
+}
+
+/// 语义路径：先用与列表相同的 WHERE 取出允许的素材 id。
+async fn matching_asset_ids(
+    db: &Db,
+    filter: &SearchFilter,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    let mut qb = QueryBuilder::new("SELECT a.id FROM assets a WHERE a.deleted_at IS NULL");
+    search::push_asset_metadata_filters(&mut qb, filter);
+    let ids: Vec<String> = qb.build_query_scalar().fetch_all(db.pool()).await?;
+    Ok(ids.into_iter().collect())
 }
 
 /// 给素材排一次窗口编码任务（字幕变更后调用，幂等靠唯一活跃索引）。
@@ -1649,6 +1712,58 @@ mod tests {
         // trigram 是「精确子串」语义：不连续的三字窗口不该命中
         let miss = search(&fx.db, request("聊聊字")).await.unwrap();
         assert_eq!(miss.total, 0, "trigram 不做模糊匹配，必须整段连续");
+    }
+
+    #[tokio::test]
+    async fn literal_search_respects_tag_filter() {
+        use hdm_api_contract::SearchRequest;
+
+        let fx = fixture().await;
+        let tagged = insert_asset(&fx.db, "tagged.mp4").await;
+        let other = insert_asset(&fx.db, "other.mp4").await;
+        ingest_sample(&fx, &tagged).await;
+        ingest_sample(&fx, &other).await;
+
+        let tag_id = Uuid::now_v7().to_string();
+        let now = now_rfc3339();
+        sqlx::query("INSERT INTO tags (id, name, color, created_at) VALUES (?, 'demo', NULL, ?)")
+            .bind(&tag_id)
+            .bind(&now)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO asset_tags (asset_id, tag_id) VALUES (?, ?)")
+            .bind(&tagged)
+            .bind(&tag_id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+
+        let filter = SearchFilter::from_request(SearchRequest {
+            tags: Some(vec!["demo".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+        let response = search_with_asset_filter(&fx.db, request("本地字幕"), Some(&filter))
+            .await
+            .unwrap();
+        assert_eq!(response.total, 1);
+        assert_eq!(response.items[0].asset_id, tagged);
+
+        let miss = search_with_asset_filter(
+            &fx.db,
+            request("本地字幕"),
+            Some(
+                &SearchFilter::from_request(SearchRequest {
+                    tags: Some(vec!["missing".into()]),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(miss.total, 0);
     }
 
     #[tokio::test]

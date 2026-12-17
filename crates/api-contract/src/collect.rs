@@ -341,6 +341,9 @@ pub struct YtdlpContent {
     pub provider: Option<String>,
     pub media_type: MediaType,
     pub is_playlist: bool,
+    /// yt-dlp 标记为直播 / 未开播；直播无固定时长，前端据此显示对应提示。
+    #[serde(default)]
+    pub is_live: bool,
     pub entry_count: u32,
     pub formats: Vec<ProbeFormatDTO>,
     /// 命中 5 分钟缓存时为 true（此时 `elapsed_ms` 是 0）。
@@ -539,6 +542,13 @@ pub struct DownloadTaskDTO {
     pub duration_ms: Option<i64>,
     pub thumbnail_url: Option<String>,
     pub quality: String,
+    /// 来源解析方式：`direct` / `ytdlp` / `gallerydl` / `torrent`（0004 migration）。
+    /// 与 `engine` 分离；旧客户端可忽略。
+    #[serde(default)]
+    pub resolver_id: Option<String>,
+    /// 统一清晰度 id；yt-dlp 任务当前与 format_id 对齐，其余为 `original`。
+    #[serde(default)]
+    pub quality_id: Option<String>,
     /// `ytdlp`（默认）或 `aria2` / `gallerydl` / `http`。
     #[serde(default = "default_engine_ytdlp")]
     pub engine: String,
@@ -568,4 +578,94 @@ pub struct DownloadTaskDTO {
 
 fn default_engine_ytdlp() -> String {
     "ytdlp".to_string()
+}
+
+// ============ 订阅（Step 4 / 播放列表监听） ============
+
+/// 订阅类型。当前实现 `playlist`，`live` 为 Step 5 预留。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscribeKind {
+    Playlist,
+    Live,
+}
+
+impl SubscribeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Playlist => "playlist",
+            Self::Live => "live",
+        }
+    }
+}
+
+/// `GET /api/collect/subscriptions` 的元素。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscribeTargetDTO {
+    pub id: String,
+    pub kind: SubscribeKind,
+    pub resolver_id: String,
+    pub source_url: String,
+    pub title: Option<String>,
+    pub library_id: String,
+    pub enabled: bool,
+    pub interval_seconds: i64,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub consecutive_failures: i64,
+    /// 已发现条目数 / 已入队数 / 入队失败数。
+    pub total_entries: i64,
+    pub queued_entries: i64,
+    pub failed_entries: i64,
+    /// 直播间：当前是否有正在录制的活跃场次。
+    #[serde(default)]
+    pub is_live: bool,
+    /// 直播间：当前活跃场次 id。
+    #[serde(default)]
+    pub current_session_id: Option<String>,
+    /// 直播间：历史场次总数（含当前）。
+    #[serde(default)]
+    pub session_count: i64,
+    pub created_at: String,
+}
+
+/// 直播间的一场录制记录。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveSessionDTO {
+    pub id: String,
+    pub watch_target_id: String,
+    pub session_key: String,
+    pub status: String,
+    pub task_id: Option<String>,
+    pub title: Option<String>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub last_seen_live_at: Option<String>,
+}
+
+/// `POST /api/collect/subscriptions` 请求体。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreateSubscribeRequest {
+    pub kind: SubscribeKind,
+    pub url: String,
+    /// 目标库；缺省用 collect 默认库。
+    pub library_id: Option<String>,
+    /// 解析器；缺省 `ytdlp`。
+    pub resolver_id: Option<String>,
+    /// 统一清晰度；播放列表条目下载时的默认档。
+    pub quality_id: Option<String>,
+    /// yt-dlp 格式选择器（优先于 quality_id）。
+    pub format_id: Option<String>,
+    pub title: Option<String>,
+    /// 请求头（Cookie / Referer 等）。数组形式避免 map 的键顺序问题。
+    pub headers: Vec<(String, String)>,
+    /// 检查间隔（秒）；缺省 1800，小于 60 按 60 算。
+    pub interval_seconds: Option<i64>,
+}
+
+impl Default for SubscribeKind {
+    fn default() -> Self {
+        Self::Playlist
+    }
 }

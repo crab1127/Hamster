@@ -1,7 +1,7 @@
 import { translate } from "@/i18n";
 import { useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Loader2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Check } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -11,19 +11,17 @@ import {
   DialogTitle,
 } from "@hdm/ui/components/dialog";
 import { Button } from "@hdm/ui/components/button";
-import { assetsApi, boardsApi } from "@/api/assets";
+import { assetsApi, searchApi } from "@/api/assets";
 import { FileIcon } from "@/components/FileIcon";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
-import type { BoardDetailDTO } from "@/api/types";
-import { queryKeys } from "./hooks";
-import { describeError } from "@/lib/errors";
+import type { AssetDTO } from "@/api/types";
 
 interface AddBoardAssetsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  boardId: string;
   existingIds: ReadonlySet<string>;
-  onAdded: (detail: BoardDetailDTO) => void;
+  /** 选中的素材交给父组件本地入图，再节流写回 content。 */
+  onAdd: (assets: AssetDTO[]) => void;
 }
 
 /** 一页 120 条足够选：MVP 不做分页选择，避免弹窗变成第二个素材库。 */
@@ -33,35 +31,20 @@ const PICKER_PAGE_SIZE = 120;
 export function AddBoardAssetsDialog({
   open,
   onOpenChange,
-  boardId,
   existingIds,
-  onAdded,
+  onAdd,
 }: AddBoardAssetsDialogProps) {
   const baseUrl = useApiBaseUrl();
-  const queryClient = useQueryClient();
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
-  const [error, setError] = useState<string | null>(null);
 
   const assets = useQuery({
     queryKey: ["assets", "board-picker"],
-    queryFn: () => assetsApi.list({ page: 1, page_size: PICKER_PAGE_SIZE }),
+    queryFn: () => searchApi.search({ page: 1, page_size: PICKER_PAGE_SIZE }),
     enabled: open,
     staleTime: 15_000,
   });
 
   const items = useMemo(() => assets.data?.items ?? [], [assets.data]);
-
-  const importMutation = useMutation({
-    mutationFn: (ids: string[]) => boardsApi.importNodes(boardId, { asset_ids: ids }),
-    onSuccess: (detail) => {
-      setSelected(new Set());
-      setError(null);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.boards() });
-      onAdded(detail);
-      onOpenChange(false);
-    },
-    onError: (cause) => setError(describeError(cause)),
-  });
 
   const toggle = (id: string) => {
     setSelected((previous) => {
@@ -73,6 +56,14 @@ export function AddBoardAssetsDialog({
       }
       return next;
     });
+  };
+
+  const confirm = () => {
+    const picked = items.filter((asset) => selected.has(asset.id));
+    if (picked.length === 0) return;
+    onAdd(picked);
+    setSelected(new Set());
+    onOpenChange(false);
   };
 
   return (
@@ -137,24 +128,13 @@ export function AddBoardAssetsDialog({
           )}
         </div>
 
-        {error && <p className="text-[11px] text-destructive">{error}</p>}
-
         <DialogFooter>
           <span className="mr-auto text-[11px] text-muted-foreground">
             {" "}{translate("已选 {{p0}} 项", { p0: selected.size })}{" "}</span>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             {" "}{translate("取消")}{" "}</Button>
-          <Button
-            disabled={selected.size === 0 || importMutation.isPending}
-            onClick={() => importMutation.mutate([...selected])}
-          >
-            {importMutation.isPending ? (
-              <>
-                <Loader2 className="size-3.5 animate-spin" aria-hidden />
-                {" "}{translate("添加中…")}{" "}</>
-            ) : (
-              translate("加入画布")
-            )}
+          <Button disabled={selected.size === 0} onClick={confirm}>
+            {translate("加入画布")}
           </Button>
         </DialogFooter>
       </DialogContent>

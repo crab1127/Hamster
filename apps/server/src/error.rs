@@ -23,8 +23,6 @@ pub enum ApiError {
     ScanNotFound,
     #[error("board not found")]
     BoardNotFound,
-    #[error("board node not found")]
-    BoardNodeNotFound,
     #[error("invalid path: {0}")]
     InvalidPath(String),
     #[error("invalid filter")]
@@ -53,6 +51,9 @@ pub enum ApiError {
     WatchRootOverlap { detail: String },
     #[error("asset path conflict: another active asset occupies the same path")]
     AssetPathConflict,
+    /// 乐观锁失败：客户端持有的版本已被他人改过。
+    #[error("{0}")]
+    Conflict(String),
     #[error("thumbnail not ready")]
     ThumbnailNotReady,
     #[error("unsupported format")]
@@ -117,7 +118,6 @@ impl ApiError {
             | Self::TagNotFound
             | Self::ScanNotFound
             | Self::BoardNotFound
-            | Self::BoardNodeNotFound
             | Self::DownloadTaskNotFound
             | Self::SubtitleNotFound
             | Self::NotificationNotFound
@@ -126,6 +126,7 @@ impl ApiError {
             | Self::DuplicateWatchRoot
             | Self::WatchRootOverlap { .. }
             | Self::AssetPathConflict
+            | Self::Conflict(_)
             | Self::ToolNotReady { .. }
             | Self::DownloadTaskState(_)
             | Self::NoSourceUrl => StatusCode::CONFLICT,
@@ -149,7 +150,6 @@ impl ApiError {
             Self::TagNotFound => "TAG_NOT_FOUND",
             Self::ScanNotFound => "SCAN_NOT_FOUND",
             Self::BoardNotFound => "BOARD_NOT_FOUND",
-            Self::BoardNodeNotFound => "BOARD_NODE_NOT_FOUND",
             Self::InvalidPath(_) => "INVALID_PATH",
             Self::InvalidFilter => "INVALID_FILTER",
             Self::InvalidTagName(_) => "INVALID_TAG_NAME",
@@ -163,6 +163,7 @@ impl ApiError {
             Self::DuplicateWatchRoot => "DUPLICATE_WATCH_ROOT",
             Self::WatchRootOverlap { .. } => "WATCH_ROOT_OVERLAP",
             Self::AssetPathConflict => "ASSET_PATH_CONFLICT",
+            Self::Conflict(_) => "CONFLICT",
             Self::ThumbnailNotReady => "THUMBNAIL_NOT_READY",
             Self::UnsupportedFormat => "UNSUPPORTED_FORMAT",
             Self::FfmpegUnavailable => "FFMPEG_UNAVAILABLE",

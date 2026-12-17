@@ -16,7 +16,7 @@ import type {
   DuplicateListResponse,
   SearchRequest,
   TagDTO,
-  VirtualFolderNodeDTO,
+  VirtualFolderTreeDTO,
   WatchRootDTO,
   WatchSubfolderDTO,
 } from "@/api/types";
@@ -25,17 +25,17 @@ import type {
 export const ASSETS_PAGE_SIZE = 100;
 
 /**
- * 数据源：无筛选走 `GET /api/assets`（便宜、可分页），
- * 有筛选/搜索/排序走 `POST /api/search`。两者返回同一个分页结构，上层不区分。
+ * 素材列表统一走 `POST /api/search`：空条件 = 全库浏览，有条件 = 筛选/语义。
+ * （`GET /api/assets` 仅服务端兼容入口，前端不再调用。）
  */
-export type LibrarySource = { kind: "all" } | { kind: "search"; request: SearchRequest };
+export type LibrarySource = SearchRequest;
 
 export const queryKeys = {
   /**
    * 统一挂在 `["assets"]` 下：`useScan` 里 `invalidateQueries({ queryKey: ["assets"] })`
    * 靠前缀匹配就能同时命中列表与详情页。
    */
-  library: (source: LibrarySource) => ["assets", "library", source] as const,
+  library: (request: LibrarySource) => ["assets", "library", request] as const,
   asset: (id: string) => ["assets", "detail", id] as const,
   tags: () => ["tags"] as const,
   boards: () => ["boards"] as const,
@@ -47,15 +47,15 @@ export const queryKeys = {
 };
 
 /** 无限列表：`getNextPageParam` 用服务端返回的 total 判断还有没有下一页。 */
-export function useLibraryAssets(source: LibrarySource) {
+export function useLibraryAssets(request: LibrarySource) {
   return useInfiniteQuery<AssetListResponse>({
-    queryKey: queryKeys.library(source),
+    queryKey: queryKeys.library(request),
     queryFn: ({ pageParam, signal }) => {
       const page = pageParam as number;
-      if (source.kind === "search") {
-        return searchApi.search({ ...source.request, page, page_size: ASSETS_PAGE_SIZE });
-      }
-      return assetsApi.list({ page, page_size: ASSETS_PAGE_SIZE }, signal);
+      return searchApi.search(
+        { ...request, page, page_size: ASSETS_PAGE_SIZE },
+        signal,
+      );
     },
     initialPageParam: 1,
     getNextPageParam: (lastPage) => {
@@ -129,7 +129,7 @@ export function useWatchSubfolders(rootId: string | undefined, rel: string | und
 }
 
 export function useVirtualFolderTree() {
-  return useQuery<VirtualFolderNodeDTO[]>({
+  return useQuery<VirtualFolderTreeDTO>({
     queryKey: queryKeys.virtualFolders(),
     queryFn: virtualFoldersApi.tree,
     staleTime: 30_000,

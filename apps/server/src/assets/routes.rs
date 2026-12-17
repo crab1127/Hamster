@@ -23,23 +23,21 @@ use model_runtime::ToolId;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
     CaptureKind, ClipCreateResponse, CreateClipRequest, ExportAssetsRequest, ExportAssetsResponse,
-    BoardDTO, BoardDetailDTO, BoardEdgeDTO, BoardNodeDTO,
-    CreateBoardEdgeRequest, CreateBoardNodeRequest, CreateBoardRequest, ImportBoardNodesRequest,
-    UpdateBoardNodeRequest, UpdateBoardRequest,
+    BoardDTO, BoardDetailDTO, CreateBoardRequest, UpdateBoardRequest,
     ClearTagAssociationsResponse, CreateLinkRequest, CreateTagRequest,
-    CreateTextRequest, CreateVirtualFolderRequest, CreateWatchRootRequest, CreateWebAssetResponse,
+    CreateTextRequest, CreateWatchRootRequest, CreateWebAssetResponse,
     MergeTagsRequest, MergeTagsResponse,
     DuplicateListResponse, FetchSubtitleResponse, ImportUrlRequest,
     ImportUrlResponse, ScanFilterResponse, ScanFilterWarning, ScanRequest, ScanResponse,
     ScanStatusResponse, ScreenshotCreateResponse,
     ScreenshotQuery, SearchIdsResponse,
-    SearchRequest, SortField, SortOrder, SubtitleSearchRequest, SubtitleSearchResponse,
+    SearchRequest, SearchResultKind, SemanticEngine, SubtitleSearchResponse,
     SubtitleSegmentsDTO, SubtitleTrackDTO, TagDTO, ThumbnailSize, TranscribeStartResponse,
     TranscribeStatusDTO, UpdateAssetRequest,
     UpdateScanFilterRequest,
     UpdateTagRequest,
-    UpdateVirtualFolderRequest, MoveVirtualFolderRequest, VirtualFolderDTO,
-    VirtualFolderMembersRequest, VirtualFolderMembersResponse, VirtualFolderNodeDTO,
+    PutVirtualFolderTreeRequest, VirtualFolderMembersRequest, VirtualFolderMembersResponse,
+    VirtualFolderTreeDTO,
     WatchRootDTO, WatchSubfolderDTO,
     ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_EXPORT_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH,
     ASSET_CONTENT_PATH, ASSET_SUBTITLES_PATH, ASSET_SUBTITLE_BY_LANG_PATH,
@@ -47,23 +45,21 @@ use hdm_api_contract::{
     ASSET_LINKS_PATH, ASSET_CLIPS_PATH, ASSET_SCREENSHOTS_PATH, ASSET_TAG_BY_ID_PATH,
     ASSET_TEXTS_PATH, ASSET_THUMBNAIL_PATH,
     EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH,
-    BOARDS_PATH, BOARD_BY_ID_PATH, BOARD_NODES_PATH, BOARD_NODE_PATH, BOARD_NODES_IMPORT_PATH,
-    BOARD_EDGES_PATH, BOARD_EDGE_BY_ID_PATH,
+    BOARDS_PATH, BOARD_BY_ID_PATH,
     SCAN_PATH, SCAN_STATUS_PATH, SCAN_FILTER_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
-    SUBTITLES_SEARCH_PATH, TAGS_MERGE_PATH, TAGS_PATH,
+    TAGS_MERGE_PATH, TAGS_PATH,
     TAG_ASSOCIATIONS_PATH, TAG_BY_ID_PATH,
-    TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_PATH,
-    VIRTUAL_FOLDERS_TREE_PATH, VIRTUAL_FOLDER_BY_ID_PATH, VIRTUAL_FOLDER_MEMBERS_PATH,
-    VIRTUAL_FOLDER_MOVE_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH, WATCH_ROOT_SUBFOLDERS_PATH,
+    TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_TREE_PATH,
+    VIRTUAL_FOLDER_MEMBERS_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH,
+    WATCH_ROOT_SUBFOLDERS_PATH,
 };
 use serde::Deserialize;
 use tokio_stream::{wrappers::errors::BroadcastStreamRecvError, wrappers::BroadcastStream};
 
 use crate::{
     assets::{
-        batch, board,
-        db::{self, AssetListParams},
-        dto::{load_asset_dtos, Pagination},
+        batch, board, db,
+        dto::load_asset_dtos,
         analysis, asr, content, duplicate, export, import, scan_filter, scanner, screenshot, search,
         subtitle, tags, tasks, text_embed, thumbnail, trash, virtual_folder, watcher, web,
     },
@@ -98,6 +94,7 @@ pub fn router() -> Router<AppState> {
         // ============ 导入过滤规则（迭代 34） ============
         .route(SCAN_FILTER_PATH, get(get_scan_filter).put(put_scan_filter))
         // ============ 素材 ============
+        // GET 列表是兼容入口：内部委托 POST /api/search（空条件 = 全库）。
         .route(ASSETS_PATH, get(list_assets))
         .route(ASSETS_BATCH_PATH, post(batch_assets))
         .route(ASSETS_EXPORT_PATH, post(export_assets))
@@ -119,7 +116,7 @@ pub fn router() -> Router<AppState> {
             post(transcribe_asset_subtitles).get(transcribe_status),
         )
         .route(ASSET_SUBTITLE_BY_LANG_PATH, get(get_asset_subtitle))
-        .route(SUBTITLES_SEARCH_PATH, post(search_subtitles))
+        // 字幕句检索已并入 POST /api/search（result=subtitle_hits）
         // ============ 回收站 ============
         .route(TRASH_PATH, get(list_trash))
         .route(TRASH_EMPTY_PATH, post(empty_trash))
@@ -129,21 +126,12 @@ pub fn router() -> Router<AppState> {
         .route(TAGS_MERGE_PATH, post(merge_tags))
         .route(TAG_BY_ID_PATH, patch(update_tag).delete(delete_tag))
         .route(TAG_ASSOCIATIONS_PATH, delete(clear_tag_associations))
-        // ============ 画布（画布为主） ============
+        // ============ 画布（节点/边经 PATCH content 整份写回） ============
         .route(BOARDS_PATH, get(list_boards).post(create_board))
         .route(
             BOARD_BY_ID_PATH,
             get(get_board).patch(update_board).delete(delete_board),
         )
-        // 批量导入必须注册在单节点之前：避免 `/nodes/import` 被当成 node_id。
-        .route(BOARD_NODES_IMPORT_PATH, post(import_board_nodes))
-        .route(BOARD_NODES_PATH, get(get_board_nodes).post(create_board_node))
-        .route(
-            BOARD_NODE_PATH,
-            patch(update_board_node).delete(remove_board_node),
-        )
-        .route(BOARD_EDGES_PATH, post(create_board_edge))
-        .route(BOARD_EDGE_BY_ID_PATH, delete(delete_board_edge))
         // ============ 搜索 / SSE ============
         .route(SEARCH_PATH, post(search_assets))
         .route(SEARCH_IDS_PATH, post(search_asset_ids))
@@ -155,17 +143,11 @@ pub fn router() -> Router<AppState> {
         )
         .route(WATCH_ROOT_BY_ID_PATH, delete(delete_watch_root))
         .route(WATCH_ROOT_SUBFOLDERS_PATH, get(list_watch_subfolders))
-        // ============ 虚拟文件夹 ============
-        .route(VIRTUAL_FOLDERS_TREE_PATH, get(list_virtual_folder_tree))
+        // ============ 虚拟文件夹（整树 GET/PUT；成员另写） ============
         .route(
-            VIRTUAL_FOLDERS_PATH,
-            post(create_virtual_folder),
+            VIRTUAL_FOLDERS_TREE_PATH,
+            get(list_virtual_folder_tree).put(put_virtual_folder_tree),
         )
-        .route(
-            VIRTUAL_FOLDER_BY_ID_PATH,
-            patch(update_virtual_folder).delete(delete_virtual_folder),
-        )
-        .route(VIRTUAL_FOLDER_MOVE_PATH, post(move_virtual_folder))
         .route(
             VIRTUAL_FOLDER_MEMBERS_PATH,
             post(add_virtual_folder_members).delete(remove_virtual_folder_members),
@@ -295,32 +277,29 @@ async fn put_scan_filter(
     }))
 }
 
+/// `GET /api/assets`：兼容入口，等价于空条件的 `POST /api/search`（只带分页/排序）。
+/// 新代码请直接走 `/api/search`；保留本路由避免外部脚本 / 旧客户端断裂。
 async fn list_assets(
     state: LibState,
     query: Result<Query<AssetListQuery>, QueryRejection>,
 ) -> Result<Json<AssetListResponse>, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
-    let pagination = Pagination::new(query.page, query.page_size);
-    let sort = query.sort.unwrap_or(SortField::CreatedAt);
-    let order = query.order.unwrap_or(SortOrder::Desc);
-
-    let (rows, total) = db::list_assets(
-        &state.db,
-        AssetListParams {
-            page_size: pagination.page_size,
-            offset: pagination.offset(),
-            sort,
-            order,
-        },
-    )
-    .await?;
-
-    Ok(Json(AssetListResponse {
-        items: load_asset_dtos(&state.db, &rows).await?,
-        total,
-        page: pagination.page,
-        page_size: pagination.page_size,
-    }))
+    let request = SearchRequest {
+        page: query.page,
+        page_size: query.page_size,
+        sort: query.sort,
+        order: query.order,
+        ..Default::default()
+    };
+    Ok(Json(
+        search::execute_search_with_engines(
+            &state.db,
+            request,
+            Some(Arc::clone(&state.clip)),
+            Some(Arc::clone(&state.text)),
+        )
+        .await?,
+    ))
 }
 
 async fn asset_detail(
@@ -449,19 +428,51 @@ async fn fetch_asset_subtitles(
     }))
 }
 
-async fn search_subtitles(
-    state: LibState,
-    payload: Result<Json<SubtitleSearchRequest>, JsonRejection>,
-) -> Result<Json<SubtitleSearchResponse>, ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    if request.query.trim().is_empty() {
+/// `POST /api/search` + `result=subtitle_hits`：字幕句命中，素材侧筛选与列表共用。
+async fn run_subtitle_hits_search(
+    state: &LibState,
+    request: SearchRequest,
+) -> Result<SubtitleSearchResponse, ApiError> {
+    let semantic = matches!(request.semantic_engine, Some(SemanticEngine::Subtitle));
+    let query = request
+        .query
+        .clone()
+        .or_else(|| request.semantic_query.clone())
+        .unwrap_or_default();
+    if query.trim().is_empty() {
         return Err(ApiError::InvalidFilter);
     }
-    if !request.semantic {
-        return Ok(Json(subtitle::search(&state.db, request).await?));
+
+    let page = request.page.unwrap_or(1).max(1);
+    let page_size = request.page_size.unwrap_or(20).clamp(1, 100);
+
+    // query / semantic_engine 留给字幕匹配；其余 FilterCondition 走素材侧 WHERE。
+    let mut asset_request = request;
+    asset_request.query = None;
+    asset_request.semantic_query = None;
+    asset_request.similar_to_asset_id = None;
+    asset_request.semantic_fallback = None;
+    asset_request.semantic_engine = None;
+    asset_request.result = None;
+    let asset_filter = search::prepare_filter(&state.db, asset_request).await?;
+
+    let subtitle_request = hdm_api_contract::SubtitleSearchRequest {
+        query,
+        semantic,
+        asset_id: None,
+        limit: Some(page_size as u32),
+        offset: Some(((page - 1) * page_size) as u32),
+    };
+
+    if !semantic {
+        return Ok(subtitle::search_with_asset_filter(
+            &state.db,
+            subtitle_request,
+            Some(&asset_filter),
+        )
+        .await?);
     }
 
-    // 语义检索：query 用文本模型编码，候选来自 `subtitle_windows`（D-069）。
     if !state.text.is_enabled() {
         return Err(ApiError::ModelNotReady);
     }
@@ -470,16 +481,21 @@ async fn search_subtitles(
         .enabled_model_id()
         .map_err(ApiError::Internal)?
         .ok_or(ApiError::ModelNotReady)?;
-    let query = request.query.clone();
+    let encode_query = subtitle_request.query.clone();
     let service = Arc::clone(&state.text);
-    let query_vec = tokio::task::spawn_blocking(move || service.encode_query(&query))
+    let query_vec = tokio::task::spawn_blocking(move || service.encode_query(&encode_query))
         .await
         .map_err(|error| ApiError::Internal(anyhow::anyhow!("文本编码 panic: {error}")))?
         .map_err(|_| ApiError::ModelNotReady)?;
 
-    Ok(Json(
-        subtitle::search_semantic(&state.db, &request, &model_id, &query_vec).await?,
-    ))
+    Ok(subtitle::search_semantic_with_asset_filter(
+        &state.db,
+        &subtitle_request,
+        &model_id,
+        &query_vec,
+        Some(&asset_filter),
+    )
+    .await?)
 }
 
 /// `POST /api/assets/{id}/subtitles/transcribe`：本地 whisper 转写（迭代 22 / D-069）。
@@ -808,70 +824,6 @@ async fn delete_board(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn get_board_nodes(
-    state: LibState,
-    Path(id): Path<String>,
-) -> Result<Json<Vec<BoardNodeDTO>>, ApiError> {
-    let detail = board::get_board_detail(&state.db, &id).await?;
-    Ok(Json(detail.nodes))
-}
-
-async fn create_board_node(
-    state: LibState,
-    Path(id): Path<String>,
-    payload: Result<Json<CreateBoardNodeRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<BoardNodeDTO>), ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    let created = board::create_node(&state.db, &id, request).await?;
-    Ok((StatusCode::CREATED, Json(created)))
-}
-
-async fn import_board_nodes(
-    state: LibState,
-    Path(id): Path<String>,
-    payload: Result<Json<ImportBoardNodesRequest>, JsonRejection>,
-) -> Result<Json<BoardDetailDTO>, ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    Ok(Json(board::import_nodes(&state.db, &id, request).await?))
-}
-
-async fn update_board_node(
-    state: LibState,
-    Path((id, node_id)): Path<(String, String)>,
-    payload: Result<Json<UpdateBoardNodeRequest>, JsonRejection>,
-) -> Result<Json<BoardNodeDTO>, ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    Ok(Json(
-        board::update_node(&state.db, &id, &node_id, request).await?,
-    ))
-}
-
-async fn remove_board_node(
-    state: LibState,
-    Path((id, node_id)): Path<(String, String)>,
-) -> Result<StatusCode, ApiError> {
-    board::remove_node(&state.db, &id, &node_id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn create_board_edge(
-    state: LibState,
-    Path(id): Path<String>,
-    payload: Result<Json<CreateBoardEdgeRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<BoardEdgeDTO>), ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    let created = board::create_edge(&state.db, &id, request).await?;
-    Ok((StatusCode::CREATED, Json(created)))
-}
-
-async fn delete_board_edge(
-    state: LibState,
-    Path((id, edge_id)): Path<(String, String)>,
-) -> Result<StatusCode, ApiError> {
-    board::delete_edge(&state.db, &id, &edge_id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 // ============ 搜索 ============
 
 /// 搜索类接口共用的请求体解析：空 body 与 `{}` 等价。
@@ -888,20 +840,26 @@ fn parse_search_request(body: &Bytes) -> Result<SearchRequest, ApiError> {
 }
 
 /// `POST /api/search`。空 body 与 `{}` 等价：全部未删除素材。
-async fn search_assets(
-    state: LibState,
-    body: Bytes,
-) -> Result<Json<AssetListResponse>, ApiError> {
+///
+/// `result=subtitle_hits` 时返回 [`SubtitleSearchResponse`]，否则 [`AssetListResponse`]。
+async fn search_assets(state: LibState, body: Bytes) -> Result<Response, ApiError> {
     let request = parse_search_request(&body)?;
-    Ok(Json(
-        search::execute_search_with_engines(
-            &state.db,
-            request,
-            Some(Arc::clone(&state.clip)),
-            Some(Arc::clone(&state.text)),
-        )
-        .await?,
-    ))
+    match request.result.unwrap_or(SearchResultKind::Assets) {
+        SearchResultKind::SubtitleHits => {
+            let response = run_subtitle_hits_search(&state, request).await?;
+            Ok(Json(response).into_response())
+        }
+        SearchResultKind::Assets => {
+            let response = search::execute_search_with_engines(
+                &state.db,
+                request,
+                Some(Arc::clone(&state.clip)),
+                Some(Arc::clone(&state.text)),
+            )
+            .await?;
+            Ok(Json(response).into_response())
+        }
+    }
 }
 
 /// `POST /api/search/ids`：只返回当前筛选命中的素材 id，供“按筛选全选”使用。
@@ -972,47 +930,16 @@ async fn list_watch_subfolders(
 
 async fn list_virtual_folder_tree(
     state: LibState,
-) -> Result<Json<Vec<VirtualFolderNodeDTO>>, ApiError> {
+) -> Result<Json<VirtualFolderTreeDTO>, ApiError> {
     Ok(Json(virtual_folder::list_tree(&state.db).await?))
 }
 
-async fn create_virtual_folder(
+async fn put_virtual_folder_tree(
     state: LibState,
-    payload: Result<Json<CreateVirtualFolderRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<VirtualFolderDTO>), ApiError> {
+    payload: Result<Json<PutVirtualFolderTreeRequest>, JsonRejection>,
+) -> Result<Json<VirtualFolderTreeDTO>, ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
-    let dto = virtual_folder::create_folder(&state.db, request).await?;
-    Ok((StatusCode::CREATED, Json(dto)))
-}
-
-async fn update_virtual_folder(
-    state: LibState,
-    Path(id): Path<String>,
-    payload: Result<Json<UpdateVirtualFolderRequest>, JsonRejection>,
-) -> Result<Json<VirtualFolderDTO>, ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    Ok(Json(
-        virtual_folder::update_folder(&state.db, &id, request).await?,
-    ))
-}
-
-async fn move_virtual_folder(
-    state: LibState,
-    Path(id): Path<String>,
-    payload: Result<Json<MoveVirtualFolderRequest>, JsonRejection>,
-) -> Result<Json<VirtualFolderDTO>, ApiError> {
-    let Json(request) = payload.map_err(invalid_json)?;
-    Ok(Json(
-        virtual_folder::move_folder(&state.db, &id, request).await?,
-    ))
-}
-
-async fn delete_virtual_folder(
-    state: LibState,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    virtual_folder::delete_folder(&state.db, &id).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(virtual_folder::put_tree(&state.db, request).await?))
 }
 
 async fn add_virtual_folder_members(
@@ -1159,7 +1086,6 @@ mod tests {
             ASSET_TAG_BY_ID_PATH,
             TAG_BY_ID_PATH,
             TRASH_ITEM_PATH,
-            VIRTUAL_FOLDER_BY_ID_PATH,
             VIRTUAL_FOLDER_MEMBERS_PATH,
             MODEL_BY_ID_PATH,
             MODEL_INSTALL_PATH,

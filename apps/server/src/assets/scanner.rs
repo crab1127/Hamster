@@ -1272,7 +1272,9 @@ async fn replace_content(
                 "UPDATE assets
                  SET file_name = ?, extension = ?, mime_type = ?, file_size = ?,
                      fast_hash = ?, full_hash = NULL, file_modified_at = ?,
-                     color_dominant = NULL, color_palette = NULL, updated_at = ?
+                     color_dominant = NULL, color_palette = NULL,
+                     color_h = NULL, color_s = NULL, color_v = NULL,
+                     updated_at = ?
                  WHERE id = ?",
             )
             .bind(&facts.file_name)

@@ -324,7 +324,7 @@ function ColorRow({
       <Input
         value={filter.color}
         placeholder="#ff5722"
-        aria-label={translate("颜色前缀")}
+        aria-label={translate("颜色（含相近色）")}
         onChange={(event) => onChange({ color: sanitizeHex(event.target.value) })}
         className="h-6 w-[5.5rem] px-1.5 font-mono text-[11px]"
       />

@@ -1,12 +1,11 @@
 //! 领域接口封装：路径与 `crates/api-contract/src/paths.rs` 一一对应。
 //! 组件只调用这里的函数，不自己拼 URL（缩略图除外，见 `thumbnailUrl`）。
 
-import { apiFetch, apiFetchRaw, type QueryValue } from "./client";
+import { apiFetch, apiFetchRaw } from "./client";
 import type {
   AppSettingsDTO,
   UpdateSettingsRequest,
   AssetDTO,
-  AssetListQuery,
   AssetListResponse,
   AttachTagsRequest,
   BatchRequest,
@@ -18,13 +17,7 @@ import type {
   LibraryMetadata,
   BoardDTO,
   BoardDetailDTO,
-  BoardEdgeDTO,
-  BoardNodeDTO,
-  CreateBoardEdgeRequest,
-  CreateBoardNodeRequest,
   CreateBoardRequest,
-  ImportBoardNodesRequest,
-  UpdateBoardNodeRequest,
   UpdateBoardRequest,
   ClearTagAssociationsResponse,
   CreateTagRequest,
@@ -50,31 +43,31 @@ import type {
   UpdateAssetRequest,
   UpdateScanFilterRequest,
   UpdateTagRequest,
-  MoveVirtualFolderRequest,
-  UpdateVirtualFolderRequest,
-  VirtualFolderDTO,
+  PutVirtualFolderTreeRequest,
   VirtualFolderMembersRequest,
   VirtualFolderMembersResponse,
-  VirtualFolderNodeDTO,
+  VirtualFolderTreeDTO,
   WatchRootDTO,
   WatchSubfolderDTO,
-  CreateVirtualFolderRequest,
   ModelPreferencesDTO,
   ModelStatusDTO,
   UpdateModelPreferencesRequest,
   CollectSearchResponseDTO,
   CollectStatusDTO,
   CreateTaskRequest,
+  CreateSubscribeRequest,
   DownloadTaskDTO,
+  LiveSessionDTO,
   ProbeRequest,
   ProbeResponseDTO,
+  SubscribeKind,
+  SubscribeTargetDTO,
   InstallToolRequest,
   ToolPreferencesDTO,
   ToolReleaseDTO,
   ToolStatusDTO,
   UpdateToolPreferencesRequest,
   FetchSubtitleResponse,
-  SubtitleSearchRequest,
   SubtitleSearchResponse,
   SubtitleSegmentsDTO,
   SubtitleTrackDTO,
@@ -87,7 +80,6 @@ import type {
   ClipCreateResponse,
   ScreenshotCreateResponse,
   ScreenshotQuery,
-  TaskSource,
   TaskSummaryDTO,
   NotificationListDTO,
 } from "./types";
@@ -99,18 +91,13 @@ const PATHS = {
   // 应用偏好（跨库全局 KV）：不属于任何库。
   settings: `${PREFIX}/settings`,
   events: `${PREFIX}/events`,
-  // 任务中心：下载 / 模型 / 工具。
+  // 任务中心：`{id}` 为复合 id（download:… / model:… / tool:…）。
   tasks: `${PREFIX}/tasks`,
-  taskCancel: (source: string, id: string) =>
-    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/cancel`,
-  taskRetry: (source: string, id: string) =>
-    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/retry`,
-  taskPause: (source: string, id: string) =>
-    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/pause`,
-  taskResume: (source: string, id: string) =>
-    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}/resume`,
-  taskRemove: (source: string, id: string) =>
-    `${PREFIX}/tasks/${encodeURIComponent(source)}/${encodeURIComponent(id)}`,
+  taskCancel: (id: string) => `${PREFIX}/tasks/${encodeURIComponent(id)}/cancel`,
+  taskRetry: (id: string) => `${PREFIX}/tasks/${encodeURIComponent(id)}/retry`,
+  taskPause: (id: string) => `${PREFIX}/tasks/${encodeURIComponent(id)}/pause`,
+  taskResume: (id: string) => `${PREFIX}/tasks/${encodeURIComponent(id)}/resume`,
+  taskRemove: (id: string) => `${PREFIX}/tasks/${encodeURIComponent(id)}`,
   notifications: `${PREFIX}/notifications`,
   notificationsReadAll: `${PREFIX}/notifications/read-all`,
   notificationRead: (id: string) =>
@@ -138,7 +125,6 @@ const PATHS = {
     `${PREFIX}/assets/${encodeURIComponent(id)}/subtitles/fetch`,
   assetSubtitleTranscribe: (id: string) =>
     `${PREFIX}/assets/${encodeURIComponent(id)}/subtitles/transcribe`,
-  subtitleSearch: `${PREFIX}/subtitles/search`,
   assetTags: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/tags`,
   assetTag: (id: string, tagId: string) =>
     `${PREFIX}/assets/${encodeURIComponent(id)}/tags/${encodeURIComponent(tagId)}`,
@@ -146,28 +132,16 @@ const PATHS = {
   tagsMerge: `${PREFIX}/tags/merge`,
   tag: (id: string) => `${PREFIX}/tags/${encodeURIComponent(id)}`,
   tagAssociations: (id: string) => `${PREFIX}/tags/${encodeURIComponent(id)}/associations`,
-  // 画布：列表 / 详情 / 节点 / 连线。
+  // 画布：列表 / 详情；节点与连线经 PATCH content 整份写回。
   boards: `${PREFIX}/boards`,
   board: (id: string) => `${PREFIX}/boards/${encodeURIComponent(id)}`,
-  boardNodes: (id: string) => `${PREFIX}/boards/${encodeURIComponent(id)}/nodes`,
-  boardNodesImport: (id: string) =>
-    `${PREFIX}/boards/${encodeURIComponent(id)}/nodes/import`,
-  boardNode: (id: string, nodeId: string) =>
-    `${PREFIX}/boards/${encodeURIComponent(id)}/nodes/${encodeURIComponent(nodeId)}`,
-  boardEdges: (id: string) => `${PREFIX}/boards/${encodeURIComponent(id)}/edges`,
-  boardEdge: (id: string, edgeId: string) =>
-    `${PREFIX}/boards/${encodeURIComponent(id)}/edges/${encodeURIComponent(edgeId)}`,
   search: `${PREFIX}/search`,
   searchIds: `${PREFIX}/search/ids`,
   watchRoots: `${PREFIX}/watch-roots`,
   watchRoot: (id: string) => `${PREFIX}/watch-roots/${encodeURIComponent(id)}`,
   watchSubfolders: (id: string) =>
     `${PREFIX}/watch-roots/${encodeURIComponent(id)}/subfolders`,
-  virtualFolders: `${PREFIX}/virtual-folders`,
   virtualFoldersTree: `${PREFIX}/virtual-folders/tree`,
-  virtualFolder: (id: string) => `${PREFIX}/virtual-folders/${encodeURIComponent(id)}`,
-  virtualFolderMove: (id: string) =>
-    `${PREFIX}/virtual-folders/${encodeURIComponent(id)}/move`,
   virtualFolderMembers: (id: string) =>
     `${PREFIX}/virtual-folders/${encodeURIComponent(id)}/members`,
   models: `${PREFIX}/models`,
@@ -188,13 +162,14 @@ const PATHS = {
   collectProbe: `${PREFIX}/collect/probe`,
   collectProbeTorrent: `${PREFIX}/collect/probe/torrent`,
   collectTasks: `${PREFIX}/collect/tasks`,
-  collectTask: (id: string) => `${PREFIX}/collect/tasks/${encodeURIComponent(id)}`,
-  collectTaskPause: (id: string) =>
-    `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/pause`,
-  collectTaskResume: (id: string) =>
-    `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/resume`,
-  collectTaskCancel: (id: string) =>
-    `${PREFIX}/collect/tasks/${encodeURIComponent(id)}/cancel`,
+  // 订阅（Step 4 播放列表监听 / Step 5 直播间监听）。
+  collectSubscriptions: `${PREFIX}/collect/subscriptions`,
+  collectSubscription: (id: string) =>
+    `${PREFIX}/collect/subscriptions/${encodeURIComponent(id)}`,
+  collectSubscriptionCheck: (id: string) =>
+    `${PREFIX}/collect/subscriptions/${encodeURIComponent(id)}/check`,
+  collectSubscriptionSessions: (id: string) =>
+    `${PREFIX}/collect/subscriptions/${encodeURIComponent(id)}/sessions`,
   scan: `${PREFIX}/assets/scan`,
   scanStatus: (scanId: string) =>
     `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/status`,
@@ -214,21 +189,6 @@ const PATHS = {
   libraryMetadata: (id: string) =>
     `${PREFIX}/libraries/${encodeURIComponent(id)}/metadata`,
 } as const;
-
-export interface AssetListParams extends AssetListQuery {
-  page?: number;
-  page_size?: number;
-}
-
-/** 列表分页参数转 query：undefined 会被 apiFetch 跳过。 */
-function listQuery(params: AssetListParams): Record<string, QueryValue> {
-  return {
-    page: params.page,
-    page_size: params.page_size,
-    sort: params.sort,
-    order: params.order,
-  };
-}
 
 export const assetsApi = {
   /** 发起扫描，服务端立即返回 202 与 scan_id。 */
@@ -251,9 +211,6 @@ export const assetsApi = {
       method: "PUT",
       body: { content } satisfies UpdateScanFilterRequest,
     }),
-
-  list: (params: AssetListParams = {}, signal?: AbortSignal) =>
-    apiFetch<AssetListResponse>(PATHS.assets, { query: listQuery(params), signal }),
 
   get: (id: string) => apiFetch<AssetDTO>(PATHS.asset(id)),
 
@@ -306,14 +263,6 @@ export const assetsApi = {
   transcribeStatus: (id: string, signal?: AbortSignal) =>
     apiFetch<TranscribeStatusDTO>(PATHS.assetSubtitleTranscribe(id), { signal }),
 
-  /** 字幕检索：按台词搜，命中带时间码；`semantic: true` 走窗口向量。 */
-  searchSubtitles: (request: SubtitleSearchRequest, signal?: AbortSignal) =>
-    apiFetch<SubtitleSearchResponse>(PATHS.subtitleSearch, {
-      method: "POST",
-      body: request,
-      signal,
-    }),
-
   /** `<img src>` 用；baseUrl 由 `useApiBaseUrl()` 提供。 */
   thumbnailUrl: (baseUrl: string, id: string, size: ThumbnailSize = "medium") =>
     `${baseUrl}${PATHS.thumbnail(id)}?size=${size}`,
@@ -359,36 +308,33 @@ export const boardsApi = {
     apiFetch<BoardDTO>(PATHS.board(id), { method: "PATCH", body: patch }),
 
   remove: (id: string) => apiFetch<void>(PATHS.board(id), { method: "DELETE" }),
-
-  /** 新建节点：text 节点只传 text，file / link 节点传 asset_id。 */
-  createNode: (id: string, request: CreateBoardNodeRequest) =>
-    apiFetch<BoardNodeDTO>(PATHS.boardNodes(id), { method: "POST", body: request }),
-
-  updateNode: (id: string, nodeId: string, patch: UpdateBoardNodeRequest) =>
-    apiFetch<BoardNodeDTO>(PATHS.boardNode(id, nodeId), { method: "PATCH", body: patch }),
-
-  removeNode: (id: string, nodeId: string) =>
-    apiFetch<void>(PATHS.boardNode(id, nodeId), { method: "DELETE" }),
-
-  /** 从素材库批量导入为节点（幂等）。 */
-  importNodes: (id: string, request: ImportBoardNodesRequest) =>
-    apiFetch<BoardDetailDTO>(PATHS.boardNodesImport(id), { method: "POST", body: request }),
-
-  createEdge: (id: string, request: CreateBoardEdgeRequest) =>
-    apiFetch<BoardEdgeDTO>(PATHS.boardEdges(id), { method: "POST", body: request }),
-
-  removeEdge: (id: string, edgeId: string) =>
-    apiFetch<void>(PATHS.boardEdge(id, edgeId), { method: "DELETE" }),
 };
 
 export const searchApi = {
-  /** 有 query / 筛选条件时走这个接口，不要和 `assetsApi.list` 混用。 */
-  search: (request: SearchRequest) =>
-    apiFetch<AssetListResponse>(PATHS.search, { method: "POST", body: request }),
+  /**
+   * 素材列表唯一入口：空 body / 仅分页排序 = 全库浏览；带筛选/语义 = 搜索。
+   * （`GET /api/assets` 是服务端兼容入口，前端不要再用。）
+   */
+  search: (request: SearchRequest, signal?: AbortSignal) =>
+    apiFetch<AssetListResponse>(PATHS.search, { method: "POST", body: request, signal }),
 
   /** 按筛选全选：只取命中的 id，不拉完整 DTO。 */
   ids: (request: SearchRequest) =>
     apiFetch<SearchIdsResponse>(PATHS.searchIds, { method: "POST", body: request }),
+
+  /**
+   * 字幕句命中：同一套 `/api/search`，`result=subtitle_hits`。
+   * 语义模式传 `semantic_engine: "subtitle"`。
+   */
+  subtitleHits: (
+    request: Omit<SearchRequest, "result"> & { query: string },
+    signal?: AbortSignal,
+  ) =>
+    apiFetch<SubtitleSearchResponse>(PATHS.search, {
+      method: "POST",
+      body: { ...request, result: "subtitle_hits" } satisfies SearchRequest,
+      signal,
+    }),
 };
 
 export const trashApi = {
@@ -442,19 +388,13 @@ export const watchRootsApi = {
 };
 
 export const virtualFoldersApi = {
-  tree: () => apiFetch<VirtualFolderNodeDTO[]>(PATHS.virtualFoldersTree),
+  tree: () => apiFetch<VirtualFolderTreeDTO>(PATHS.virtualFoldersTree),
 
-  create: (req: CreateVirtualFolderRequest) =>
-    apiFetch<VirtualFolderDTO>(PATHS.virtualFolders, { method: "POST", body: req }),
-
-  update: (id: string, patch: UpdateVirtualFolderRequest) =>
-    apiFetch<VirtualFolderDTO>(PATHS.virtualFolder(id), { method: "PATCH", body: patch }),
-
-  /** 移动 / 排序：一次操作同时表达「换父级」与「在同级中的位置」。 */
-  move: (id: string, req: MoveVirtualFolderRequest) =>
-    apiFetch<VirtualFolderDTO>(PATHS.virtualFolderMove(id), { method: "POST", body: req }),
-
-  remove: (id: string) => apiFetch<void>(PATHS.virtualFolder(id), { method: "DELETE" }),
+  putTree: (req: PutVirtualFolderTreeRequest) =>
+    apiFetch<VirtualFolderTreeDTO>(PATHS.virtualFoldersTree, {
+      method: "PUT",
+      body: req,
+    }),
 
   addMembers: (id: string, assetIds: string[]) =>
     apiFetch<VirtualFolderMembersResponse>(PATHS.virtualFolderMembers(id), {
@@ -562,21 +502,47 @@ export const collectApi = {
 
   tasks: () => apiFetch<DownloadTaskDTO[]>(PATHS.collectTasks),
 
-  /** 创建任务（收到即入队开始下载）。 */
+  /** 创建任务（收到即入队开始下载）。控制动作请走 `tasksApi`。 */
   create: (request: CreateTaskRequest) =>
     apiFetch<DownloadTaskDTO>(PATHS.collectTasks, { method: "POST", body: request }),
+};
 
-  pause: (id: string) =>
-    apiFetch<void>(PATHS.collectTaskPause(id), { method: "POST" }),
+/**
+ * 订阅与直播间监听（Step 4 / Step 5）。
+ * `create` / `check` 会同步触发一轮解析（可能耗时数秒），返回最新目标状态。
+ */
+export const subscriptionsApi = {
+  /** 不传 `kind` 返回全部类型，页面按 Tab 客户端筛选。 */
+  list: (kind?: SubscribeKind) =>
+    apiFetch<SubscribeTargetDTO[]>(PATHS.collectSubscriptions, {
+      query: { kind },
+    }),
 
-  resume: (id: string) =>
-    apiFetch<void>(PATHS.collectTaskResume(id), { method: "POST" }),
+  create: (request: CreateSubscribeRequest) =>
+    apiFetch<SubscribeTargetDTO>(PATHS.collectSubscriptions, {
+      method: "POST",
+      body: request,
+    }),
 
-  cancel: (id: string) =>
-    apiFetch<void>(PATHS.collectTaskCancel(id), { method: "POST" }),
+  /** 启停订阅：`enabled` 以字符串 true/false 进 query（服务端按 bool 解析）。 */
+  setEnabled: (id: string, enabled: boolean) =>
+    apiFetch<SubscribeTargetDTO>(PATHS.collectSubscription(id), {
+      method: "PATCH",
+      query: { enabled: enabled ? "true" : "false" },
+    }),
 
   remove: (id: string) =>
-    apiFetch<void>(PATHS.collectTask(id), { method: "DELETE" }),
+    apiFetch<void>(PATHS.collectSubscription(id), { method: "DELETE" }),
+
+  /** 忽略到期时间，立即检查一轮；直播检查可能启动录制任务。 */
+  check: (id: string) =>
+    apiFetch<SubscribeTargetDTO>(PATHS.collectSubscriptionCheck(id), {
+      method: "POST",
+    }),
+
+  /** 直播间历史场次（含当前活跃）。 */
+  sessions: (id: string) =>
+    apiFetch<LiveSessionDTO[]>(PATHS.collectSubscriptionSessions(id)),
 };
 
 /**
@@ -659,25 +625,23 @@ export const librariesApi = {
 /**
  * 任务中心（迭代 28 / D-084，收窄）。
  *
- * 下载 / 模型 / 工具；下载另含最近完成。
+ * `id` 为复合 id：`download:…` / `model:…` / `tool:…`（列表返回的就是这种）。
  */
 export const tasksApi = {
   summary: () => apiFetch<TaskSummaryDTO>(PATHS.tasks),
 
-  cancel: (source: TaskSource, id: string) =>
-    apiFetch<void>(PATHS.taskCancel(source, id), { method: "POST" }),
+  /** 下载任务的复合 id（采集页列表仍是裸 uuid）。 */
+  downloadId: (rawId: string) => `download:${rawId}`,
 
-  retry: (source: TaskSource, id: string) =>
-    apiFetch<void>(PATHS.taskRetry(source, id), { method: "POST" }),
+  cancel: (id: string) => apiFetch<void>(PATHS.taskCancel(id), { method: "POST" }),
 
-  pause: (source: TaskSource, id: string) =>
-    apiFetch<void>(PATHS.taskPause(source, id), { method: "POST" }),
+  retry: (id: string) => apiFetch<void>(PATHS.taskRetry(id), { method: "POST" }),
 
-  resume: (source: TaskSource, id: string) =>
-    apiFetch<void>(PATHS.taskResume(source, id), { method: "POST" }),
+  pause: (id: string) => apiFetch<void>(PATHS.taskPause(id), { method: "POST" }),
 
-  remove: (source: TaskSource, id: string) =>
-    apiFetch<void>(PATHS.taskRemove(source, id), { method: "DELETE" }),
+  resume: (id: string) => apiFetch<void>(PATHS.taskResume(id), { method: "POST" }),
+
+  remove: (id: string) => apiFetch<void>(PATHS.taskRemove(id), { method: "DELETE" }),
 };
 
 /** 扫描 / 分析失败等应用内通知。 */

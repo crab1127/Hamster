@@ -171,7 +171,7 @@ async fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError>
                 _ => return None,
             };
             Some(TaskItemDTO {
-                id: model.id,
+                id: TaskSource::Model.composite_id(&model.id),
                 library_id: String::new(),
                 source: TaskSource::Model,
                 state: task_state,
@@ -230,7 +230,7 @@ async fn tool_group(state: &AppState) -> Option<TaskGroupDTO> {
                 None
             };
             Some(TaskItemDTO {
-                id: tool.id,
+                id: TaskSource::Tool.composite_id(&tool.id),
                 library_id: String::new(),
                 source: TaskSource::Tool,
                 state: task_state,
@@ -334,7 +334,7 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
     );
 
     TaskItemDTO {
-        id: task.id,
+        id: TaskSource::Download.composite_id(&task.id),
         library_id: task.library_id,
         source: TaskSource::Download,
         state: task_state,
@@ -381,17 +381,17 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
 
 pub async fn cancel_task(
     State(state): State<AppState>,
-    AxumPath((source, id)): AxumPath<(String, String)>,
+    AxumPath(task_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let source = parse_source(&source)?;
+    let (source, id) = parse_task_id(&task_id)?;
 
     match source {
-        TaskSource::Download => state.collect.cancel(&id).await?,
+        TaskSource::Download => state.collect.cancel(id).await?,
         TaskSource::Scan => {
-            state.scans.cancel(&id).ok_or(ApiError::ScanNotFound)?;
+            state.scans.cancel(id).ok_or(ApiError::ScanNotFound)?;
         }
         TaskSource::Analysis => {
-            if !analysis::cancel_job(&state.global, &id)
+            if !analysis::cancel_job(&state.global, id)
                 .await
                 .map_err(ApiError::Internal)?
             {
@@ -402,10 +402,10 @@ pub async fn cancel_task(
         }
         TaskSource::Model => state
             .models
-            .cancel_install(&id)
+            .cancel_install(id)
             .map_err(|error| ApiError::Internal(anyhow::anyhow!(error)))?,
         TaskSource::Tool => {
-            let tool = ToolId::parse(&id)
+            let tool = ToolId::parse(id)
                 .ok_or_else(|| ApiError::InvalidRequest(format!("未知工具: {id}")))?;
             state
                 .tools
@@ -419,14 +419,17 @@ pub async fn cancel_task(
 
 pub async fn retry_task(
     State(state): State<AppState>,
-    AxumPath((source, id)): AxumPath<(String, String)>,
+    AxumPath(task_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let source = parse_source(&source)?;
+    let (source, id) = parse_task_id(&task_id)?;
 
     match source {
-        TaskSource::Download => state.collect.resume(&id).await?,
+        TaskSource::Download => {
+            state.collect.resume(id).await?;
+            state.collect.pump();
+        }
         TaskSource::Analysis => {
-            if !analysis::retry_job(&state.global, &id)
+            if !analysis::retry_job(&state.global, id)
                 .await
                 .map_err(ApiError::Internal)?
             {
@@ -446,14 +449,14 @@ pub async fn retry_task(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// `POST /api/tasks/{source}/{id}/pause` —— 目前仅下载支持。
+/// `POST /api/tasks/{id}/pause` —— 目前仅下载支持。
 pub async fn pause_task(
     State(state): State<AppState>,
-    AxumPath((source, id)): AxumPath<(String, String)>,
+    AxumPath(task_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let source = parse_source(&source)?;
+    let (source, id) = parse_task_id(&task_id)?;
     match source {
-        TaskSource::Download => state.collect.pause(&id).await?,
+        TaskSource::Download => state.collect.pause(id).await?,
         _ => {
             return Err(ApiError::InvalidRequest(
                 "只有下载任务支持暂停".to_string(),
@@ -463,14 +466,17 @@ pub async fn pause_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /api/tasks/{source}/{id}/resume` —— 下载的暂停/失败继续。
+/// `POST /api/tasks/{id}/resume` —— 下载的暂停/失败继续。
 pub async fn resume_task(
     State(state): State<AppState>,
-    AxumPath((source, id)): AxumPath<(String, String)>,
+    AxumPath(task_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let source = parse_source(&source)?;
+    let (source, id) = parse_task_id(&task_id)?;
     match source {
-        TaskSource::Download => state.collect.resume(&id).await?,
+        TaskSource::Download => {
+            state.collect.resume(id).await?;
+            state.collect.pump();
+        }
         _ => {
             return Err(ApiError::InvalidRequest(
                 "只有下载任务支持继续".to_string(),
@@ -480,14 +486,14 @@ pub async fn resume_task(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// `DELETE /api/tasks/{source}/{id}` —— 删除下载任务记录。
+/// `DELETE /api/tasks/{id}` —— 删除下载任务记录。
 pub async fn remove_task(
     State(state): State<AppState>,
-    AxumPath((source, id)): AxumPath<(String, String)>,
+    AxumPath(task_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let source = parse_source(&source)?;
+    let (source, id) = parse_task_id(&task_id)?;
     match source {
-        TaskSource::Download => state.collect.remove(&id).await?,
+        TaskSource::Download => state.collect.remove(id).await?,
         _ => {
             return Err(ApiError::InvalidRequest(
                 "只有下载任务支持删除记录".to_string(),
@@ -497,9 +503,9 @@ pub async fn remove_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn parse_source(raw: &str) -> Result<TaskSource, ApiError> {
-    TaskSource::parse(raw)
-        .ok_or_else(|| ApiError::InvalidRequest(format!("未知任务来源: {raw}")))
+fn parse_task_id(raw: &str) -> Result<(TaskSource, &str), ApiError> {
+    TaskSource::split_composite(raw)
+        .ok_or_else(|| ApiError::InvalidRequest(format!("非法任务 id: {raw}")))
 }
 
 // ============ 工具函数 ============

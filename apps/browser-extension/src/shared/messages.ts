@@ -168,6 +168,7 @@ export interface YtdlpContent {
   provider?: string | null;
   media_type: MediaType;
   is_playlist?: boolean;
+  is_live?: boolean;
   entry_count?: number;
   formats: ProbeFormat[];
   cached?: boolean;

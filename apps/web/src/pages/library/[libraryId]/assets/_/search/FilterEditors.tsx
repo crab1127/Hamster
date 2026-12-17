@@ -665,7 +665,7 @@ function EditorBody({
             <Input
               value={filter.color}
               placeholder={translate("#ff5722 或 #f5")}
-              aria-label={translate("颜色前缀")}
+              aria-label={translate("颜色（含相近色）")}
               onChange={(event) => onChange({ color: sanitizeHex(event.target.value) })}
               className="h-7 px-2 font-mono"
             />

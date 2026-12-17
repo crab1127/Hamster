@@ -2,8 +2,8 @@
  * 需要"同步可读"的设置镜像。
  *
  * 设置本身以服务端 `app_settings` 为准（见 `pages/settings/defaults.ts`），
- * 但素材页的 URL 解析是纯函数：深链 / 前进后退时必须在同一帧拿到默认视图、排序与
- * 语义引擎，不能等 React Query 异步取回。所以这几个 key 保存时额外写一份到 localStorage。
+ * 但素材页的 URL 解析是纯函数：深链 / 前进后退时必须在同一帧拿到默认视图与排序，
+ * 不能等 React Query 异步取回。所以这几个 key 保存时额外写一份到 localStorage。
  *
  * 只在设置页写入；服务端仍是权威注册表，这里的旧值仅作为离线 / 首屏回退。
  */
@@ -11,14 +11,12 @@
 export type LocalPreferenceKey =
   | "ui.assets_default_view"
   | "ui.assets_default_sort"
-  | "search.default_engine"
   | "scan.default_mode"
   | "scan.mirror_folders";
 
 const STORAGE_KEYS: Record<LocalPreferenceKey, string> = {
   "ui.assets_default_view": "hdm.assets_default_view",
   "ui.assets_default_sort": "hdm.assets_default_sort",
-  "search.default_engine": "hdm.search_default_engine",
   "scan.default_mode": "hdm.scan_default_mode",
   "scan.mirror_folders": "hdm.scan_mirror_folders",
 };

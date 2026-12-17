@@ -1,10 +1,10 @@
-//! Chinese-CLIP / CLIP ONNX 编码（迭代 14 / D-057）。
+//! Chinese-CLIP / CLIP ONNX 图片编码（迭代 14 / D-057）。
 //!
 //! Xenova 联合模型需要同时喂 `input_ids` + `pixel_values`；
-//! 只编码图时喂 `[CLS][SEP]`，只编码文时喂全零像素。
+//! 本模块只编码图片：文本塔喂 `[CLS][SEP]` 占位符，取 `image_embeds` 输出。
+//! 文字语义检索由 `embedding_text`（BGE）负责，不在此处。
 
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -13,12 +13,9 @@ use image::imageops::FilterType;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
-use tokenizers::Tokenizer;
 
 use crate::{
-    download::sha256_file,
     error::{ModelError, Result},
-    source::{resolve_url, DownloadSourceKind},
     ModelManager, ModelRole,
 };
 
@@ -29,18 +26,14 @@ const EMBED_DIM: usize = 512;
 const IMAGE_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
 const IMAGE_STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
 
-const TOKENIZER_NAME: &str = "tokenizer.json";
-const TOKENIZER_SHA256: &str = "7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839";
-const TOKENIZER_OFFICIAL: &str =
-    "https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/resolve/main/tokenizer.json";
-const TOKENIZER_DOMESTIC: &str =
-    "https://hf-mirror.com/Xenova/chinese-clip-vit-base-patch16/resolve/main/tokenizer.json";
-
 /// 已加载的 CLIP 会话（ort rc.10：环境全局 commit，Session 自持）。
+///
+/// 本模型只做**图片 → 向量**（以图搜图 / 图像分析）；文字语义检索交给
+/// `embedding_text`（BGE），两者住在不同的向量空间，不可混用。图片侧无需
+/// tokenizer：喂给文本塔的是固定的 `[CLS][SEP]` 占位符（见 `dummy_text_tokens`）。
 pub struct ClipEncoder {
     model_id: String,
     session: Session,
-    tokenizer: Tokenizer,
 }
 
 impl ClipEncoder {
@@ -63,22 +56,11 @@ impl ClipEncoder {
             .get(ModelRole::EmbeddingClip.as_str())
             .cloned()
             .ok_or_else(|| ModelError::InvalidPreferences("未启用 embedding_clip".into()))?;
-        Self::load_dir(&dir, &model_id, prefs.source, &prefs.domestic_base)
+        Self::load_dir(&dir, &model_id)
     }
 
-    pub fn load_dir(
-        dir: &Path,
-        model_id: &str,
-        source: DownloadSourceKind,
-        domestic_base: &str,
-    ) -> Result<Self> {
-        ensure_tokenizer(dir, source, domestic_base)?;
-
+    pub fn load_dir(dir: &Path, model_id: &str) -> Result<Self> {
         let onnx = find_onnx(dir)?;
-        let tokenizer_path = dir.join(TOKENIZER_NAME);
-        let tokenizer = Tokenizer::from_file(&tokenizer_path).map_err(|error| {
-            ModelError::InvalidPreferences(format!("加载 tokenizer 失败: {error}"))
-        })?;
 
         let _ = ort::init()
             .with_name("hdm-clip")
@@ -97,20 +79,13 @@ impl ClipEncoder {
         Ok(Self {
             model_id: model_id.to_string(),
             session,
-            tokenizer,
         })
-    }
-
-    pub fn encode_text(&mut self, text: &str) -> Result<Vec<f32>> {
-        let (ids, mask) = self.tokenize(text)?;
-        let pixels = vec![0.0_f32; 3 * IMAGE_SIZE as usize * IMAGE_SIZE as usize];
-        self.run_embeds(ids, mask, pixels, true)
     }
 
     pub fn encode_image_path(&mut self, path: &Path) -> Result<Vec<f32>> {
         let pixels = preprocess_image(path)?;
         let (ids, mask) = dummy_text_tokens();
-        self.run_embeds(ids, mask, pixels, false)
+        self.run_embeds(ids, mask, pixels)
     }
 
     pub fn encode_image_bytes(&mut self, bytes: &[u8]) -> Result<Vec<f32>> {
@@ -119,33 +94,10 @@ impl ClipEncoder {
             .to_rgb8();
         let pixels = preprocess_rgb8(&img);
         let (ids, mask) = dummy_text_tokens();
-        self.run_embeds(ids, mask, pixels, false)
+        self.run_embeds(ids, mask, pixels)
     }
 
-    fn tokenize(&self, text: &str) -> Result<(Vec<i64>, Vec<i64>)> {
-        let encoding = self
-            .tokenizer
-            .encode(text, true)
-            .map_err(|e| ModelError::InvalidPreferences(format!("分词失败: {e}")))?;
-        let mut ids: Vec<i64> = encoding.get_ids().iter().map(|&x| x as i64).collect();
-        if ids.len() > SEQ_LEN {
-            ids.truncate(SEQ_LEN);
-        }
-        let mut mask = vec![1_i64; ids.len()];
-        while ids.len() < SEQ_LEN {
-            ids.push(0);
-            mask.push(0);
-        }
-        Ok((ids, mask))
-    }
-
-    fn run_embeds(
-        &mut self,
-        ids: Vec<i64>,
-        mask: Vec<i64>,
-        pixels: Vec<f32>,
-        want_text: bool,
-    ) -> Result<Vec<f32>> {
+    fn run_embeds(&mut self, ids: Vec<i64>, mask: Vec<i64>, pixels: Vec<f32>) -> Result<Vec<f32>> {
         let ids_t = Tensor::from_array(([1usize, SEQ_LEN], ids))
             .map_err(|e| ModelError::InvalidPreferences(e.to_string()))?;
         let mask_t = Tensor::from_array(([1usize, SEQ_LEN], mask))
@@ -167,11 +119,7 @@ impl ClipEncoder {
             ])
             .map_err(|e| ModelError::InvalidPreferences(format!("ONNX 推理失败: {e}")))?;
 
-        let name = if want_text {
-            "text_embeds"
-        } else {
-            "image_embeds"
-        };
+        let name = "image_embeds";
         let tensor = outputs
             .get(name)
             .ok_or_else(|| ModelError::InvalidPreferences(format!("缺少输出 {name}")))?;
@@ -211,58 +159,6 @@ fn find_onnx(dir: &Path) -> Result<PathBuf> {
         "目录中无 ONNX: {}",
         dir.display()
     )))
-}
-
-fn ensure_tokenizer(dir: &Path, source: DownloadSourceKind, domestic_base: &str) -> Result<()> {
-    let path = dir.join(TOKENIZER_NAME);
-    if path.is_file() {
-        if let Ok(actual) = sha256_file(&path) {
-            if actual.eq_ignore_ascii_case(TOKENIZER_SHA256) {
-                return Ok(());
-            }
-        }
-    }
-
-    let url = resolve_url(
-        TOKENIZER_OFFICIAL,
-        Some(TOKENIZER_DOMESTIC),
-        source,
-        domestic_base,
-    );
-    tracing::info!(%url, "补下 CLIP tokenizer.json");
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| ModelError::Io(std::io::Error::other(e)))?;
-
-    runtime.block_on(async {
-        let client = reqwest::Client::builder()
-            .user_agent("hdm-assets/model-runtime")
-            .build()?;
-        let bytes = client
-            .get(&url)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
-        let mut hasher = sha2::Sha256::new();
-        use sha2::Digest;
-        hasher.update(&bytes);
-        let actual = hex::encode(hasher.finalize());
-        if !actual.eq_ignore_ascii_case(TOKENIZER_SHA256) {
-            return Err(ModelError::ChecksumMismatch {
-                path: path.clone(),
-                expected: TOKENIZER_SHA256.into(),
-                actual,
-            });
-        }
-        fs::create_dir_all(dir)?;
-        fs::write(&path, &bytes)?;
-        Ok::<(), ModelError>(())
-    })?;
-    Ok(())
 }
 
 fn preprocess_image(path: &Path) -> Result<Vec<f32>> {

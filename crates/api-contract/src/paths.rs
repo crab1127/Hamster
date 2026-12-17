@@ -49,19 +49,15 @@ pub const ASSET_SUBTITLE_BY_LANG_PATH: &str = "/api/assets/{id}/subtitles/{lang}
 pub const ASSET_SUBTITLE_FETCH_PATH: &str = "/api/assets/{id}/subtitles/fetch";
 /// 本地 whisper 转写：`POST` 启动、`GET` 查状态（迭代 22 / D-069）。
 pub const ASSET_SUBTITLE_TRANSCRIBE_PATH: &str = "/api/assets/{id}/subtitles/transcribe";
-pub const SUBTITLES_SEARCH_PATH: &str = "/api/subtitles/search";
-
 // ============ 回收站（迭代 11） ============
 pub const TRASH_PATH: &str = "/api/trash";
 pub const TRASH_EMPTY_PATH: &str = "/api/trash/empty";
 pub const TRASH_ITEM_PATH: &str = "/api/trash/{id}";
 
 // ============ 虚拟文件夹（迭代 12） ============
-pub const VIRTUAL_FOLDERS_PATH: &str = "/api/virtual-folders";
+/// 整树：`GET` 读、`PUT` 整份替换（乐观锁）。建/改/删/移夹都走 PUT。
 pub const VIRTUAL_FOLDERS_TREE_PATH: &str = "/api/virtual-folders/tree";
-pub const VIRTUAL_FOLDER_BY_ID_PATH: &str = "/api/virtual-folders/{id}";
-/// 移动 / 排序：换父级或调整同级顺序（一次操作同时表达两者）。
-pub const VIRTUAL_FOLDER_MOVE_PATH: &str = "/api/virtual-folders/{id}/move";
+/// 夹内素材增删（搜索看夹仍走 `/api/search` + `virtual_folder_id`）。
 pub const VIRTUAL_FOLDER_MEMBERS_PATH: &str = "/api/virtual-folders/{id}/members";
 
 // ============ 标签 ============
@@ -70,17 +66,10 @@ pub const TAG_BY_ID_PATH: &str = "/api/tags/{id}";
 pub const TAGS_MERGE_PATH: &str = "/api/tags/merge";
 pub const TAG_ASSOCIATIONS_PATH: &str = "/api/tags/{id}/associations";
 
-// ============ 画布（MVP，替代智能合集的入口） ============
+// ============ 画布 ============
+// 节点/边只活在 `boards.content`；读写一律走画板级 CRUD（PATCH 带 content）。
 pub const BOARDS_PATH: &str = "/api/boards";
 pub const BOARD_BY_ID_PATH: &str = "/api/boards/{id}";
-/// 画布节点：`POST` 新建一个节点、`GET` 读列表。
-pub const BOARD_NODES_PATH: &str = "/api/boards/{id}/nodes";
-/// 单个节点：`PATCH` 改坐标/尺寸/正文、`DELETE` 删除（连带清它的连线）。
-pub const BOARD_NODE_PATH: &str = "/api/boards/{id}/nodes/{node_id}";
-/// 从素材批量导入为节点（幂等）。
-pub const BOARD_NODES_IMPORT_PATH: &str = "/api/boards/{id}/nodes/import";
-pub const BOARD_EDGES_PATH: &str = "/api/boards/{id}/edges";
-pub const BOARD_EDGE_BY_ID_PATH: &str = "/api/boards/{id}/edges/{edge_id}";
 
 // ============ 素材采集（迭代 18） ============
 // 注意与 `/api/collect*` 区分：这里是「采集」，不是「合集」，也不是「画板」。
@@ -92,10 +81,14 @@ pub const COLLECT_PROBE_PATH: &str = "/api/collect/probe";
 pub const COLLECT_PROBE_TORRENT_PATH: &str = "/api/collect/probe/torrent";
 /// 创建下载任务（收到即入队开始下载）。
 pub const COLLECT_TASKS_PATH: &str = "/api/collect/tasks";
-pub const COLLECT_TASK_BY_ID_PATH: &str = "/api/collect/tasks/{id}";
-pub const COLLECT_TASK_PAUSE_PATH: &str = "/api/collect/tasks/{id}/pause";
-pub const COLLECT_TASK_RESUME_PATH: &str = "/api/collect/tasks/{id}/resume";
-pub const COLLECT_TASK_CANCEL_PATH: &str = "/api/collect/tasks/{id}/cancel";
+/// 订阅列表 / 新建（播放列表监听；直播为后续扩展）。
+pub const COLLECT_SUBSCRIPTIONS_PATH: &str = "/api/collect/subscriptions";
+/// 单个订阅：启停 / 删除 / 立即检查（action 在 query 里，如 `?action=check`）。
+pub const COLLECT_SUBSCRIPTION_BY_ID_PATH: &str = "/api/collect/subscriptions/{id}";
+/// 单个订阅的直播间场次历史（Step 5）；播放列表订阅返回空数组。
+pub const COLLECT_SUBSCRIPTION_SESSIONS_PATH: &str =
+    "/api/collect/subscriptions/{id}/sessions";
+/// 列表/创建仍走 collect；单条控制（pause/resume/cancel/delete）统一走 `/api/tasks/{id}/…`。
 
 // ============ 远程 URL 导入（迭代 20） ============
 pub const IMPORT_URL_PATH: &str = "/api/import/url";
@@ -110,12 +103,13 @@ pub const ASSET_CLIPS_PATH: &str = "/api/assets/clips";
 pub const ASSET_SCREENSHOTS_PATH: &str = "/api/assets/screenshots";
 
 // ============ 任务中心（迭代 28 / D-084，后收窄为下载/模型/工具） ============
+// `{id}` 为复合 id：`download:…` / `model:…` / `tool:…`（见 `TaskSource::composite_id`）。
 pub const TASKS_PATH: &str = "/api/tasks";
-pub const TASK_CANCEL_PATH: &str = "/api/tasks/{source}/{id}/cancel";
-pub const TASK_RETRY_PATH: &str = "/api/tasks/{source}/{id}/retry";
-pub const TASK_PAUSE_PATH: &str = "/api/tasks/{source}/{id}/pause";
-pub const TASK_RESUME_PATH: &str = "/api/tasks/{source}/{id}/resume";
-pub const TASK_REMOVE_PATH: &str = "/api/tasks/{source}/{id}";
+pub const TASK_CANCEL_PATH: &str = "/api/tasks/{id}/cancel";
+pub const TASK_RETRY_PATH: &str = "/api/tasks/{id}/retry";
+pub const TASK_PAUSE_PATH: &str = "/api/tasks/{id}/pause";
+pub const TASK_RESUME_PATH: &str = "/api/tasks/{id}/resume";
+pub const TASK_REMOVE_PATH: &str = "/api/tasks/{id}";
 
 // ============ 通知（扫描 / 分析失败等） ============
 pub const NOTIFICATIONS_PATH: &str = "/api/notifications";

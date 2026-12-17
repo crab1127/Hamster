@@ -72,6 +72,20 @@ const part: ResourceNode = {
   "创建资源库": "Create library",
   "库目录（可留空后用对话框选择）": "Library path (optional; or pick with dialog)",
   "库目录绝对路径（服务端本机）": "Absolute library path (on the server)",
+  "直播": "Live",
+  "直播中": "Live now",
+  "播放列表": "Playlist",
+  "单视频": "Single video",
+  "解析到{{p0}}「{{p1}}」（缓存），请选择格式后下载":
+    "Resolved {{p0}} \"{{p1}}\" (cached). Choose a format to download.",
+  "解析到{{p0}}「{{p1}}」，请选择格式后下载":
+    "Resolved {{p0}} \"{{p1}}\". Choose a format to download.",
+  "；单视频易遇 CDN 超时，失败时可重试或改用浏览器嗅探直链":
+    "; single videos can hit CDN timeouts. Retry or use a sniffed direct link.",
+  "直链/种子走 aria2 · 图集走 gallery-dl · 播放列表/直播走 yt-dlp；单视频建议优先用浏览器嗅探直链":
+    "Direct links/torrents use aria2 · galleries use gallery-dl · playlists/live use yt-dlp; for single videos, prefer a browser-sniffed direct link",
+  "上游 CDN 连接超时：点「重试」再试；反复失败可改用浏览器嗅探直链走 aria2。":
+    "Upstream CDN connection timed out: click Retry. If it keeps failing, use a browser-sniffed direct link with aria2.",
 };
 
 export default part;

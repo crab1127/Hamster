@@ -13,9 +13,11 @@ pub mod gallery;
 pub mod http_runner;
 pub mod probe;
 pub mod runner;
+pub mod scheduler;
 pub mod search;
 pub mod task;
 pub mod torrent;
+pub mod watch;
 
 use std::{
     collections::{
@@ -38,16 +40,21 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
     },
     http::StatusCode,
-    routing::{delete, get, post},
+    routing::{get, post},
     Json, Router,
 };
 use hdm_api_contract::{
     CollectKind, CollectProvider, CollectQuality, CollectSearchItemDTO, CollectSearchResponseDTO,
     CollectStatusDTO, CollectTaskEventPayload, CreateTaskRequest, DirectContent, DirectSelection,
-    DownloadStateDto, DownloadTaskDTO, GalleryDlSelection, MediaType, ProbeRequest,
-    ProbeResponseDTO, TorrentSelection, YtdlpContent, YtdlpSelection, COLLECT_PATH,
-    COLLECT_PROBE_PATH, COLLECT_PROBE_TORRENT_PATH, COLLECT_SEARCH_PATH, COLLECT_TASK_BY_ID_PATH,
-    COLLECT_TASK_CANCEL_PATH, COLLECT_TASK_PAUSE_PATH, COLLECT_TASK_RESUME_PATH, COLLECT_TASKS_PATH,
+    CreateSubscribeRequest, DownloadStateDto, DownloadTaskDTO, GalleryDlSelection, LiveSessionDTO,
+    ProbeRequest, ProbeResponseDTO, SubscribeKind, SubscribeTargetDTO, TorrentSelection,
+    YtdlpContent, YtdlpSelection, COLLECT_PATH, COLLECT_PROBE_PATH, COLLECT_PROBE_TORRENT_PATH,
+    COLLECT_SEARCH_PATH, COLLECT_SUBSCRIPTIONS_PATH, COLLECT_SUBSCRIPTION_BY_ID_PATH,
+    COLLECT_SUBSCRIPTION_SESSIONS_PATH, COLLECT_TASKS_PATH,
+};
+use hdm_resolver::{
+    ResolverContext, ResolverError, ResolverFailure, ResolverRegistry, ResolverRequest,
+    RESOLVER_DIRECT, RESOLVER_GALLERYDL, RESOLVER_TORRENT, RESOLVER_YTDLP,
 };
 use model_runtime::{ProgressLine, Provider, Quality, SearchHit, ToolId, ToolManager};
 use serde::Deserialize;
@@ -74,6 +81,8 @@ const PROBE_CACHE_MAX: usize = 32;
 const TORRENT_STAGE_MAX: usize = 16;
 /// 种子暂存有效期。
 const TORRENT_STAGE_TTL: Duration = Duration::from_secs(torrent::TORRENT_STAGE_TTL_SECS as u64);
+/// 直链 / 图集 / 种子这类没有档位的资源，统一清晰度 id。
+const QUALITY_ORIGINAL: &str = "original";
 /// 进度落库节流间隔（D-061 第 5 条）。
 const PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 /// SSE 进度事件节流间隔：一条进度行就推一次会把广播通道冲爆。
@@ -195,6 +204,8 @@ pub struct CollectService {
     tools: Arc<ToolManager>,
     /// 按 library_id 解析库根 / 下载目录 / 字幕目录 / 库内 Db。
     registry: Arc<crate::LibraryRegistry>,
+    /// 统一解析链：默认 direct → ytdlp → gallerydl，后续新增 Resolver 只改这里。
+    resolvers: Arc<ResolverRegistry>,
     sem: Arc<Semaphore>,
     /// 当前生效的并发上限与欠账。由 `collect.max_concurrent` 设置热更新，不重启服务。
     gate: Mutex<GateBook>,
@@ -215,6 +226,7 @@ impl CollectService {
             tools,
             registry,
             events,
+            resolvers: Arc::new(ResolverRegistry::new()),
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT)),
             gate: Mutex::new(GateBook {
                 limit: MAX_CONCURRENT,
@@ -398,6 +410,8 @@ impl CollectService {
             }
             // 恢复出来的 paused 不进队列，等用户点继续；但队列里可能还有 queued
             svc.pump();
+            // 订阅调度：重启后从 watch_targets 的持久化状态续跑，无需额外恢复。
+            svc.start_watch_scheduler();
             let mut ticker = tokio::time::interval(PROGRESS_FLUSH_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -1065,7 +1079,8 @@ impl CollectService {
 
     /// 链接解析：**只读**，不产生任何下载副作用。
     ///
-    /// 判型顺序：磁力 / 流媒体直拒 → 直链（含图片）→ yt-dlp → gallery-dl 兜底。
+    /// 具体判型与解析顺序由 [`ResolverRegistry`] 决定（默认 direct → ytdlp → gallerydl）；
+    /// 这里只负责安全校验、HEAD 探测、缓存和把结果/错误翻译回现有契约。
     pub async fn probe(&self, request: ProbeRequest) -> Result<ProbeResponseDTO, ApiError> {
         let raw = request.url.trim();
         if raw.is_empty() {
@@ -1094,99 +1109,55 @@ impl CollectService {
         }
         let started = Instant::now();
 
-        // 响应头优先：Content-Type 决定类型与后缀；拿不到可用类型再看 URL 后缀
-        let remote = aria2_runner::probe_remote(&url, &probe_headers(&request)).await;
-        let content_type = remote
-            .as_ref()
-            .and_then(|probe| probe.content_type.as_deref());
-        let size = remote.as_ref().and_then(|probe| probe.content_length);
-        match download::classify_content_type(content_type) {
-            download::ResponseKind::Image
-            | download::ResponseKind::Audio
-            | download::ResponseKind::Video
-            | download::ResponseKind::Document => {
-                let mut content = probe::direct_content(&url, size, content_type);
-                content.elapsed_ms = started.elapsed().as_millis() as u64;
-                self.store_direct(direct_key, content.clone());
-                return Ok(ProbeResponseDTO::Direct(content));
-            }
-            download::ResponseKind::Stream => {
-                return Err(ApiError::InvalidRequest(
-                    "这是流媒体分片地址，请粘贴对应的页面链接再解析".to_string(),
-                ));
-            }
-            // 响应明确是 HTML 页面：跳过直链，交给 yt-dlp / gallery-dl
-            download::ResponseKind::Html => {}
-            // 响应没给可用类型（或 HEAD 失败）：按 URL 后缀兜底
-            download::ResponseKind::Unknown => {
-                if probe::looks_like_direct_file(&url) {
-                    let mut content = probe::direct_content(&url, size, content_type);
-                    content.elapsed_ms = started.elapsed().as_millis() as u64;
-                    self.store_direct(direct_key, content.clone());
-                    return Ok(ProbeResponseDTO::Direct(content));
-                }
+        // 响应头优先：Content-Type 决定类型与后缀；拿不到可用类型再看 URL 后缀。
+        // 结果原样交给直链 Resolver，server 不再自己判型。
+        let headers = probe_headers(&request);
+        let remote = aria2_runner::probe_remote(&url, &headers).await;
+        let remote_for_resolver = remote.as_ref().map(|probe| hdm_resolver::RemoteProbe {
+            status: probe.status,
+            content_type: probe.content_type.clone(),
+            content_length: probe.content_length,
+        });
+
+        // yt-dlp 解析缓存：只对「页面型」链接生效，直链已由上面的缓存提前返回。
+        if self.tools.executable(ToolId::YtDlp).is_some() && !looks_like_direct_response(&url, remote.as_ref()) {
+            if let Some(hit) = self.cached_probe(&url) {
+                return Ok(ProbeResponseDTO::Ytdlp(hit));
             }
         }
 
-        // 1) 先试 yt-dlp（视频 / 音频页）
-        let ytdlp_err: Option<String> = match self.tools.executable(ToolId::YtDlp) {
-            Some(ytdlp) => {
-                if let Some(hit) = self.cached_probe(&url) {
-                    return Ok(ProbeResponseDTO::Ytdlp(hit));
-                }
-                let started = Instant::now();
-                match probe::run(&ytdlp, &url, &probe_headers(&request)).await {
-                    Ok(info) => {
-                        let elapsed_ms = started.elapsed().as_millis() as u64;
-                        let content = probe::to_content(&info, &url, elapsed_ms, false);
-                        if content.media_type == MediaType::Image {
-                            // yt-dlp 识别成图片：归到直链，走 HTTP 下载
-                            return Ok(ProbeResponseDTO::Direct(direct_from_ytdlp_image(
-                                &content,
-                                info.ext.as_deref(),
-                            )));
-                        }
-                        if content.formats.is_empty() {
-                            Some("yt-dlp 没有可用格式".to_string())
-                        } else {
-                            self.store_probe(url, content.clone());
-                            return Ok(ProbeResponseDTO::Ytdlp(content));
-                        }
-                    }
-                    Err(message) => Some(message),
-                }
-            }
-            None => Some("未安装 yt-dlp".to_string()),
+        let ctx = ResolverContext {
+            ytdlp: self.tools.executable(ToolId::YtDlp),
+            gallerydl: self.tools.executable(ToolId::GalleryDl),
+            ..Default::default()
+        };
+        let resolver_request = ResolverRequest {
+            url: url.clone(),
+            headers,
+            remote: remote_for_resolver,
         };
 
-        // 2) yt-dlp 不行再试 gallery-dl（图集 / 漫画站）
-        if let Some(exe) = self.tools.executable(ToolId::GalleryDl) {
-            match gallery::probe(&exe, &url).await {
-                Ok(content) => return Ok(ProbeResponseDTO::GalleryDl(content)),
-                Err(gallery_err) => {
-                    let detail = ytdlp_err
-                        .map(|yt| format!("yt-dlp: {yt}；gallery-dl: {gallery_err}"))
-                        .unwrap_or(gallery_err);
-                    return Err(ApiError::UpstreamUnavailable(
-                        probe::with_remote_hint(detail, remote.as_ref()),
-                    ));
-                }
-            }
-        }
+        let result = self
+            .resolvers
+            .probe_detailed(&ctx, &resolver_request, None)
+            .await
+            .map_err(|failures| resolver_failures_to_api(failures, remote.as_ref()))?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
 
-        match ytdlp_err {
-            Some(_) if self.tools.executable(ToolId::YtDlp).is_none() => {
-                Err(ApiError::ToolNotReady {
-                    tool: "yt-dlp".to_string(),
-                    hint: "去 设置 → 外部工具 下载安装（图集类站点需 gallery-dl）".to_string(),
-                })
+        match result.payload {
+            hdm_resolver::ResolverPayload::Direct(mut content) => {
+                content.elapsed_ms = elapsed_ms;
+                self.store_direct(direct_key, content.clone());
+                Ok(ProbeResponseDTO::Direct(content))
             }
-            Some(message) => Err(ApiError::UpstreamUnavailable(
-                probe::with_remote_hint(message, remote.as_ref()),
-            )),
-            None => Err(ApiError::UpstreamUnavailable(
-                probe::with_remote_hint("无法解析此链接".to_string(), remote.as_ref()),
-            )),
+            hdm_resolver::ResolverPayload::Ytdlp(mut content) => {
+                content.elapsed_ms = elapsed_ms;
+                self.store_probe(url, content.clone());
+                Ok(ProbeResponseDTO::Ytdlp(content))
+            }
+            hdm_resolver::ResolverPayload::Gallery(content) => {
+                Ok(ProbeResponseDTO::GalleryDl(content))
+            }
         }
     }
 
@@ -1410,6 +1381,9 @@ impl CollectService {
                 thumbnail_url: None,
                 quality: CollectQuality::Best.as_str().to_string(),
                 format_id: None,
+                resolver_id: RESOLVER_DIRECT.to_string(),
+                quality_id: Some(QUALITY_ORIGINAL.to_string()),
+                resolver_options_json: None,
                 engine: engine.to_string(),
                 file_name,
                 file_type,
@@ -1490,7 +1464,11 @@ impl CollectService {
                 duration_ms: selection.duration_ms,
                 thumbnail_url: non_empty(selection.thumbnail_url),
                 quality: quality.as_str().to_string(),
-                format_id,
+                format_id: format_id.clone(),
+                // 统一清晰度先与旧选择器对齐，runner 仍读 format_id。
+                resolver_id: RESOLVER_YTDLP.to_string(),
+                quality_id: format_id,
+                resolver_options_json: None,
                 engine: task::ENGINE_YTDLP.to_string(),
                 file_name,
                 file_type,
@@ -1554,6 +1532,9 @@ impl CollectService {
                 quality: CollectQuality::Best.as_str().to_string(),
                 // 图集整集：没有条目总数时用 count:0，进度按已落盘文件数估算
                 format_id: Some("count:0".to_string()),
+                resolver_id: RESOLVER_GALLERYDL.to_string(),
+                quality_id: Some(QUALITY_ORIGINAL.to_string()),
+                resolver_options_json: None,
                 engine: task::ENGINE_GALLERYDL.to_string(),
                 file_name,
                 file_type,
@@ -1648,6 +1629,9 @@ impl CollectService {
                 thumbnail_url: None,
                 quality: CollectQuality::Best.as_str().to_string(),
                 format_id: None,
+                resolver_id: RESOLVER_TORRENT.to_string(),
+                quality_id: Some(QUALITY_ORIGINAL.to_string()),
+                resolver_options_json: None,
                 engine: task::ENGINE_ARIA2.to_string(),
                 file_name,
                 file_type,
@@ -1727,6 +1711,8 @@ impl CollectService {
             duration_ms: row.duration_ms,
             thumbnail_url: row.thumbnail_url,
             quality: row.quality,
+            resolver_id: Some(row.resolver_id),
+            quality_id: row.quality_id,
             engine: if row.engine.trim().is_empty() {
                 task::ENGINE_YTDLP.to_string()
             } else {
@@ -1919,41 +1905,89 @@ fn normalize_extension(raw: Option<&str>) -> Result<Option<String>, ApiError> {
     Ok(Some(ext))
 }
 
-/// yt-dlp 识别成图片时转成直链内容：文件名为标题或 URL basename，后缀取 yt-dlp 的 ext。
-fn direct_from_ytdlp_image(content: &YtdlpContent, ext: Option<&str>) -> DirectContent {
-    let extension = ext
-        .map(|value| download::canonical_extension(value))
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            download::url_extension(&content.canonical_url).map(|value| download::canonical_extension(&value))
-        })
-        .or_else(|| {
-            download::url_extension(&content.url).map(|value| download::canonical_extension(&value))
-        });
+/// HEAD 结果（或 URL 后缀）是否表明这是直链而不是页面。
+/// 只用于决定要不要命中 yt-dlp 解析缓存；真正的判型由 DirectResolver 负责。
+fn looks_like_direct_response(url: &str, remote: Option<&aria2_runner::RemoteProbe>) -> bool {
+    let content_type = remote.and_then(|probe| probe.content_type.as_deref());
+    match download::classify_content_type(content_type) {
+        download::ResponseKind::Image
+        | download::ResponseKind::Audio
+        | download::ResponseKind::Video
+        | download::ResponseKind::Document => true,
+        download::ResponseKind::Unknown => probe::looks_like_direct_file(url),
+        download::ResponseKind::Html | download::ResponseKind::Stream => false,
+    }
+}
 
-    let mut name = if probe::looks_like_direct_file(&content.canonical_url) {
-        download::filename_hint(&content.canonical_url, None)
-    } else {
-        download::sanitize_filename(&content.title)
-    };
-    if name == "_" || name.is_empty() {
-        name = download::sanitize_filename(&content.url);
+/// 把解析链的结构化失败翻译回原有 HTTP 错误语义。
+/// 文案尽量沿用旧分支，避免前端和浏览器扩展感知到切换。
+fn resolver_failures_to_api(
+    failures: Vec<ResolverFailure>,
+    remote: Option<&aria2_runner::RemoteProbe>,
+) -> ApiError {
+    if failures.is_empty() {
+        return ApiError::UpstreamUnavailable(probe::with_remote_hint(
+            "无法解析此链接".to_string(),
+            remote,
+        ));
     }
-    if let Some(ext) = &extension {
-        let lower = name.to_ascii_lowercase();
-        if !lower.ends_with(&format!(".{}", ext.to_ascii_lowercase())) {
-            name = format!("{name}.{ext}");
-        }
+
+    // 所有 Resolver 都只是「工具没装」：沿用原来的 ToolNotReady 提示。
+    if failures
+        .iter()
+        .all(|failure| matches!(&failure.error, ResolverError::ToolMissing { .. }))
+    {
+        let tool = match &failures[0].error {
+            ResolverError::ToolMissing { tool } => tool.clone(),
+            _ => unreachable!(),
+        };
+        return ApiError::ToolNotReady {
+            tool,
+            hint: "去 设置 → 外部工具 下载安装（图集类站点需 gallery-dl）".to_string(),
+        };
     }
-    DirectContent {
-        url: content.url.clone(),
-        canonical_url: content.canonical_url.clone(),
-        file_name: name,
-        extension,
-        size: None,
-        media_type: MediaType::Image,
-        cached: false,
-        elapsed_ms: 0,
+
+    // 流媒体分片：与 probe 入口的直拒文案保持一致。
+    if failures.iter().any(|failure| {
+        matches!(&failure.error, ResolverError::Unsupported { feature: "stream" })
+    }) {
+        return ApiError::InvalidRequest(
+            "这是流媒体分片地址，请粘贴对应的页面链接再解析".to_string(),
+        );
+    }
+
+    if let Some(failure) = failures
+        .iter()
+        .find(|failure| matches!(&failure.error, ResolverError::InvalidRequest(_)))
+    {
+        return match &failure.error {
+            ResolverError::InvalidRequest(message) => ApiError::InvalidRequest(message.clone()),
+            _ => unreachable!(),
+        };
+    }
+
+    let detail = failures
+        .iter()
+        .map(|failure| {
+            format!(
+                "{}: {}",
+                failure.resolver_id,
+                describe_resolver_error(&failure.error)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("；");
+    ApiError::UpstreamUnavailable(probe::with_remote_hint(detail, remote))
+}
+
+/// 旧文案对齐：ToolMissing / Timeout 在 server 侧有固定的用户提示。
+fn describe_resolver_error(error: &ResolverError) -> String {
+    match error {
+        ResolverError::ToolMissing { tool } => format!("未安装 {tool}"),
+        ResolverError::Timeout { secs } => format!(
+            "解析超时（{secs} 秒）：这个地址可能不是媒体页，或站点响应太慢"
+        ),
+        other => other.to_string(),
     }
 }
 
@@ -2141,11 +2175,25 @@ pub fn router() -> Router<AppState> {
             COLLECT_PROBE_TORRENT_PATH,
             post(do_probe_torrent).layer(DefaultBodyLimit::max(torrent::MAX_TORRENT_BYTES)),
         )
+        // 任务控制（pause/resume/cancel/delete）统一走 `/api/tasks/{id}/…`。
         .route(COLLECT_TASKS_PATH, get(list_tasks).post(create_task))
-        .route(COLLECT_TASK_BY_ID_PATH, delete(remove_task))
-        .route(COLLECT_TASK_PAUSE_PATH, post(pause_task))
-        .route(COLLECT_TASK_RESUME_PATH, post(resume_task))
-        .route(COLLECT_TASK_CANCEL_PATH, post(cancel_task))
+        // 订阅（播放列表监听）。
+        .route(
+            COLLECT_SUBSCRIPTIONS_PATH,
+            get(list_subscriptions).post(create_subscription),
+        )
+        .route(
+            COLLECT_SUBSCRIPTION_BY_ID_PATH,
+            axum::routing::patch(update_subscription).delete(delete_subscription),
+        )
+        .route(
+            COLLECT_SUBSCRIPTION_SESSIONS_PATH,
+            get(list_subscription_sessions),
+        )
+        .route(
+            "/api/collect/subscriptions/{id}/check",
+            post(check_subscription_now),
+        )
 }
 
 async fn get_status(State(state): State<AppState>) -> Json<CollectStatusDTO> {
@@ -2202,6 +2250,314 @@ async fn do_probe_torrent(
     Ok(Json(state.collect.probe_torrent(body.to_vec())?))
 }
 
+// ============ 订阅（Step 4） ============
+
+/// DTO 转换：播放列表看条目统计，直播间看活跃场次与历史场次数。
+fn subscription_dto(
+    row: watch::WatchTargetRow,
+    counts: (i64, i64, i64),
+    live: (bool, Option<String>, i64),
+) -> SubscribeTargetDTO {
+    let kind = if row.kind == watch::KIND_LIVE {
+        SubscribeKind::Live
+    } else {
+        SubscribeKind::Playlist
+    };
+    SubscribeTargetDTO {
+        id: row.id,
+        kind,
+        resolver_id: row.resolver_id,
+        source_url: row.source_url,
+        title: row.title,
+        library_id: row.library_id,
+        enabled: row.enabled != 0,
+        interval_seconds: row.interval_seconds,
+        last_checked_at: row.last_checked_at,
+        last_error: row.last_error,
+        consecutive_failures: row.consecutive_failures,
+        total_entries: counts.0,
+        queued_entries: counts.1,
+        failed_entries: counts.2,
+        is_live: live.0,
+        current_session_id: live.1,
+        session_count: live.2,
+        created_at: row.created_at,
+    }
+}
+
+/// 组装完整订阅 DTO（查条目统计 + 直播场次状态）。
+async fn subscription_dto_for(
+    state: &AppState,
+    row: watch::WatchTargetRow,
+) -> Result<SubscribeTargetDTO, ApiError> {
+    let counts = subscription_counts(state, &row.id)
+        .await
+        .map_err(ApiError::Internal)?;
+    let live = if row.kind == watch::KIND_LIVE {
+        let active = watch::get_active_session(&state.collect.db(), &row.id)
+            .await
+            .map_err(ApiError::Internal)?;
+        let total = watch::count_sessions(&state.collect.db(), &row.id)
+            .await
+            .map_err(ApiError::Internal)?;
+        (active.is_some(), active.map(|session| session.id), total)
+    } else {
+        (false, None, 0)
+    };
+    Ok(subscription_dto(row, counts, live))
+}
+
+async fn create_subscription(
+    State(state): State<AppState>,
+    payload: Result<Json<CreateSubscribeRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<SubscribeTargetDTO>), ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    let raw = request.url.trim();
+    if raw.is_empty() {
+        return Err(ApiError::InvalidRequest("缺少订阅链接 url".to_string()));
+    }
+    let kind = request.kind;
+    let kind_str = kind.as_str();
+    let is_live = kind == SubscribeKind::Live;
+    let url = model_runtime::validate_url(raw).map_err(ApiError::InvalidRequest)?;
+    // 与 probe 同级风险：用户手输地址，走同一套私网拒绝。
+    let target = crate::assets::import::ensure_public_url(&url).await?;
+    let url = canonicalize_collect_url(target.as_str());
+    let url_key = download::stable_url_key(&url);
+    let library_id = state
+        .collect
+        .resolve_target_library_id(request.library_id.as_deref())
+        .await?;
+
+    if let Some(existing) = watch::find_target_by_key(&state.collect.db(), kind_str, &url_key)
+        .await
+        .map_err(ApiError::Internal)?
+    {
+        return Ok((
+            StatusCode::OK,
+            Json(subscription_dto_for(&state, existing).await?),
+        ));
+    }
+
+    // 请求头先洗过再落库：CR/LF 会拼进 --add-header 造成参数注入。
+    let mut headers = Vec::new();
+    for (name, value) in &request.headers {
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || value.is_empty() || name.contains('\r') || name.contains('\n')
+            || value.contains('\r') || value.contains('\n') || value.chars().count() > 4096
+        {
+            continue;
+        }
+        headers.push((name.to_string(), value.to_string()));
+    }
+    let headers_json = if headers.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&headers).ok()
+    };
+    let resolver_id = request
+        .resolver_id
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "ytdlp".to_string());
+
+    let default_interval = if is_live {
+        scheduler::DEFAULT_LIVE_INTERVAL_SECS
+    } else {
+        scheduler::DEFAULT_INTERVAL_SECS
+    };
+    let row = watch::insert_target(
+        &state.collect.db(),
+        watch::NewWatchTarget {
+            kind: kind_str.to_string(),
+            resolver_id,
+            source_url: url,
+            url_key,
+            canonical_id: String::new(),
+            title: request.title.filter(|value| !value.trim().is_empty()),
+            library_id,
+            quality_id: request.quality_id,
+            format_id: request.format_id,
+            headers_json,
+            interval_seconds: request
+                .interval_seconds
+                .unwrap_or(default_interval)
+                .max(60),
+        },
+    )
+    .await
+    .map_err(ApiError::Internal)?;
+
+    // 建好就立即查一次：用户加订阅就是想马上看到结果，不该等下一轮轮询。
+    if is_live {
+        match state.collect.check_live_target(&row.id).await {
+            Ok(outcome) => {
+                if outcome.started {
+                    state.collect.pump();
+                }
+                tracing::info!(target_id = %row.id, status = ?outcome.status, started = outcome.started, "直播间订阅创建并首次检查完成");
+            }
+            Err(error) => {
+                // 检查失败已记录 last_error / 退避，订阅本身保留待下次重试。
+                tracing::warn!(target_id = %row.id, error = %format!("{error:#}"), "直播间首次检查失败，保留订阅待重试");
+            }
+        }
+    } else {
+        let new_entries = state
+            .collect
+            .check_playlist_target(&row.id)
+            .await
+            .map_err(ApiError::Internal)?;
+        tracing::info!(target_id = %row.id, new_entries, "订阅创建并首次检查完成");
+        if new_entries > 0 {
+            state.collect.pump();
+        }
+    }
+
+    let fresh = watch::get_target(&state.collect.db(), &row.id)
+        .await
+        .map_err(ApiError::Internal)?
+        .unwrap_or(row);
+    Ok((
+        StatusCode::CREATED,
+        Json(subscription_dto_for(&state, fresh).await?),
+    ))
+}
+
+async fn subscription_counts(state: &AppState, id: &str) -> anyhow::Result<(i64, i64, i64)> {
+    let rows = watch::list_entries(&state.collect.db(), id).await?;
+    let queued = rows.iter().filter(|e| e.state == watch::ENTRY_QUEUED || e.state == watch::ENTRY_COMPLETED).count() as i64;
+    let failed = rows.iter().filter(|e| e.state == watch::ENTRY_FAILED).count() as i64;
+    Ok((rows.len() as i64, queued, failed))
+}
+
+/// `GET /api/collect/subscriptions` 查询参数：`?kind=playlist|live`，缺省返回全部类型。
+#[derive(Debug, Deserialize)]
+struct ListSubscriptionsQuery {
+    kind: Option<String>,
+}
+
+async fn list_subscriptions(
+    State(state): State<AppState>,
+    payload: Result<Query<ListSubscriptionsQuery>, QueryRejection>,
+) -> Result<Json<Vec<SubscribeTargetDTO>>, ApiError> {
+    let query = payload
+        .map(|Query(query)| query)
+        .map_err(|rejection| ApiError::InvalidRequest(rejection.body_text()))?;
+    let kind = query
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| *value == watch::KIND_PLAYLIST || *value == watch::KIND_LIVE);
+    let rows = watch::list_targets(&state.collect.db(), kind)
+        .await
+        .map_err(ApiError::Internal)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(subscription_dto_for(&state, row).await?);
+    }
+    Ok(Json(out))
+}
+
+/// `PATCH /api/collect/subscriptions/{id}?enabled=true|false`。
+#[derive(Debug, Deserialize)]
+struct UpdateSubscribeQuery {
+    enabled: bool,
+}
+
+async fn update_subscription(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Query<UpdateSubscribeQuery>, QueryRejection>,
+) -> Result<Json<SubscribeTargetDTO>, ApiError> {
+    let Query(query) = payload.map_err(|rejection| ApiError::InvalidRequest(rejection.body_text()))?;
+    watch::set_enabled(&state.collect.db(), &id, query.enabled)
+        .await
+        .map_err(ApiError::Internal)?;
+    let row = watch::get_target(&state.collect.db(), &id)
+        .await
+        .map_err(ApiError::Internal)?
+        .ok_or_else(|| ApiError::InvalidRequest("订阅不存在".to_string()))?;
+    subscription_dto_for(&state, row).await.map(Json)
+}
+
+async fn delete_subscription(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    watch::delete_target(&state.collect.db(), &id)
+        .await
+        .map_err(ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/collect/subscriptions/{id}/check`：忽略到期判断，立即检查一轮。
+/// 按订阅类型分发：播放列表枚举新条目，直播间探测开播状态。
+async fn check_subscription_now(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SubscribeTargetDTO>, ApiError> {
+    let found = watch::get_target(&state.collect.db(), &id)
+        .await
+        .map_err(ApiError::Internal)?
+        .ok_or_else(|| ApiError::InvalidRequest("订阅不存在".to_string()))?;
+    if found.kind == watch::KIND_LIVE {
+        let outcome = state
+            .collect
+            .check_live_target(&id)
+            .await
+            .map_err(ApiError::Internal)?;
+        tracing::info!(target_id = %id, status = ?outcome.status, started = outcome.started, "手动检查直播间完成");
+        if outcome.started {
+            state.collect.pump();
+        }
+    } else {
+        let new_entries = state
+            .collect
+            .check_playlist_target(&id)
+            .await
+            .map_err(ApiError::Internal)?;
+        tracing::info!(target_id = %id, new_entries, "手动检查订阅完成");
+        if new_entries > 0 {
+            state.collect.pump();
+        }
+    }
+    let row = watch::get_target(&state.collect.db(), &id)
+        .await
+        .map_err(ApiError::Internal)?
+        .ok_or_else(|| ApiError::InvalidRequest("订阅不存在".to_string()))?;
+    subscription_dto_for(&state, row).await.map(Json)
+}
+
+/// `GET /api/collect/subscriptions/{id}/sessions`：直播间历史场次（含当前活跃）。
+async fn list_subscription_sessions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<LiveSessionDTO>>, ApiError> {
+    let row = watch::get_target(&state.collect.db(), &id)
+        .await
+        .map_err(ApiError::Internal)?
+        .ok_or_else(|| ApiError::InvalidRequest("订阅不存在".to_string()))?;
+    let sessions = watch::list_sessions(&state.collect.db(), &row.id)
+        .await
+        .map_err(ApiError::Internal)?;
+    Ok(Json(sessions.into_iter().map(live_session_dto).collect()))
+}
+
+fn live_session_dto(row: watch::LiveSessionRow) -> LiveSessionDTO {
+    LiveSessionDTO {
+        id: row.id,
+        watch_target_id: row.watch_target_id,
+        session_key: row.session_key,
+        status: row.status,
+        task_id: row.task_id,
+        title: row.title,
+        started_at: row.started_at,
+        ended_at: row.ended_at,
+        last_seen_live_at: row.last_seen_live_at,
+    }
+}
+
 /// 原站请求头透传给 yt-dlp。值必须先洗：它会被拼进 `--add-header`，
 /// CR/LF 就是参数注入；超长值多半是垃圾数据，直接丢。
 /// 直链缓存 key：URL + 请求头指纹。只存 hash，签名 URL 与 Cookie 都不落明文。
@@ -2245,39 +2601,6 @@ async fn create_task(
     // 收到任务即开始下载：入队后立刻尝试起跑
     state.collect.pump();
     Ok((StatusCode::CREATED, Json(task)))
-}
-
-async fn pause_task(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    state.collect.pause(&id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn resume_task(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    state.collect.resume(&id).await?;
-    state.collect.pump();
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn cancel_task(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    state.collect.cancel(&id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn remove_task(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    state.collect.remove(&id).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 // 供 runner 使用：避免它去重复实现质量解析
@@ -2333,6 +2656,74 @@ mod tests {
         assert_eq!(hit.elapsed_ms, 0);
         assert_eq!(hit.extension.as_deref(), Some("webp"));
         assert!(svc.cached_direct(&other_key).is_none());
+    }
+
+    #[test]
+    fn resolver_failures_map_all_tools_missing_to_tool_not_ready() {
+        let failures = vec![
+            ResolverFailure::new("ytdlp", ResolverError::tool_missing("yt-dlp")),
+            ResolverFailure::new("gallerydl", ResolverError::tool_missing("gallery-dl")),
+        ];
+        match resolver_failures_to_api(failures, None) {
+            ApiError::ToolNotReady { tool, hint } => {
+                assert_eq!(tool, "yt-dlp");
+                assert!(hint.contains("外部工具"));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn resolver_failures_keep_upstream_message_and_remote_hint() {
+        let failures = vec![
+            ResolverFailure::new("ytdlp", ResolverError::upstream("Video unavailable")),
+            ResolverFailure::new("gallerydl", ResolverError::tool_missing("gallery-dl")),
+        ];
+        let remote = aria2_runner::RemoteProbe {
+            status: Some(403),
+            content_type: Some("text/html".to_string()),
+            content_length: None,
+        };
+        let ApiError::UpstreamUnavailable(message) =
+            resolver_failures_to_api(failures, Some(&remote))
+        else {
+            panic!("应为上游错误");
+        };
+        assert!(message.contains("ytdlp: Video unavailable"), "{message}");
+        assert!(message.contains("远端拒绝访问"), "{message}");
+    }
+
+    #[test]
+    fn resolver_failures_map_stream_to_invalid_request() {
+        let failures = vec![ResolverFailure::new(
+            "direct",
+            ResolverError::unsupported("stream"),
+        )];
+        assert!(matches!(
+            resolver_failures_to_api(failures, None),
+            ApiError::InvalidRequest(_)
+        ));
+    }
+
+    #[test]
+    fn direct_response_detection_uses_content_type_then_url() {
+        let html = aria2_runner::RemoteProbe {
+            content_type: Some("text/html".to_string()),
+            ..Default::default()
+        };
+        assert!(!looks_like_direct_response("https://a.com/page", Some(&html)));
+        // HTML 页即使带视频后缀也不能当直链
+        assert!(!looks_like_direct_response("https://a.com/x.mp4", Some(&html)));
+
+        let unknown = aria2_runner::RemoteProbe::default();
+        assert!(looks_like_direct_response("https://a.com/x.mp4", Some(&unknown)));
+        assert!(!looks_like_direct_response("https://a.com/watch?v=1", Some(&unknown)));
+
+        let image = aria2_runner::RemoteProbe {
+            content_type: Some("image/webp".to_string()),
+            ..Default::default()
+        };
+        assert!(looks_like_direct_response("https://a.com/x", Some(&image)));
     }
 
     async fn service(dir: &StdPath) -> Arc<CollectService> {
@@ -2396,6 +2787,9 @@ mod tests {
             thumbnail_url: None,
             quality: "best".into(),
             format_id: None,
+            resolver_id: RESOLVER_YTDLP.into(),
+            quality_id: None,
+            resolver_options_json: None,
             engine: task::ENGINE_YTDLP.into(),
             file_name: None,
             file_type: None,
@@ -2417,6 +2811,33 @@ mod tests {
             provider: None,
             options: TaskOptions::default(),
         })
+    }
+
+    #[tokio::test]
+    async fn created_task_persists_resolver_and_quality_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+
+        // yt-dlp：quality_id 与 format_id 对齐（绕过工具检查，直接走 SQL 层）
+        let mut t = new_task(&svc, "https://www.bilibili.com/video/BV1xx");
+        t.format_id = Some("137+ba".to_string());
+        t.quality_id = t.format_id.clone();
+        let inserted = task::insert(&svc.global, t).await.unwrap();
+        assert_eq!(inserted.resolver_id, RESOLVER_YTDLP);
+        assert_eq!(inserted.quality_id.as_deref(), Some("137+ba"));
+        let dto = svc.to_dto(inserted);
+        assert_eq!(dto.resolver_id.as_deref(), Some(RESOLVER_YTDLP));
+        assert_eq!(dto.quality_id.as_deref(), Some("137+ba"));
+
+        // direct：没有档位，quality_id 为 original（建任务入口的赋值在 create_direct，
+        // 这里走 SQL 层验证字段能正确落库与读回，避免测试环境做 DNS 解析）
+        let mut t = new_task(&svc, "https://cdn.example.com/files/a.mp4");
+        t.kind = CollectKind::Direct.as_str().into();
+        t.resolver_id = RESOLVER_DIRECT.into();
+        t.quality_id = Some(QUALITY_ORIGINAL.into());
+        let inserted = task::insert(&svc.global, t).await.unwrap();
+        assert_eq!(inserted.resolver_id, RESOLVER_DIRECT);
+        assert_eq!(inserted.quality_id.as_deref(), Some(QUALITY_ORIGINAL));
     }
 
     #[tokio::test]
@@ -2744,6 +3165,9 @@ mod tests {
             thumbnail_url: None,
             quality: "best".into(),
             format_id: None,
+            resolver_id: RESOLVER_YTDLP.into(),
+            quality_id: None,
+            resolver_options_json: None,
             engine: task::ENGINE_YTDLP.into(),
             file_name: None,
             file_type: None,

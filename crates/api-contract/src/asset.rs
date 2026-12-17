@@ -217,7 +217,7 @@ impl ThumbnailSize {
     }
 }
 
-/// `GET /api/assets` 的查询参数。
+/// `GET /api/assets` 的查询参数（兼容入口；语义等同空条件的 `POST /api/search`）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssetListQuery {

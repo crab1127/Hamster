@@ -227,6 +227,7 @@ pub fn to_content(info: &ProbeInfo, url: &str, elapsed_ms: u64, cached: bool) ->
         provider: provider_of(info.extractor.as_deref()),
         media_type,
         is_playlist: info.is_playlist,
+        is_live: info.is_live,
         entry_count: info.entry_count,
         formats,
         cached,

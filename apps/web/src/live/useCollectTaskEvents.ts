@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { systemApi } from "@/api/assets";
+import { systemApi, tasksApi } from "@/api/assets";
 import { getApiBaseUrl } from "@/api/client";
 import type {
   DownloadState,
@@ -164,8 +164,9 @@ export function useCollectTaskEvents(): LiveStatus {
       }
 
       const summary = queryClient.getQueryData<TaskSummaryDTO>(["tasks"]);
+      const downloadTaskId = tasksApi.downloadId(change.task_id);
       const knownSummary =
-        summary?.items.some((item) => item.source === "download" && item.id === change.task_id) ??
+        summary?.items.some((item) => item.source === "download" && item.id === downloadTaskId) ??
         false;
       if (summary && knownSummary) {
         queryClient.setQueryData<TaskSummaryDTO>(["tasks"], (current) => {
@@ -173,7 +174,7 @@ export function useCollectTaskEvents(): LiveStatus {
             return current;
           }
           const items = current.items.map((item) =>
-            item.source === "download" && item.id === change.task_id
+            item.source === "download" && item.id === downloadTaskId
               ? { ...item, state: toTaskState(change.state), phase: change.state, progress }
               : item,
           );

@@ -64,6 +64,7 @@ const SORT_PRESETS: &[&str] = &[
 ];
 /// 与前端 `LibraryViewMode` 同值域（阶段 1 修正：此前误写成 fluid）。
 const ASSET_VIEWS: &[&str] = &["grid", "list", "justified", "masonry"];
+/// 历史兼容：智能搜索语义兜底已固定为 text（BGE），此设置不再驱动检索。
 const SEMANTIC_ENGINES: &[&str] = &["clip", "text", "subtitle"];
 const COLLECT_QUALITIES: &[&str] = &["best", "p1080", "p720", "audio"];
 const THEME_MODES: &[&str] = &["system", "light", "dark"];
@@ -105,7 +106,8 @@ const DEFINITIONS: &[SettingDef] = &[
     },
     SettingDef {
         key: "search.default_engine",
-        default_value: "clip",
+        // 遗留 key：前端已不再选择；保留以免旧客户端 PUT 失败。
+        default_value: "text",
         kind: SettingKind::OneOf(SEMANTIC_ENGINES),
     },
     SettingDef {

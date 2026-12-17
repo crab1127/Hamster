@@ -6,9 +6,9 @@
 use std::collections::{HashMap, HashSet};
 
 use hdm_api_contract::{
-    CreateVirtualFolderRequest, MoveVirtualFolderRequest, UpdateVirtualFolderRequest,
-    VirtualFolderDTO, VirtualFolderMembersRequest, VirtualFolderMembersResponse,
-    VirtualFolderNodeDTO,
+    CreateVirtualFolderRequest, MoveVirtualFolderRequest, PutVirtualFolderTreeRequest,
+    UpdateVirtualFolderRequest, VirtualFolderDTO, VirtualFolderMembersRequest,
+    VirtualFolderMembersResponse, VirtualFolderNodeDTO, VirtualFolderTreeDTO,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -292,10 +292,148 @@ fn build_api_tree(
     attach(None, &mut by_parent)
 }
 
-pub async fn list_tree(db: &Db) -> Result<Vec<VirtualFolderNodeDTO>, ApiError> {
-    let (doc, _) = load_doc(db).await?;
+pub async fn list_tree(db: &Db) -> Result<VirtualFolderTreeDTO, ApiError> {
+    let (doc, updated_at) = load_doc(db).await?;
     let counts = asset_counts(db).await?;
-    Ok(build_api_tree(&doc, &counts))
+    Ok(VirtualFolderTreeDTO {
+        updated_at,
+        tree: build_api_tree(&doc, &counts),
+    })
+}
+
+/// 把嵌套树压成扁平 nodes；同级顺序按 children 数组下标重编。
+fn flatten_incoming_tree(
+    tree: &[VirtualFolderNodeDTO],
+    parent_id: Option<String>,
+    existing: &HashMap<String, &StoredFolderNode>,
+    now: &str,
+    out: &mut Vec<StoredFolderNode>,
+    seen: &mut HashSet<String>,
+) -> Result<(), ApiError> {
+    let mut sibling_names = HashSet::new();
+    for (index, node) in tree.iter().enumerate() {
+        let name = normalize_name(&node.name)?;
+        if !sibling_names.insert(name.clone()) {
+            return Err(ApiError::InvalidRequest("同级已有同名文件夹".to_string()));
+        }
+        let id = node.id.trim();
+        if id.is_empty() {
+            return Err(ApiError::InvalidRequest("文件夹 id 不能为空".to_string()));
+        }
+        if !seen.insert(id.to_string()) {
+            return Err(ApiError::InvalidRequest(format!("重复的文件夹 id：{id}")));
+        }
+        if let Some(parent) = parent_id.as_deref() {
+            if parent == id {
+                return Err(ApiError::InvalidRequest(
+                    "不能把文件夹挂到自己下面".to_string(),
+                ));
+            }
+        }
+
+        let (created_at, updated_at) = match existing.get(id) {
+            Some(prev) if prev.name == name && prev.parent_id == parent_id => {
+                (prev.created_at.clone(), prev.updated_at.clone())
+            }
+            Some(prev) => (prev.created_at.clone(), now.to_string()),
+            None => (now.to_string(), now.to_string()),
+        };
+
+        out.push(StoredFolderNode {
+            id: id.to_string(),
+            parent_id: parent_id.clone(),
+            name,
+            sort_order: index as i64,
+            created_at,
+            updated_at,
+        });
+
+        flatten_incoming_tree(
+            &node.children,
+            Some(id.to_string()),
+            existing,
+            now,
+            out,
+            seen,
+        )?;
+    }
+    Ok(())
+}
+
+/// 整树替换：`updated_at` 乐观锁；被删夹的成员映射一并清掉。
+pub async fn put_tree(
+    db: &Db,
+    request: PutVirtualFolderTreeRequest,
+) -> Result<VirtualFolderTreeDTO, ApiError> {
+    let (doc, current_updated_at) = load_doc(db).await?;
+    if request.updated_at.trim() != current_updated_at {
+        return Err(ApiError::Conflict(
+            "虚拟文件夹树已被其它操作更新，请刷新后重试".to_string(),
+        ));
+    }
+
+    let existing: HashMap<String, &StoredFolderNode> =
+        doc.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+    let old_ids: HashSet<String> = existing.keys().cloned().collect();
+
+    let now = now_rfc3339();
+    let mut nodes = Vec::new();
+    let mut seen = HashSet::new();
+    flatten_incoming_tree(
+        &request.tree,
+        None,
+        &existing,
+        &now,
+        &mut nodes,
+        &mut seen,
+    )?;
+
+    // 防御：扁平结果里 parent 必须存在（根除外）。
+    for node in &nodes {
+        if let Some(parent) = node.parent_id.as_deref() {
+            if !seen.contains(parent) {
+                return Err(ApiError::InvalidRequest(format!(
+                    "父文件夹不存在：{parent}"
+                )));
+            }
+        }
+    }
+
+    let removed: Vec<String> = old_ids.difference(&seen).cloned().collect();
+    let next_doc = VirtualFolderTreeDoc { nodes };
+    let content = serialize_doc(&next_doc)?;
+    let bind_now = now.clone();
+    let folder_ids = removed.clone();
+
+    db.write(move |pool| async move {
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE virtual_folder_tree SET content = ?, updated_at = ? WHERE id = 1")
+            .bind(&content)
+            .bind(&bind_now)
+            .execute(&mut *tx)
+            .await?;
+
+        if !folder_ids.is_empty() {
+            let mut qb =
+                sqlx::QueryBuilder::new("DELETE FROM asset_folder_members WHERE folder_id IN (");
+            let mut separated = qb.separated(", ");
+            for fid in &folder_ids {
+                separated.push_bind(fid.clone());
+            }
+            separated.push_unseparated(")");
+            qb.build().execute(&mut *tx).await?;
+        }
+
+        tx.commit().await?;
+        Ok(())
+    })
+    .await?;
+
+    let counts = asset_counts(db).await?;
+    Ok(VirtualFolderTreeDTO {
+        updated_at: now,
+        tree: build_api_tree(&next_doc, &counts),
+    })
 }
 
 pub async fn create_folder(
@@ -884,13 +1022,13 @@ mod tests {
         assert_eq!(added.affected, 1);
         assert_eq!(added.skipped, 1);
 
-        let tree = list_tree(&db).await.unwrap();
+        let tree = list_tree(&db).await.unwrap().tree;
         assert_eq!(tree.len(), 1);
         assert_eq!(tree[0].children.len(), 1);
         assert_eq!(tree[0].children[0].asset_count, 1);
 
         delete_folder(&db, &root.id).await.unwrap();
-        assert!(list_tree(&db).await.unwrap().is_empty());
+        assert!(list_tree(&db).await.unwrap().tree.is_empty());
         let members: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_folder_members")
             .fetch_one(db.pool())
             .await
@@ -921,7 +1059,7 @@ mod tests {
         let names = |tree: Vec<VirtualFolderNodeDTO>| -> Vec<String> {
             tree.into_iter().map(|node| node.name).collect()
         };
-        assert_eq!(names(list_tree(&db).await.unwrap()), vec!["a", "b", "c"]);
+        assert_eq!(names(list_tree(&db).await.unwrap().tree), vec!["a", "b", "c"]);
 
         // 把 c 拖到最前。
         move_folder(
@@ -934,7 +1072,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let tree = list_tree(&db).await.unwrap();
+        let tree = list_tree(&db).await.unwrap().tree;
         assert_eq!(names(tree.clone()), vec!["c", "a", "b"]);
         // 序号必须连续，前端才能用 ±1 做上移 / 下移。
         let orders: Vec<i64> = tree.iter().map(|node| node.sort_order).collect();
@@ -952,7 +1090,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            names(list_tree(&db).await.unwrap()),
+            names(list_tree(&db).await.unwrap().tree),
             vec!["c", "b", "a"],
             "越界索引应夹到末尾"
         );
@@ -1001,7 +1139,7 @@ mod tests {
         .await
         .unwrap();
 
-        let tree = list_tree(&db).await.unwrap();
+        let tree = list_tree(&db).await.unwrap().tree;
         assert_eq!(tree.len(), 1);
         let children = &tree[0].children;
         assert_eq!(children.len(), 2);
@@ -1098,7 +1236,7 @@ mod tests {
 
         assert_eq!(created, 2, "只有「2024」「春」是新建的，「照片」复用已有夹");
 
-        let tree = list_tree(&db).await.unwrap();
+        let tree = list_tree(&db).await.unwrap().tree;
         assert_eq!(tree.len(), 1, "不应该出现两个同名顶层夹");
         assert_eq!(tree[0].id, existing.id);
         assert_eq!(tree[0].children[0].name, "2024");
@@ -1117,7 +1255,7 @@ mod tests {
         builder.ensure_dir("相册", &["a".to_string()]);
         builder.commit(&db).await.unwrap();
 
-        let tree = list_tree(&db).await.unwrap();
+        let tree = list_tree(&db).await.unwrap().tree;
         let names: Vec<&str> = tree[0]
             .children
             .iter()
@@ -1140,7 +1278,7 @@ mod tests {
         let second = MirrorBuilder::new(&db).await.unwrap();
         assert_eq!(second.commit(&db).await.unwrap(), 0);
 
-        let tree = list_tree(&db).await.unwrap();
+        let tree = list_tree(&db).await.unwrap().tree;
         assert_eq!(tree.len(), 1);
         assert_eq!(tree[0].name, "导入");
     }

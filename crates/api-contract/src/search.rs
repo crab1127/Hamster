@@ -20,7 +20,8 @@ pub enum SortOrder {
 ///
 /// 只作用于 FTS 分支；语义检索（`semantic_query` / `similar_to_asset_id`）不走 FTS，
 /// 字段选择被忽略。`all` 匹配全部列（文件名/路径/标签/转写/描述/剪藏正文），
-/// 其余字段只匹配对应列。非法值回落 `all`，与 `semantic_engine` 的宽松解析一致。
+/// `name_description` 只打文件名与描述（智能搜索默认），其余单列各自收窄。
+/// 非法值回落 `all`，与 `semantic_engine` 的宽松解析一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchField {
@@ -31,6 +32,8 @@ pub enum SearchField {
     Name,
     /// 只匹配 `description`。
     Description,
+    /// 文件名 **或** 描述（智能搜索）。
+    NameDescription,
     /// 只匹配 `tags_text`。
     Tags,
 }
@@ -95,7 +98,7 @@ pub struct FilterCondition {
     pub usage_status: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform_source: Option<String>,
-    /// HEX 前缀匹配，如 `#ff`。
+    /// 主色相近匹配：`#rrggbb`（或短前缀归一成完整色后按 HSV 色相容差）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_dominant: Option<String>,
     /// 需要取反的筛选字段名列表（`extensions` / `tags` / `ratings` / `orientations` /
@@ -120,22 +123,35 @@ pub struct FilterCondition {
 
 /// 语义检索用哪个模型空间（D-059）。
 ///
-/// `clip` 走图片-文本跨模态向量，`text` 走 `description` 的纯文本向量，
+/// `clip` 只走图片向量（以图搜图），`text` 走 `description` 的纯文本向量，
 /// `subtitle` 走字幕窗口向量（迭代 22 / D-069）。
 /// 三个空间的向量不可比，所以请求必须显式选一个，服务端不融合。
+/// `clip` 不再接受文字查询：文字语义检索请用 `text` / `subtitle`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticEngine {
-    #[default]
     Clip,
+    #[default]
     Text,
     Subtitle,
+}
+
+/// `POST /api/search` 的结果形态：素材列表（默认）或字幕句命中。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchResultKind {
+    #[default]
+    Assets,
+    SubtitleHits,
 }
 
 /// `POST /api/search` 请求体。全部字段可选，`{}` 等价于“全部未删除素材”。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchRequest {
+    /// 缺省 `assets`；`subtitle_hits` 时响应为 [`crate::SubtitleSearchResponse`]。
+    #[serde(default, deserialize_with = "lenient_result_kind")]
+    pub result: Option<SearchResultKind>,
     pub query: Option<String>,
     /// 文件名优先、语义兜底：与 `query` / `semantic_query` 同时传时，先跑 FTS，
     /// 零命中才走语义检索。缺省 false（旧语义优先行为）。
@@ -175,11 +191,12 @@ pub struct SearchRequest {
     /// 只看未分类素材：无标签、无虚拟文件夹，且不在任何真实文件夹（watch_roots）下。
     /// 与 `tags` / `virtual_folder_id` 同时传时结果为空；`path_prefix` 可叠加。
     pub unclassified: Option<bool>,
-    /// 自然语言语义检索（D-057）。与 `query` 同时传时优先语义，忽略 FTS。
+    /// 自然语言语义检索（D-057）。与 `query` 同时传且未开 `semantic_fallback` 时只走语义。
     pub semantic_query: Option<String>,
     /// 以库内素材为 query 找相似图；与 `semantic_query` 同时传时优先 `semantic_query`。
     pub similar_to_asset_id: Option<String>,
-    /// 语义检索引擎；缺省 `clip`，非法值回落 `clip`。`similar_to_asset_id` 恒走 `clip`。
+    /// 语义检索引擎；缺省 `text`（BGE 描述向量），非法值回落 `text`。
+    /// `similar_to_asset_id` 恒走 `clip`。
     #[serde(default, deserialize_with = "lenient_engine")]
     pub semantic_engine: Option<SemanticEngine>,
     /// 非法排序值**不报错**，反序列化成 `None` 由服务端回落默认值。
@@ -189,6 +206,19 @@ pub struct SearchRequest {
     pub order: Option<SortOrder>,
     pub page: Option<i64>,
     pub page_size: Option<i64>,
+}
+
+fn lenient_result_kind<'de, D>(deserializer: D) -> Result<Option<SearchResultKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(
+        Option::<String>::deserialize(deserializer)?.and_then(|raw| match raw.as_str() {
+            "assets" => Some(SearchResultKind::Assets),
+            "subtitle_hits" => Some(SearchResultKind::SubtitleHits),
+            _ => None,
+        }),
+    )
 }
 
 /// 宽松反序列化：老前端 / 手写 curl 传了不认识的字段名时按 `all` 处理，不整页 400。
@@ -201,6 +231,7 @@ where
             "all" => Some(SearchField::All),
             "name" => Some(SearchField::Name),
             "description" => Some(SearchField::Description),
+            "name_description" => Some(SearchField::NameDescription),
             "tags" => Some(SearchField::Tags),
             _ => None,
         }),
@@ -236,7 +267,7 @@ where
     )
 }
 
-/// 宽松反序列化：老前端 / 手写 curl 传了不认识的引擎名时按 `clip` 处理，不整页 400。
+/// 宽松反序列化：不认识的引擎名按 `None`（随后回落 Default=`text`），不整页 400。
 fn lenient_engine<'de, D>(deserializer: D) -> Result<Option<SemanticEngine>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -262,6 +293,7 @@ pub struct SearchIdsResponse {
 impl From<FilterCondition> for SearchRequest {
     fn from(filter: FilterCondition) -> Self {
         Self {
+            result: None,
             query: filter.query,
             semantic_fallback: filter.semantic_fallback,
             search_field: filter.search_field,

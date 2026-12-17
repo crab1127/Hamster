@@ -10,7 +10,7 @@ export const SETTINGS_DEFAULTS = {
   "ui.locale": "zh-CN",
   "ui.assets_default_view": "grid",
   "ui.assets_default_sort": "created_at:desc",
-  "search.default_engine": "clip",
+  "search.default_engine": "text",
   "collect.default_quality": "best",
   "collect.max_concurrent": "8",
   "analysis.thumbnail_enabled": "true",

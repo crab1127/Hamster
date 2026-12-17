@@ -2006,6 +2006,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hdm-resolver"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "download",
+ "hdm-api-contract",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4790,6 +4803,7 @@ dependencies = [
  "futures-util",
  "hdm-api-contract",
  "hdm-mcp-core",
+ "hdm-resolver",
  "ignore",
  "image",
  "model-runtime",

@@ -5,7 +5,6 @@ import { translate } from "@/i18n";
 import type {
   FilterCondition,
   SearchRequest,
-  SemanticEngine,
   SortField,
   SortOrder,
 } from "@/api/types";
@@ -169,38 +168,6 @@ export const DEFAULT_SORT: { sort: SortField; order: SortOrder } = {
   order: "desc",
 };
 
-/**
- * 语义引擎：`clip` 看画面、`text` 读 `description`、`subtitle` 读字幕窗口向量。
- * 搜索框只暴露「智能搜索 / 字幕 RAG」两档，这里的引擎用于：
- * - 字幕 RAG 恒为 `subtitle`；
- * - 智能搜索的语义兜底沿用设置页「默认语义引擎」（clip / text，subtitle 会回落 clip）。
- */
-export const SEMANTIC_ENGINES: ReadonlyArray<{
-  value: SemanticEngine;
-  label: string;
-  hint: string;
-}> = [
-  { value: "clip", label: translate("视觉"), hint: translate("用画面跨模态匹配（需已启用 Chinese-CLIP）") },
-  { value: "text", label: translate("描述"), hint: translate("用 description 文本向量匹配（需已启用 bge-small-zh）") },
-  { value: "subtitle", label: translate("台词"), hint: translate("用字幕窗口向量匹配（需已启用 bge-small-zh 且素材有字幕）") },
-];
-
-export const DEFAULT_SEMANTIC_ENGINE: SemanticEngine = "clip";
-
-/**
- * 语义检索的默认引擎：来自设置页偏好，离线 / 首次访问回退 clip。
- * 与视图/排序同理，URL 解析是纯函数，这里同步读 localStorage 镜像。
- */
-export function defaultEngine(): SemanticEngine {
-  const raw = readLocalPreference("search.default_engine");
-  return SEMANTIC_ENGINES.find((option) => option.value === raw)?.value ?? DEFAULT_SEMANTIC_ENGINE;
-}
-
-/** URL 里的引擎值：只认清单内的，缺省 / 非法值回落到用户默认引擎。 */
-function parseEngine(raw: string | null): SemanticEngine {
-  return SEMANTIC_ENGINES.find((option) => option.value === raw)?.value ?? defaultEngine();
-}
-
 /** 筛选分组（浮层里 trigger / chip 的分组，也是「排除」标志的单位）。 */
 export type FilterGroup =
   | "kinds"
@@ -275,10 +242,8 @@ export function excludeFlagKey(group: FilterGroup): FilterGroup {
 
 export interface LibraryFilter {
   query: string;
-  /** 搜索方式：默认智能（文件名优先、语义兜底）；字幕 RAG 单独一档。 */
+  /** 搜索方式：默认智能（标题+描述 FTS，零命中再 BGE 语义）；字幕 RAG 单独一档。 */
   searchMode: SearchMode;
-  /** 智能搜索的语义兜底引擎（来自设置页偏好）；字幕 RAG 恒用 subtitle。 */
-  engine: SemanticEngine;
   /** 以图找相似：素材 id。 */
   similarTo: string;
   /** 具体后缀名（小写、不含点）。类型选择只是把整组后缀写入这里。 */
@@ -312,7 +277,7 @@ export interface LibraryFilter {
   platformSource: string;
   /** 标签名，AND 语义。 */
   tags: string[];
-  /** `#rrggbb` 或其前缀。 */
+  /** `#rrggbb`：服务端按 HSV 色相容差匹配相近色。 */
   color: string;
   /** 哪些筛选分组的条件要取反（排除）。kinds 的排除统一记作 extensions。 */
   excluded: FilterGroup[];
@@ -321,7 +286,6 @@ export interface LibraryFilter {
 export const EMPTY_FILTER: LibraryFilter = {
   query: "",
   searchMode: "smart",
-  engine: DEFAULT_SEMANTIC_ENGINE,
   similarTo: "",
   extensions: [],
   minWidth: "",
@@ -390,7 +354,7 @@ export function looseExtensionsOf(extensions: string[]): string[] {
 
 /** 面板里“有内容”的判断，空串/空数组都算没填。 */
 export function isFilterEmpty(filter: LibraryFilter): boolean {
-  // engine / searchMode / excluded 不算条件：它们只是检索选项，不限制结果集合。
+  // searchMode / excluded 不算条件：它们只是检索选项，不限制结果集合。
   return (
     filter.query.trim() === "" &&
     filter.similarTo.trim() === "" &&
@@ -509,9 +473,9 @@ export function filterToCondition(filter: LibraryFilter): FilterCondition {
     // 字幕 RAG：直接走字幕窗口向量，不走文件名 FTS。
     condition.semantic_query = query;
   } else if (query) {
-    // 智能搜索：文件名 FTS 优先，零命中再由服务端兜底语义。
+    // 智能搜索：标题+描述 FTS 优先，零命中再由服务端 BGE 语义兜底描述。
     condition.query = query;
-    condition.search_field = "name";
+    condition.search_field = "name_description";
     condition.semantic_query = query;
     condition.semantic_fallback = true;
   }
@@ -594,15 +558,9 @@ export function buildSearchRequest(
   order: SortOrder,
 ): SearchRequest {
   const request: SearchRequest = { ...filterToCondition(filter), sort, order };
-  // 只有语义查询真正生效时才带引擎：字幕 RAG 恒走 subtitle；智能搜索用默认语义引擎兜底
-  // （默认引擎被设为 subtitle 时回落 clip，避免智能搜索变成字幕搜索）。
+  // 语义引擎由搜索档位决定：字幕 RAG → subtitle；智能搜索兜底 → text（BGE 描述）。
   if (request.semantic_query) {
-    request.semantic_engine =
-      filter.searchMode === "subtitle"
-        ? "subtitle"
-        : filter.engine === "subtitle"
-          ? "clip"
-          : filter.engine;
+    request.semantic_engine = filter.searchMode === "subtitle" ? "subtitle" : "text";
   }
   return request;
 }
@@ -616,6 +574,8 @@ export function normalizeStoredFilter(raw: unknown): LibraryFilter {
     kinds?: unknown;
     /** 旧版字段：语义开关；升级后合并进 searchMode。 */
     semantic?: unknown;
+    /** 旧版字段：引擎偏好；仅用于迁移字幕档，不再写入 filter。 */
+    engine?: unknown;
   };
   const extensions = Array.isArray(input.extensions)
     ? Array.from(
@@ -665,9 +625,10 @@ export function normalizeStoredFilter(raw: unknown): LibraryFilter {
     }
   }
 
+  const { engine: _legacyEngine, semantic: _legacySemantic, ...rest } = input;
   return {
     ...EMPTY_FILTER,
-    ...input,
+    ...rest,
     searchMode,
     extensions,
     ratings,
@@ -802,8 +763,6 @@ export function readUrlState(search: string): LibraryUrlState {
     filter: {
       query: params.get("q") ?? "",
       searchMode: parseSearchMode(params),
-      // 只认清单内的值；非法值 / 缺省回到用户默认引擎（与服务端宽松解析一致）。
-      engine: parseEngine(params.get("engine")),
       similarTo: params.get("similar") ?? "",
       extensions: Array.from(extensionSet),
       minWidth: params.get("minw") ?? "",
@@ -841,9 +800,6 @@ export function urlStateToParams(state: LibraryUrlState): URLSearchParams {
   }
   if (filter.searchMode === "subtitle") {
     params.set("mode", "subtitle");
-  } else if (filter.engine !== defaultEngine() && filter.engine !== "subtitle") {
-    // 省略的是用户默认引擎；偏好改了之后裸 URL 不该再被旧值覆盖。
-    params.set("engine", filter.engine);
   }
   if (filter.similarTo.trim()) params.set("similar", filter.similarTo.trim());
 

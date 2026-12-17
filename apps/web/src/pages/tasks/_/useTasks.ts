@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { tasksApi } from "@/api/assets";
-import type { TaskSource } from "@/api/types";
 import { useCollectTaskEvents } from "@/live/useCollectTaskEvents";
 
 export const TASKS_QUERY_KEY = ["tasks"] as const;
@@ -45,7 +44,8 @@ export function useTaskBadge(enabled = true) {
   };
 }
 
-export type TaskActionPayload = { source: TaskSource; id: string };
+/** 控制动作入参：复合任务 id（`download:…` / `model:…` / `tool:…`）。 */
+export type TaskActionPayload = { id: string };
 
 /**
  * 取消 / 重试 / 暂停 / 继续 / 删除。
@@ -58,32 +58,27 @@ export function useTaskActions() {
   };
 
   const cancel = useMutation({
-    mutationFn: (payload: TaskActionPayload) =>
-      tasksApi.cancel(payload.source, payload.id),
+    mutationFn: (payload: TaskActionPayload) => tasksApi.cancel(payload.id),
     onSettled: invalidate,
   });
 
   const retry = useMutation({
-    mutationFn: (payload: TaskActionPayload) =>
-      tasksApi.retry(payload.source, payload.id),
+    mutationFn: (payload: TaskActionPayload) => tasksApi.retry(payload.id),
     onSettled: invalidate,
   });
 
   const pause = useMutation({
-    mutationFn: (payload: TaskActionPayload) =>
-      tasksApi.pause(payload.source, payload.id),
+    mutationFn: (payload: TaskActionPayload) => tasksApi.pause(payload.id),
     onSettled: invalidate,
   });
 
   const resume = useMutation({
-    mutationFn: (payload: TaskActionPayload) =>
-      tasksApi.resume(payload.source, payload.id),
+    mutationFn: (payload: TaskActionPayload) => tasksApi.resume(payload.id),
     onSettled: invalidate,
   });
 
   const remove = useMutation({
-    mutationFn: (payload: TaskActionPayload) =>
-      tasksApi.remove(payload.source, payload.id),
+    mutationFn: (payload: TaskActionPayload) => tasksApi.remove(payload.id),
     onSettled: invalidate,
   });
 

@@ -8,6 +8,7 @@ members = [
     "crates/download",
     "crates/model-runtime",
     "crates/mcp-core",
+    "crates/resolver",
 ]
 
 [workspace.package]

@@ -305,7 +305,10 @@ export type ThumbnailSize = "small" | "medium" | "large";
 export type SortField = "created_at" | "file_name" | "file_size" | "duration_ms";
 export type SortOrder = "asc" | "desc";
 
-/** GET /api/assets 的查询参数。 */
+/**
+ * `GET /api/assets` 的查询参数（兼容入口；语义等同空条件的 `POST /api/search`）。
+ * 前端列表请用 `SearchRequest` + `searchApi.search`。
+ */
 export interface AssetListQuery {
   page?: number;
   page_size?: number;
@@ -384,7 +387,7 @@ export interface DuplicateListResponse {
 export interface FilterCondition {
   query?: string;
   /** 关键词搜索限定字段；缺省 `all`。只作用于 `query` 的 FTS 分支，语义检索忽略。 */
-  search_field?: "all" | "name" | "description" | "tags";
+  search_field?: "all" | "name" | "description" | "name_description" | "tags";
   tags?: string[];
   extensions?: string[];
   min_width?: number;
@@ -408,6 +411,7 @@ export interface FilterCondition {
   modified_before?: string;
   usage_status?: number;
   platform_source?: string;
+  /** 主色相近匹配（服务端按 HSV 色相容差，约色环 ±10%）。 */
   color_dominant?: string;
   /** 需要取反的筛选字段名列表（extensions / tags / ratings 等）。 */
   exclude?: string[];
@@ -539,45 +543,6 @@ export interface UpdateBoardRequest {
   content?: BoardContent;
 }
 
-/** 新建节点：text 传 text，file / link 传 asset_id。 */
-export interface CreateBoardNodeRequest {
-  type: BoardNodeType;
-  text?: string;
-  asset_id?: string;
-  x: number;
-  y: number;
-  width?: number;
-  height?: number;
-  color?: string;
-}
-
-/** 改节点：字段全可选；`text: ""` 表示清空正文（缺省才是不改）。 */
-export interface UpdateBoardNodeRequest {
-  x?: number;
-  y?: number;
-  width?: number;
-  height?: number;
-  text?: string;
-  color?: string;
-  z?: number;
-}
-
-/** 从素材批量导入为节点。 */
-export interface ImportBoardNodesRequest {
-  asset_ids: string[];
-}
-
-export interface CreateBoardEdgeRequest {
-  source_node_id: string;
-  target_node_id: string;
-  from_side?: BoardEdgeSide;
-  to_side?: BoardEdgeSide;
-  from_end?: BoardEdgeEnd;
-  to_end?: BoardEdgeEnd;
-  label?: string;
-  color?: string;
-}
-
 // ============ 搜索 ============
 /**
  * 语义检索引擎：`clip` 走图片-文本跨模态，`text` 走 description 文本向量，
@@ -586,8 +551,13 @@ export interface CreateBoardEdgeRequest {
  */
 export type SemanticEngine = "clip" | "text" | "subtitle";
 
+/** `POST /api/search` 结果形态；缺省素材列表。 */
+export type SearchResultKind = "assets" | "subtitle_hits";
+
 export interface SearchRequest extends FilterCondition {
-  /** 缺省 `clip`；`similar_to_asset_id` 恒走 `clip`，传 text / subtitle 也会被忽略。 */
+  /** 缺省 `assets`；`subtitle_hits` 时响应为字幕句命中。 */
+  result?: SearchResultKind;
+  /** 缺省 `text`；`similar_to_asset_id` 恒走 `clip`。字幕句语义检索用 `subtitle`。 */
   semantic_engine?: SemanticEngine;
   sort?: SortField;
   order?: SortOrder;
@@ -629,17 +599,6 @@ export interface WatchChangedPayload {
 }
 
 // ============ 虚拟文件夹（迭代 12） ============
-export interface VirtualFolderDTO {
-  id: string;
-  parent_id?: string;
-  name: string;
-  sort_order: number;
-  created_at: string;
-  updated_at: string;
-  /** 直接成员数（不含子夹递归）。 */
-  asset_count: number;
-}
-
 export interface VirtualFolderNodeDTO {
   id: string;
   parent_id?: string;
@@ -652,22 +611,16 @@ export interface VirtualFolderNodeDTO {
   children: VirtualFolderNodeDTO[];
 }
 
-export interface CreateVirtualFolderRequest {
-  name: string;
-  parent_id?: string;
+/** `GET/PUT /api/virtual-folders/tree`：整棵树 + 文档级 `updated_at`（乐观锁）。 */
+export interface VirtualFolderTreeDTO {
+  updated_at: string;
+  tree: VirtualFolderNodeDTO[];
 }
 
-export interface UpdateVirtualFolderRequest {
-  name?: string;
-  /** 省略 = 不改；`null` = 挪到根；字符串 = 新父节点。 */
-  parent_id?: string | null;
-}
-
-export interface MoveVirtualFolderRequest {
-  /** 省略 = 保持当前父级；`null` = 挪到根。 */
-  parent_id?: string | null;
-  /** 插入后在目标父级中的位置；省略 = 末尾。 */
-  index?: number;
+/** 整树替换；`updated_at` 必须等于当前文档版本，否则 409。 */
+export interface PutVirtualFolderTreeRequest {
+  updated_at: string;
+  tree: VirtualFolderNodeDTO[];
 }
 
 export interface VirtualFolderMembersRequest {
@@ -832,6 +785,10 @@ export interface DownloadTaskDTO {
   duration_ms?: number;
   thumbnail_url?: string;
   quality: string;
+  /** 来源解析方式：direct / ytdlp / gallerydl / torrent；与 engine 分离 */
+  resolver_id?: string;
+  /** 统一清晰度 id；yt-dlp 任务当前与 format_id 对齐，其余为 original */
+  quality_id?: string;
   /** `ytdlp`（默认）/ `aria2` / `gallerydl` / `http` */
   engine?: string;
   /** 用户指定的输出文件名（不含目录） */
@@ -903,6 +860,7 @@ export interface YtdlpContent {
   provider?: string | null;
   media_type: MediaType;
   is_playlist?: boolean;
+  is_live?: boolean;
   entry_count?: number;
   formats: ProbeFormatDTO[];
   cached?: boolean;
@@ -1023,15 +981,6 @@ export interface SubtitleSegmentsDTO {
   segments: SubtitleSegmentDTO[];
 }
 
-export interface SubtitleSearchRequest {
-  query: string;
-  /** `true` 走语义检索（窗口向量）；`false` / 缺省走字面（trigram / LIKE）。 */
-  semantic?: boolean;
-  asset_id?: string;
-  limit?: number;
-  offset?: number;
-}
-
 export interface SubtitleHitDTO {
   asset_id: string;
   file_name: string;
@@ -1150,6 +1099,7 @@ export type TaskSource = "download" | "scan" | "analysis" | "model" | "tool";
 export type TaskState = "waiting" | "running" | "failed" | "completed";
 
 export interface TaskItemDTO {
+  /** 复合 id：`download:…` / `model:…` / `tool:…`，控制接口直接用它。 */
   id: string;
   library_id?: string;
   source: TaskSource;
@@ -1209,4 +1159,56 @@ export interface NotificationDTO {
 export interface NotificationListDTO {
   unread: number;
   items: NotificationDTO[];
+}
+
+// ============ 订阅（Step 4 / 播放列表监听） ============
+
+export type SubscribeKind = "playlist" | "live";
+
+export interface SubscribeTargetDTO {
+  id: string;
+  kind: SubscribeKind;
+  resolver_id: string;
+  source_url: string;
+  title?: string | null;
+  library_id: string;
+  enabled: boolean;
+  interval_seconds: number;
+  last_checked_at?: string | null;
+  last_error?: string | null;
+  consecutive_failures: number;
+  total_entries: number;
+  queued_entries: number;
+  failed_entries: number;
+  /** 直播间：当前是否有活跃录制场次 */
+  is_live: boolean;
+  /** 直播间：当前活跃场次 id */
+  current_session_id?: string | null;
+  /** 直播间：历史场次总数（含当前） */
+  session_count: number;
+  created_at: string;
+}
+
+export interface LiveSessionDTO {
+  id: string;
+  watch_target_id: string;
+  session_key: string;
+  status: "recording" | "ended";
+  task_id?: string | null;
+  title?: string | null;
+  started_at: string;
+  ended_at?: string | null;
+  last_seen_live_at?: string | null;
+}
+
+export interface CreateSubscribeRequest {
+  kind: SubscribeKind;
+  url: string;
+  library_id?: string | null;
+  resolver_id?: string | null;
+  quality_id?: string | null;
+  format_id?: string | null;
+  title?: string | null;
+  headers: [string, string][];
+  interval_seconds?: number | null;
 }

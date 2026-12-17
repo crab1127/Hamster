@@ -1,5 +1,5 @@
 import { translate } from "@/i18n";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import {
@@ -17,7 +17,16 @@ import {
 } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
 import { assetsApi, boardsApi } from "@/api/assets";
-import type { BoardDetailDTO, BoardNodeDTO, UpdateBoardNodeRequest } from "@/api/types";
+import type {
+  AssetDTO,
+  BoardAssetSummary,
+  BoardContent,
+  BoardDetailDTO,
+  BoardEdgeDTO,
+  BoardEdgeSide,
+  BoardNodeDTO,
+  BoardNodeType,
+} from "@/api/types";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import { queryKeys } from "./hooks";
 import { BoardCanvas, type BoardCanvasHandle } from "./BoardCanvas";
@@ -30,6 +39,66 @@ interface BoardViewProps {
 }
 
 type BoardViewMode = "canvas" | "list";
+
+const SAVE_DEBOUNCE_MS = 400;
+
+function defaultSize(nodeType: BoardNodeType): { width: number; height: number } {
+  switch (nodeType) {
+    case "text":
+      return { width: 240, height: 120 };
+    case "group":
+      return { width: 320, height: 200 };
+    case "link":
+      return { width: 240, height: 140 };
+    default:
+      return { width: 172, height: 148 };
+  }
+}
+
+function toContent(nodes: BoardNodeDTO[], edges: BoardEdgeDTO[]): BoardContent {
+  return {
+    nodes: nodes.map((node) => ({
+      id: node.id,
+      type: node.type,
+      text: node.text,
+      asset_id: node.asset?.id,
+      x: node.x,
+      y: node.y,
+      width: node.width,
+      height: node.height,
+      z: node.z,
+      color: node.color,
+    })),
+    edges: edges.map((edge) => ({
+      id: edge.id,
+      source_node_id: edge.source_node_id,
+      target_node_id: edge.target_node_id,
+      from_side: edge.from_side,
+      to_side: edge.to_side,
+      from_end: edge.from_end,
+      to_end: edge.to_end,
+      label: edge.label,
+      color: edge.color,
+    })),
+  };
+}
+
+function assetSummary(asset: AssetDTO): BoardAssetSummary {
+  return {
+    id: asset.id,
+    file_name: asset.file_name,
+    kind: asset.kind ?? "file",
+    extension: asset.extension,
+    width: asset.width,
+    height: asset.height,
+    has_thumbnail: Boolean(asset.has_thumbnail),
+    source_url: asset.source_url,
+  };
+}
+
+function itemCount(nodes: BoardNodeDTO[]): number {
+  return nodes.filter((node) => node.type !== "group").length;
+}
 
 /** 列表里每行右侧的类型角标。 */
 function nodeIcon(node: BoardNodeDTO) {
@@ -123,9 +192,7 @@ function BoardListView({
 /**
  * 画布页：画布为主、列表为辅。
  *
- * 所有写操作都**不回读详情**——回读会让画布重挂、视口被 `fitView` 重置。
- * 新建节点走 `addNode`、批量导入走 `replaceGraph` 就地更新；
- * 只有删除节点时才重取一次（列表视图要同步，画布已有本地状态不受影响）。
+ * 节点/边在本地维护，节流 `PATCH content` 落库；不回读详情，避免 `fitView` 重置视口。
  */
 export function BoardView({ boardId }: BoardViewProps) {
   const baseUrl = useApiBaseUrl();
@@ -139,6 +206,14 @@ export function BoardView({ boardId }: BoardViewProps) {
   const [renaming, setRenaming] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [nodes, setNodes] = useState<BoardNodeDTO[]>([]);
+  const [edges, setEdges] = useState<BoardEdgeDTO[]>([]);
+
+  const seededFor = useRef<string | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const graphRef = useRef({ nodes, edges });
+  graphRef.current = { nodes, edges };
+  const dirtyRef = useRef(false);
 
   const detailQuery = useQuery({
     queryKey: queryKeys.boardDetail(boardId),
@@ -146,71 +221,223 @@ export function BoardView({ boardId }: BoardViewProps) {
   });
   const detail = detailQuery.data;
 
-  const invalidateDetail = () =>
-    queryClient.invalidateQueries({ queryKey: queryKeys.boardDetail(boardId) });
+  useEffect(() => {
+    seededFor.current = null;
+    dirtyRef.current = false;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+  }, [boardId]);
 
-  /** 节点写操作（拖动 / 尺寸 / 正文）只静默落库，绝不重取详情。 */
-  const updateNodeMutation = useMutation({
-    mutationFn: (payload: { nodeId: string; patch: UpdateBoardNodeRequest }) =>
-      boardsApi.updateNode(boardId, payload.nodeId, payload.patch),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.boards() }),
-    onError: (cause) => setError(describeError(cause)),
-  });
+  useEffect(() => {
+    if (!detail || seededFor.current === boardId) return;
+    seededFor.current = boardId;
+    setNodes(detail.nodes);
+    setEdges(detail.edges);
+  }, [boardId, detail]);
 
-  /** 双击空白新建文本卡片：成功后直接插进画布，视口不动。 */
-  const createTextMutation = useMutation({
-    mutationFn: (position: { x: number; y: number }) =>
-      boardsApi.createNode(boardId, {
+  const persistContent = useCallback(
+    async (nextNodes: BoardNodeDTO[], nextEdges: BoardEdgeDTO[]) => {
+      try {
+        const board = await boardsApi.update(boardId, {
+          content: toContent(nextNodes, nextEdges),
+        });
+        dirtyRef.current = false;
+        setError(null);
+        queryClient.setQueryData<BoardDetailDTO>(queryKeys.boardDetail(boardId), (previous) =>
+          previous
+            ? { ...previous, board, nodes: nextNodes, edges: nextEdges }
+            : { board, nodes: nextNodes, edges: nextEdges },
+        );
+        void queryClient.invalidateQueries({ queryKey: queryKeys.boards() });
+      } catch (cause) {
+        setError(describeError(cause));
+      }
+    },
+    [boardId, queryClient],
+  );
+
+  const scheduleSave = useCallback(() => {
+    dirtyRef.current = true;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      saveTimer.current = null;
+      const snapshot = graphRef.current;
+      void persistContent(snapshot.nodes, snapshot.edges);
+    }, SAVE_DEBOUNCE_MS);
+  }, [persistContent]);
+
+  const flushSave = useCallback(async () => {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (!dirtyRef.current) return;
+    const snapshot = graphRef.current;
+    await persistContent(snapshot.nodes, snapshot.edges);
+  }, [persistContent]);
+
+  useEffect(
+    () => () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (dirtyRef.current) {
+        const snapshot = graphRef.current;
+        void boardsApi.update(boardId, { content: toContent(snapshot.nodes, snapshot.edges) });
+      }
+    },
+    [boardId],
+  );
+
+  const patchCache = useCallback(
+    (nextNodes: BoardNodeDTO[], nextEdges: BoardEdgeDTO[]) => {
+      queryClient.setQueryData<BoardDetailDTO>(queryKeys.boardDetail(boardId), (previous) => {
+        if (!previous) return previous;
+        return {
+          ...previous,
+          nodes: nextNodes,
+          edges: nextEdges,
+          board: { ...previous.board, item_count: itemCount(nextNodes) },
+        };
+      });
+    },
+    [boardId, queryClient],
+  );
+
+  const commitGraph = useCallback(
+    (nextNodes: BoardNodeDTO[], nextEdges: BoardEdgeDTO[]) => {
+      setNodes(nextNodes);
+      setEdges(nextEdges);
+      graphRef.current = { nodes: nextNodes, edges: nextEdges };
+      patchCache(nextNodes, nextEdges);
+      scheduleSave();
+    },
+    [patchCache, scheduleSave],
+  );
+
+  const createText = useCallback(
+    (position: { x: number; y: number }) => {
+      const { nodes: currentNodes, edges: currentEdges } = graphRef.current;
+      const size = defaultSize("text");
+      const node: BoardNodeDTO = {
+        id: crypto.randomUUID(),
         type: "text",
         text: "",
         x: position.x,
         y: position.y,
-      }),
-    onSuccess: (node) => {
+        width: size.width,
+        height: size.height,
+        z: currentNodes.length,
+      };
+      commitGraph([...currentNodes, node], currentEdges);
       canvasRef.current?.addNode(node);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.boards() });
     },
-    onError: (cause) => setError(describeError(cause)),
-  });
+    [commitGraph],
+  );
 
-  const connectMutation = useMutation({
-    mutationFn: (payload: {
-      source: string;
-      target: string;
-      fromSide?: string;
-      toSide?: string;
-    }) =>
-      boardsApi.createEdge(boardId, {
-        source_node_id: payload.source,
-        target_node_id: payload.target,
-        from_side: payload.fromSide as never,
-        to_side: payload.toSide as never,
-      }),
-    onSuccess: (edge) => canvasRef.current?.addEdge(edge),
-    onError: (cause) => setError(describeError(cause)),
-  });
-
-  const removeNodeMutation = useMutation({
-    mutationFn: (nodeId: string) => boardsApi.removeNode(boardId, nodeId),
-    onSuccess: () => {
-      void invalidateDetail();
-      void queryClient.invalidateQueries({ queryKey: queryKeys.boards() });
+  const patchNode = useCallback(
+    (nodeId: string, patch: Partial<Pick<BoardNodeDTO, "x" | "y" | "width" | "height" | "text">>) => {
+      const { nodes: currentNodes, edges: currentEdges } = graphRef.current;
+      commitGraph(
+        currentNodes.map((node) => (node.id === nodeId ? { ...node, ...patch } : node)),
+        currentEdges,
+      );
     },
-    onError: (cause) => setError(describeError(cause)),
-  });
+    [commitGraph],
+  );
 
-  const removeEdgeMutation = useMutation({
-    mutationFn: (edgeId: string) => boardsApi.removeEdge(boardId, edgeId),
-    onError: (cause) => setError(describeError(cause)),
-  });
+  const connect = useCallback(
+    (source: string, target: string, fromSide?: string, toSide?: string) => {
+      if (source === target) return;
+      const { nodes: currentNodes, edges: currentEdges } = graphRef.current;
+      if (
+        currentEdges.some(
+          (edge) => edge.source_node_id === source && edge.target_node_id === target,
+        )
+      ) {
+        return;
+      }
+      const edge: BoardEdgeDTO = {
+        id: crypto.randomUUID(),
+        source_node_id: source,
+        target_node_id: target,
+        from_side: (fromSide as BoardEdgeSide | undefined) ?? "right",
+        to_side: (toSide as BoardEdgeSide | undefined) ?? "left",
+        from_end: "none",
+        to_end: "arrow",
+      };
+      commitGraph(currentNodes, [...currentEdges, edge]);
+      canvasRef.current?.addEdge(edge);
+    },
+    [commitGraph],
+  );
+
+  const removeNode = useCallback(
+    (nodeId: string) => {
+      const { nodes: currentNodes, edges: currentEdges } = graphRef.current;
+      const nextNodes = currentNodes.filter((node) => node.id !== nodeId);
+      const nextEdges = currentEdges.filter(
+        (edge) => edge.source_node_id !== nodeId && edge.target_node_id !== nodeId,
+      );
+      commitGraph(nextNodes, nextEdges);
+      if (mode === "list") {
+        canvasRef.current?.replaceGraph(nextNodes, nextEdges);
+      }
+    },
+    [commitGraph, mode],
+  );
+
+  const removeEdge = useCallback(
+    (edgeId: string) => {
+      const { nodes: currentNodes, edges: currentEdges } = graphRef.current;
+      commitGraph(
+        currentNodes,
+        currentEdges.filter((edge) => edge.id !== edgeId),
+      );
+    },
+    [commitGraph],
+  );
+
+  const importAssets = useCallback(
+    (assets: AssetDTO[]) => {
+      const { nodes: currentNodes, edges: currentEdges } = graphRef.current;
+      let index = currentNodes.length;
+      const nextNodes = [...currentNodes];
+      for (const asset of assets) {
+        if (nextNodes.some((node) => node.asset?.id === asset.id)) continue;
+        const nodeType: BoardNodeType = asset.kind === "link" ? "link" : "file";
+        const size = defaultSize(nodeType);
+        nextNodes.push({
+          id: crypto.randomUUID(),
+          type: nodeType,
+          asset: assetSummary(asset),
+          x: (index % 5) * 240,
+          y: Math.floor(index / 5) * 200,
+          width: size.width,
+          height: size.height,
+          z: index,
+        });
+        index += 1;
+      }
+      if (nextNodes.length === currentNodes.length) return;
+      commitGraph(nextNodes, currentEdges);
+      canvasRef.current?.replaceGraph(nextNodes, currentEdges);
+    },
+    [commitGraph],
+  );
 
   const renameMutation = useMutation({
-    mutationFn: (name: string) => boardsApi.update(boardId, { name }),
-    onSuccess: () => {
+    mutationFn: async (name: string) => {
+      await flushSave();
+      return boardsApi.update(boardId, { name });
+    },
+    onSuccess: (board) => {
       setRenaming(false);
       setError(null);
+      queryClient.setQueryData<BoardDetailDTO>(queryKeys.boardDetail(boardId), (previous) =>
+        previous ? { ...previous, board } : previous,
+      );
       void queryClient.invalidateQueries({ queryKey: queryKeys.boards() });
-      void invalidateDetail();
     },
     onError: (cause) => setError(describeError(cause)),
   });
@@ -218,11 +445,9 @@ export function BoardView({ boardId }: BoardViewProps) {
   const existingAssetIds = useMemo(
     () =>
       new Set(
-        detail?.nodes
-          .map((node) => node.asset?.id)
-          .filter((id): id is string => Boolean(id)) ?? [],
+        nodes.map((node) => node.asset?.id).filter((id): id is string => Boolean(id)),
       ),
-    [detail],
+    [nodes],
   );
 
   if (detailQuery.isLoading) {
@@ -305,7 +530,7 @@ export function BoardView({ boardId }: BoardViewProps) {
           </button>
         )}
 
-        <span className="text-[11px] text-muted-foreground">{board.item_count} {" "}{translate("个节点")}</span>
+        <span className="text-[11px] text-muted-foreground">{itemCount(nodes)} {" "}{translate("个节点")}</span>
 
         <div className="ml-auto flex items-center gap-2">
           <div
@@ -347,10 +572,9 @@ export function BoardView({ boardId }: BoardViewProps) {
             variant="outline"
             size="sm"
             title={translate("在视口中央新建一张文本卡片")}
-            disabled={createTextMutation.isPending}
             onClick={() => {
               const position = canvasRef.current?.textPosition() ?? { x: 80, y: 80 };
-              createTextMutation.mutate(position);
+              createText(position);
             }}
           >
             <Plus className="size-3.5" aria-hidden />
@@ -380,26 +604,20 @@ export function BoardView({ boardId }: BoardViewProps) {
           <>
             <BoardCanvas
               ref={canvasRef}
-              nodes={detail.nodes}
-              edges={detail.edges}
+              nodes={nodes}
+              edges={edges}
               baseUrl={baseUrl}
-              onCreateText={(x, y) => createTextMutation.mutate({ x, y })}
-              onCommitText={(nodeId, text) =>
-                updateNodeMutation.mutate({ nodeId, patch: { text } })
-              }
-              onMoveNode={(nodeId, x, y) =>
-                updateNodeMutation.mutate({ nodeId, patch: { x, y } })
-              }
-              onResizeNode={(nodeId, width, height) =>
-                updateNodeMutation.mutate({ nodeId, patch: { width, height } })
-              }
+              onCreateText={(x, y) => createText({ x, y })}
+              onCommitText={(nodeId, text) => patchNode(nodeId, { text })}
+              onMoveNode={(nodeId, x, y) => patchNode(nodeId, { x, y })}
+              onResizeNode={(nodeId, width, height) => patchNode(nodeId, { width, height })}
               onConnect={(source, target, fromSide, toSide) =>
-                connectMutation.mutate({ source, target, fromSide, toSide })
+                connect(source, target, fromSide, toSide)
               }
-              onRemoveNode={(nodeId) => removeNodeMutation.mutate(nodeId)}
-              onRemoveEdge={(edgeId) => removeEdgeMutation.mutate(edgeId)}
+              onRemoveNode={removeNode}
+              onRemoveEdge={removeEdge}
             />
-            {detail.nodes.length === 0 && (
+            {nodes.length === 0 && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div className="rounded-lg border border-dashed border-border/80 bg-background/70 px-4 py-3 text-center">
                   <p className="text-xs font-medium">{translate("双击空白处写一张卡片")}</p>
@@ -410,24 +628,15 @@ export function BoardView({ boardId }: BoardViewProps) {
             )}
           </>
         ) : (
-          <BoardListView
-            nodes={detail.nodes}
-            baseUrl={baseUrl}
-            onRemove={(nodeId) => removeNodeMutation.mutate(nodeId)}
-          />
+          <BoardListView nodes={nodes} baseUrl={baseUrl} onRemove={removeNode} />
         )}
       </div>
 
       <AddBoardAssetsDialog
         open={addOpen}
         onOpenChange={setAddOpen}
-        boardId={boardId}
         existingIds={existingAssetIds}
-        onAdded={(next: BoardDetailDTO) => {
-          canvasRef.current?.replaceGraph(next.nodes, next.edges);
-          queryClient.setQueryData(queryKeys.boardDetail(boardId), next);
-          void queryClient.invalidateQueries({ queryKey: queryKeys.boards() });
-        }}
+        onAdd={importAssets}
       />
     </div>
   );

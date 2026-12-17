@@ -182,7 +182,7 @@ export function SearchBox({
     label: string;
     hint: string;
   }> = [
-    { value: "smart", label: translate("智能搜索"), hint: translate("文件名优先，没找到再按语义匹配") },
+    { value: "smart", label: translate("智能搜索"), hint: translate("同时搜标题和描述，没找到再按意思匹配") },
     { value: "subtitle", label: translate("字幕 RAG"), hint: translate("按字幕台词向量搜索") },
   ];
 

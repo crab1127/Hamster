@@ -3,7 +3,11 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
+
+/// CLIP 会话空闲多久后自动释放（释放约 225 MB 常驻内存）。
+pub const CLIP_IDLE_TTL: Duration = Duration::from_secs(120);
 
 use model_runtime::{top_k, ClipEncoder, ModelManager, ModelRole};
 use parking_lot::Mutex;
@@ -17,9 +21,19 @@ pub const JOB_EMBED: &str = "embed";
 pub const EMBED_PRIORITY: i32 = 4;
 
 /// 懒加载的 CLIP 会话；ORT Session 需互斥。
+///
+/// 只服务「以图搜图 / 图像分析」，文字语义走 `TextEmbedService`。空闲超时后由
+/// watchdog 调 [`ClipService::evict_if_idle`] 释放会话，下次用到再懒加载。
 pub struct ClipService {
     models: Arc<ModelManager>,
     inner: Mutex<Option<ClipEncoder>>,
+    /// 最近一次真正用到编码的时刻；未加载时为 `None`。
+    last_used: Mutex<Option<Instant>>,
+}
+
+/// 纯判定：会话已加载且距上次使用超过 `ttl` 则回收。
+pub(crate) fn should_evict(last_used: Option<Instant>, now: Instant, ttl: Duration) -> bool {
+    last_used.is_some_and(|at| now.duration_since(at) >= ttl)
 }
 
 impl ClipService {
@@ -27,6 +41,7 @@ impl ClipService {
         Self {
             models,
             inner: Mutex::new(None),
+            last_used: Mutex::new(None),
         }
     }
 
@@ -52,16 +67,39 @@ impl ClipService {
         if guard.is_none() {
             *guard = Some(ClipEncoder::load_enabled(&self.models)?);
         }
-        f(guard.as_mut().expect("encoder just loaded"))
+        let result = f(guard.as_mut().expect("encoder just loaded"));
+        // 任何一次真实使用都续期；加载失败（guard 仍 None）不记时间。
+        if guard.is_some() {
+            *self.last_used.lock() = Some(Instant::now());
+        }
+        result
     }
 
     /// 模型切换后丢掉旧会话。
     pub fn invalidate(&self) {
         *self.inner.lock() = None;
+        *self.last_used.lock() = None;
     }
 
-    pub fn encode_text(&self, text: &str) -> Result<Vec<f32>, model_runtime::ModelError> {
-        self.with_encoder(|enc| enc.encode_text(text))
+    /// 空闲超过 `ttl` 则释放会话并清零计时；返回是否真的释放了。
+    /// watchdog 每 30s 调一次，未加载时是 no-op。
+    pub fn evict_if_idle(&self, ttl: Duration) -> bool {
+        // watchdog 在 tokio 任务里跑，编码期间 inner 会被 spawn_blocking 持有；
+        // 用 try_lock 避免阻塞 worker 线程——这一 tick 跳过，30s 后再看。
+        let mut guard = match self.inner.try_lock() {
+            Some(guard) => guard,
+            None => return false,
+        };
+        if guard.is_none() {
+            return false;
+        }
+        if should_evict(*self.last_used.lock(), Instant::now(), ttl) {
+            *guard = None;
+            *self.last_used.lock() = None;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn encode_image_path(&self, path: &Path) -> Result<Vec<f32>, model_runtime::ModelError> {
@@ -333,6 +371,22 @@ pub fn rank_by_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_idle_eviction_boundaries() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(120);
+        // 未加载：永不回收。
+        assert!(!should_evict(None, now, ttl));
+        // 刚用过：不回收。
+        assert!(!should_evict(Some(now), now, ttl));
+        // 还差 1ms：不回收。
+        assert!(!should_evict(Some(now - ttl + Duration::from_millis(1)), now, ttl));
+        // 刚好到阈值：回收。
+        assert!(should_evict(Some(now - ttl), now, ttl));
+        // 超时更久：回收。
+        assert!(should_evict(Some(now - ttl * 2), now, ttl));
+    }
 
     struct Fixture {
         library: Db,

@@ -6,7 +6,7 @@
 //! 3. 取计数最高的桶，用桶内均值作为主色，避免量化误差把纯红算成 `#f00000`；
 //! 4. 前 5 个桶按计数排序去重后作为调色板。
 //!
-//! 输出统一小写 `#rrggbb`：搜索按前缀匹配，大小写混用会漏。
+//! 输出统一小写 `#rrggbb`，并派生 HSV 供「相近色」筛选（色相容差 ≈ 色环 10%）。
 
 use std::{collections::HashMap, path::Path};
 
@@ -19,6 +19,25 @@ const SAMPLE_EDGE: u32 = 64;
 const PALETTE_SIZE: usize = 5;
 /// 低于该 alpha 的像素视为“看不见”，不参与颜色统计。
 const MIN_ALPHA: u8 = 8;
+
+/// 色环容差：360° × 10% = 36°（左右各约一成）。
+pub const HUE_TOLERANCE_DEG: f32 = 36.0;
+/// 有彩色判定：饱和度低于此值按灰阶处理（不比色相）。
+pub const CHROMA_MIN_S: f32 = 0.20;
+/// 过暗不参与有彩色相近匹配（近白靠低饱和走灰阶分支，不在这里用 V 上限误伤纯色）。
+pub const CHROMA_MIN_V: f32 = 0.12;
+/// 灰阶匹配的明度容差。
+pub const VALUE_TOLERANCE: f32 = 0.18;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hsv {
+    /// 0..360
+    pub h: f32,
+    /// 0..1
+    pub s: f32,
+    /// 0..1
+    pub v: f32,
+}
 
 /// 参与颜色提取的扩展名。视频/音频一律跳过，不靠解码失败来兜底。
 /// 抽色需要 `image` 能直接打开的位图；AVIF/HEIC/SVG 走缩略图回落，不在此列。
@@ -148,6 +167,102 @@ fn fallback() -> (String, Vec<String>) {
     (black.clone(), vec![black])
 }
 
+/// 解析 `#rgb` / `#rrggbb`（大小写不敏感）为 HSV；非法返回 `None`。
+pub fn hex_to_hsv(raw: &str) -> Option<Hsv> {
+    let (r, g, b) = parse_hex_rgb(raw)?;
+    Some(rgb_to_hsv(r, g, b))
+}
+
+/// 短前缀（如 `#f` / `#ff` / `#f00`）补齐后再转 HSV，供搜索入参归一。
+pub fn normalize_hex_to_hsv(raw: &str) -> Option<(String, Hsv)> {
+    let hex = expand_hex_prefix(raw)?;
+    let hsv = hex_to_hsv(&hex)?;
+    Some((hex, hsv))
+}
+
+fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let digits = raw.trim().strip_prefix('#')?.to_ascii_lowercase();
+    let full = match digits.len() {
+        3 => digits
+            .chars()
+            .map(|c| format!("{c}{c}"))
+            .collect::<String>(),
+        6 => digits,
+        _ => return None,
+    };
+    if !full.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&full[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&full[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&full[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+/// `#f` → `#ffffff` 式按通道重复；`#ff57` 非法（非 1/2/3/6）。
+fn expand_hex_prefix(raw: &str) -> Option<String> {
+    let digits = raw.trim().strip_prefix('#')?.to_ascii_lowercase();
+    if digits.is_empty() || digits.len() > 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let full = match digits.len() {
+        1 => format!(
+            "{0}{0}{0}{0}{0}{0}",
+            digits.chars().next()?
+        ),
+        2 => format!("{digits}{digits}{digits}"),
+        3 => digits
+            .chars()
+            .map(|c| format!("{c}{c}"))
+            .collect::<String>(),
+        6 => digits,
+        // 4/5：补到 6 位（末尾用末字符），便于手输半截前缀。
+        n => {
+            let last = digits.chars().last()?;
+            let mut out = digits.clone();
+            while out.len() < 6 {
+                out.push(last);
+            }
+            out.truncate(6);
+            let _ = n;
+            out
+        }
+    };
+    Some(format!("#{full}"))
+}
+
+pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> Hsv {
+    let rf = f32::from(r) / 255.0;
+    let gf = f32::from(g) / 255.0;
+    let bf = f32::from(b) / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+
+    let h = if delta < f32::EPSILON {
+        0.0
+    } else if (max - rf).abs() < f32::EPSILON {
+        60.0 * (((gf - bf) / delta) % 6.0)
+    } else if (max - gf).abs() < f32::EPSILON {
+        60.0 * (((bf - rf) / delta) + 2.0)
+    } else {
+        60.0 * (((rf - gf) / delta) + 4.0)
+    };
+    let h = if h < 0.0 { h + 360.0 } else { h };
+    let s = if max < f32::EPSILON {
+        0.0
+    } else {
+        delta / max
+    };
+    Hsv { h, s, v: max }
+}
+
+/// 环形色相距离，结果在 `0..=180`。
+pub fn hue_distance_deg(a: f32, b: f32) -> f32 {
+    let diff = (a - b).abs() % 360.0;
+    diff.min(360.0 - diff)
+}
+
 #[cfg(test)]
 mod tests {
     use image::{DynamicImage, Rgba, RgbaImage};
@@ -240,5 +355,29 @@ mod tests {
                 "SQL 缺少 {extension}"
             );
         }
+    }
+
+    #[test]
+    fn hex_to_hsv_pure_red() {
+        let hsv = hex_to_hsv("#ff0000").unwrap();
+        assert!((hsv.h - 0.0).abs() < 0.01);
+        assert!((hsv.s - 1.0).abs() < 0.01);
+        assert!((hsv.v - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn nearby_reds_share_hue_band() {
+        let query = hex_to_hsv("#ff0000").unwrap();
+        let near = hex_to_hsv("#e53935").unwrap();
+        let far = hex_to_hsv("#0000ff").unwrap();
+        assert!(hue_distance_deg(query.h, near.h) <= HUE_TOLERANCE_DEG);
+        assert!(hue_distance_deg(query.h, far.h) > HUE_TOLERANCE_DEG);
+    }
+
+    #[test]
+    fn short_prefix_expands() {
+        let (hex, hsv) = normalize_hex_to_hsv("#f00").unwrap();
+        assert_eq!(hex, "#ff0000");
+        assert!((hsv.h - 0.0).abs() < 0.01);
     }
 }

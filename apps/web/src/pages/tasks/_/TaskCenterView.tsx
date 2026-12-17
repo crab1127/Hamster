@@ -162,8 +162,9 @@ function progressIndeterminate(item: TaskItemDTO): boolean {
   )
 }
 
+/** 列表已返回复合 id（`download:…`），直接当 React key / 多选键用。 */
 function itemKey(item: TaskItemDTO): string {
-  return `${item.source}:${item.id}`
+  return item.id
 }
 
 function matchesFilter(
@@ -545,20 +546,20 @@ export function TaskCenterView() {
   const pauseAll = () =>
     void runMany(
       items.filter((item) => item.pausable),
-      (item) => actions.pause.mutateAsync({ source: item.source, id: item.id })
+      (item) => actions.pause.mutateAsync({ id: item.id })
     )
 
   const resumeAll = () =>
     void runMany(
       items.filter((item) => item.retryable && item.phase === "paused"),
-      (item) => actions.resume.mutateAsync({ source: item.source, id: item.id })
+      (item) => actions.resume.mutateAsync({ id: item.id })
     )
 
   const clearCompleted = () => {
     if (!window.confirm(translate("清除所有已完成的下载记录？"))) return
     void runMany(
       items.filter((item) => item.state === "completed" && item.removable),
-      (item) => actions.remove.mutateAsync({ source: item.source, id: item.id })
+      (item) => actions.remove.mutateAsync({ id: item.id })
     )
   }
 
@@ -566,24 +567,24 @@ export function TaskCenterView() {
     if (!window.confirm(translate("清除所有失败任务记录？"))) return
     void runMany(
       items.filter((item) => item.state === "failed" && item.removable),
-      (item) => actions.remove.mutateAsync({ source: item.source, id: item.id })
+      (item) => actions.remove.mutateAsync({ id: item.id })
     )
   }
 
   const bulkPause = () =>
     void runMany(
       selectedItems.filter((item) => item.pausable),
-      (item) => actions.pause.mutateAsync({ source: item.source, id: item.id })
+      (item) => actions.pause.mutateAsync({ id: item.id })
     )
   const bulkResume = () =>
     void runMany(
       selectedItems.filter((item) => item.retryable),
-      (item) => actions.resume.mutateAsync({ source: item.source, id: item.id })
+      (item) => actions.resume.mutateAsync({ id: item.id })
     )
   const bulkCancel = () =>
     void runMany(
       selectedItems.filter((item) => item.cancelable),
-      (item) => actions.cancel.mutateAsync({ source: item.source, id: item.id })
+      (item) => actions.cancel.mutateAsync({ id: item.id })
     )
   const bulkRemove = () => {
     if (
@@ -595,7 +596,7 @@ export function TaskCenterView() {
     }
     void runMany(
       selectedItems.filter((item) => item.removable),
-      (item) => actions.remove.mutateAsync({ source: item.source, id: item.id })
+      (item) => actions.remove.mutateAsync({ id: item.id })
     ).then(() => setSelected(new Set()))
   }
 
@@ -880,15 +881,8 @@ export function TaskCenterView() {
                   selected={selected.has(itemKey(item))}
                   busy={actions.busy}
                   onToggle={() => toggle(item)}
-                  onPause={() =>
-                    actions.pause.mutate({ source: item.source, id: item.id })
-                  }
-                  onResume={() =>
-                    actions.resume.mutate({
-                      source: item.source,
-                      id: item.id,
-                    })
-                  }
+                  onPause={() => actions.pause.mutate({ id: item.id })}
+                  onResume={() => actions.resume.mutate({ id: item.id })}
                   onCancel={() => {
                     const heavy = (item.progress ?? 0) > 0.1
                     if (
@@ -899,17 +893,9 @@ export function TaskCenterView() {
                     ) {
                       return
                     }
-                    actions.cancel.mutate({
-                      source: item.source,
-                      id: item.id,
-                    })
+                    actions.cancel.mutate({ id: item.id })
                   }}
-                  onRemove={() =>
-                    actions.remove.mutate({
-                      source: item.source,
-                      id: item.id,
-                    })
-                  }
+                  onRemove={() => actions.remove.mutate({ id: item.id })}
                   onOpenAsset={() => openAsset(item)}
                   onOpenUrl={() => openUrl(item)}
                   onReveal={() => reveal(item)}

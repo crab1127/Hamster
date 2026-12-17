@@ -1167,15 +1167,21 @@ impl AnalysisWorker {
         let now = now_rfc3339();
         let asset_id = job.asset_id.clone();
         let dominant_value = dominant.clone();
+        let hsv = color::hex_to_hsv(&dominant_value);
         lib.db
             .write(move |pool| async move {
                 sqlx::query(
                     "UPDATE assets
-                     SET color_dominant = ?, color_palette = ?, updated_at = ?
+                     SET color_dominant = ?, color_palette = ?,
+                         color_h = ?, color_s = ?, color_v = ?,
+                         updated_at = ?
                      WHERE id = ?",
                 )
                 .bind(&dominant_value)
                 .bind(&palette_json)
+                .bind(hsv.map(|v| v.h))
+                .bind(hsv.map(|v| v.s))
+                .bind(hsv.map(|v| v.v))
                 .bind(&now)
                 .bind(&asset_id)
                 .execute(&pool)

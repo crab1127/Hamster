@@ -53,6 +53,20 @@ impl TaskSource {
             _ => None,
         }
     }
+
+    /// 复合任务 id：`{source}:{raw_id}`，控制接口只认这种形式。
+    pub fn composite_id(self, raw_id: &str) -> String {
+        format!("{}:{raw_id}", self.as_str())
+    }
+
+    /// 拆复合 id；非法或缺少冒号返回 `None`。
+    pub fn split_composite(raw: &str) -> Option<(Self, &str)> {
+        let (source, id) = raw.split_once(':')?;
+        if id.is_empty() {
+            return None;
+        }
+        Some((Self::parse(source)?, id))
+    }
 }
 
 /// 归一化状态（筛选 / 角标用）。

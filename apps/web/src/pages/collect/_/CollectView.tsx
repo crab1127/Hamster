@@ -1,5 +1,6 @@
 import { translate } from "@/i18n";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Download,
@@ -13,7 +14,8 @@ import {
 } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
 import { Progress } from "@hdm/ui/components/progress";
-import { collectApi } from "@/api/assets";
+import { toast } from "@hdm/ui/components/toast";
+import { collectApi, subscriptionsApi, tasksApi } from "@/api/assets";
 import { useLibraries, useResolvedLibraryId } from "@/api/useCurrentLibrary";
 import type {
   CollectQuality,
@@ -30,6 +32,7 @@ import { formatBytes, formatDuration } from "@/lib/format";
 import { Content } from "@/components/content";
 import { settingValue } from "@/pages/settings/defaults";
 import { useSettings } from "@/pages/settings/useSettings";
+import { COLLECT_LIVE_PATH } from "../_paths";
 
 type CollectTab = "download" | "novel" | "comic" | "music" | "video";
 
@@ -119,9 +122,31 @@ function mediaTypeLabel(value?: string | null): string | undefined {
   }
 }
 
+/** 连接超时给一句可操作的提示；其他错误原样展示。 */
+function timeoutTip(error?: string | null): string | undefined {
+  if (!error) {
+    return undefined;
+  }
+  const lower = error.toLowerCase();
+  if (lower.includes("timed out") || lower.includes("timeout")) {
+    return translate("上游 CDN 连接超时：点「重试」再试；反复失败可改用浏览器嗅探直链走 aria2。");
+  }
+  return undefined;
+}
+
 function defaultSelector(formats: ProbeFormatDTO[]): string {
   return formats[0]?.selector ?? "";
 }
+
+/**
+ * 左栏解析到直播间后自动同步到右栏「直播间」列表的状态。
+ * `idle` = 非直播解析；`done` 表示已落库（服务端首查可能已起录制任务）。
+ */
+type LiveSyncState =
+  | { phase: "idle" }
+  | { phase: "pending" }
+  | { phase: "done"; isLive: boolean }
+  | { phase: "error"; message: string };
 
 type SelectedFormatExt = string | undefined;
 
@@ -145,7 +170,9 @@ export function CollectView() {
     librariesQuery.data?.current_id ??
     librariesQuery.data?.libraries[0]?.id ??
     null;
+  const navigate = useNavigate();
   const [tab, setTab] = useState<CollectTab>("download");
+  const [liveSync, setLiveSync] = useState<LiveSyncState>({ phase: "idle" });
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -156,6 +183,8 @@ export function CollectView() {
   const [extension, setExtension] = useState("");
   const [torrentSelection, setTorrentSelection] = useState<number[]>([]);
   const torrentInputRef = useRef<HTMLInputElement | null>(null);
+  // 直播间自动同步的请求序号：取消/重新解析后，旧请求的回调不得再改当前状态。
+  const liveSyncToken = useRef(0);
 
   const statusQuery = useQuery({
     queryKey: ["collect", "status"],
@@ -189,9 +218,61 @@ export function CollectView() {
   const refreshTasks = () => queryClient.invalidateQueries({ queryKey: ["collect", "tasks"] });
 
   const clearSelection = () => {
+    liveSyncToken.current += 1;
     setProbe(null);
     setSelector("");
     setTorrentSelection([]);
+    setLiveSync({ phase: "idle" });
+  };
+
+  /**
+   * 解析到直播间地址时自动加入右栏「直播间」列表。
+   * 服务端创建订阅后会立刻首查：正在直播则直接建录制任务并 pump。
+   */
+  const syncLiveMutation = useMutation({
+    mutationFn: (payload: { url: string; title?: string; token: number }) =>
+      subscriptionsApi.create({
+        kind: "live",
+        url: payload.url,
+        library_id: targetLibraryId ?? undefined,
+        quality_id: defaultQuality,
+        title: payload.title?.trim() || undefined,
+        headers: [],
+      }),
+    onSuccess: (target, variables) => {
+      if (variables.token !== liveSyncToken.current) {
+        return;
+      }
+      setLiveSync({ phase: "done", isLive: target.is_live });
+      // 跳到直播间路由，让新加入的房间与录制状态立即可见。
+      navigate(COLLECT_LIVE_PATH);
+      toast.add({
+        title: target.is_live
+          ? translate("已加入直播间列表，自动录制已开始")
+          : translate("已加入直播间列表，开播后自动录制"),
+        type: "success",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["collect", "subscriptions"] });
+      void refreshTasks();
+    },
+    onError: (cause, variables) => {
+      if (variables.token !== liveSyncToken.current) {
+        return;
+      }
+      setLiveSync({ phase: "error", message: describeError(cause) });
+    },
+  });
+
+  const startLiveSync = (content: { url: string; canonical_url: string; title: string }) => {
+    const liveUrl = (content.canonical_url || content.url).trim();
+    if (!liveUrl) {
+      setLiveSync({ phase: "error", message: translate("缺少直播间链接") });
+      return;
+    }
+    const token = liveSyncToken.current + 1;
+    liveSyncToken.current = token;
+    setLiveSync({ phase: "pending" });
+    syncLiveMutation.mutate({ url: liveUrl, title: content.title, token });
   };
 
   const applyProbe = (data: ProbeResponseDTO) => {
@@ -216,10 +297,27 @@ export function CollectView() {
         setFileType(
           data.content.media_type === "unknown" ? "" : data.content.media_type,
         );
+        if (data.content.is_live && !data.content.is_playlist) {
+          setHint(translate("解析到直播间「{{p0}}」", { p0: data.content.title }));
+          startLiveSync(data.content);
+          break;
+        }
+        const label = data.content.is_playlist
+          ? translate("播放列表")
+          : translate("单视频");
+        const base = data.content.cached
+          ? translate("解析到{{p0}}「{{p1}}」（缓存），请选择格式后下载", {
+              p0: label,
+              p1: data.content.title,
+            })
+          : translate("解析到{{p0}}「{{p1}}」，请选择格式后下载", {
+              p0: label,
+              p1: data.content.title,
+            });
         setHint(
-          data.content.cached
-            ? translate("解析到「{{p0}}」（缓存），请选择格式后下载", { p0: data.content.title })
-            : translate("解析到「{{p0}}」，请选择格式后下载", { p0: data.content.title }),
+          data.content.is_playlist
+            ? base
+            : `${base}${translate("；单视频易遇 CDN 超时，失败时可重试或改用浏览器嗅探直链")}`,
         );
         break;
       }
@@ -282,15 +380,16 @@ export function CollectView() {
 
   const actionMutation = useMutation({
     mutationFn: (payload: { action: "pause" | "resume" | "cancel" | "remove"; id: string }) => {
+      const id = tasksApi.downloadId(payload.id);
       switch (payload.action) {
         case "pause":
-          return collectApi.pause(payload.id);
+          return tasksApi.pause(id);
         case "resume":
-          return collectApi.resume(payload.id);
+          return tasksApi.resume(id);
         case "cancel":
-          return collectApi.cancel(payload.id);
+          return tasksApi.cancel(id);
         default:
-          return collectApi.remove(payload.id);
+          return tasksApi.remove(id);
       }
     },
     onSuccess: async () => {
@@ -359,6 +458,15 @@ export function CollectView() {
     }
     if (!targetLibraryId) {
       setError(translate("先建一个资源库再采集"));
+      return;
+    }
+    if (
+      probe.kind === "ytdlp" &&
+      probe.content.is_live &&
+      !probe.content.is_playlist &&
+      (liveSync.phase === "pending" || liveSync.phase === "done")
+    ) {
+      setError(translate("直播间已加入列表，将自动录制"));
       return;
     }
     const options = buildOptions();
@@ -438,6 +546,23 @@ export function CollectView() {
     probe?.kind === "ytdlp"
       ? probe.content.formats.find((fmt) => fmt.selector === selector)?.ext ?? undefined
       : undefined;
+
+  // 直播间解析由右栏订阅托管（同步中 / 已加入）：隐藏手动下载，避免与自动录制重复建任务。
+  const liveManaged =
+    probe?.kind === "ytdlp" &&
+    probe.content.is_live &&
+    !probe.content.is_playlist &&
+    (liveSync.phase === "pending" || liveSync.phase === "done");
+
+  const retryLiveSync = () => {
+    if (
+      probe?.kind === "ytdlp" &&
+      probe.content.is_live &&
+      !probe.content.is_playlist
+    ) {
+      startLiveSync(probe.content);
+    }
+  };
 
   return (
     <Content className="flex min-h-0 flex-1 flex-col">
@@ -571,6 +696,9 @@ export function CollectView() {
                       ].join(" · ")
                     : translate("连接服务端…")}
               </p>
+              <p className="mt-1 text-center text-[11px] text-muted-foreground">
+                {translate("直链/种子走 aria2 · 图集走 gallery-dl · 播放列表/直播走 yt-dlp；单视频建议优先用浏览器嗅探直链")}
+              </p>
             </div>
           ) : (
             <div className="relative mt-8 max-w-md text-center">
@@ -652,6 +780,7 @@ export function CollectView() {
                     <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
                       {[
                         mediaTypeLabel(probe.content.media_type) ?? translate("视频"),
+                        probe.content.is_live ? translate("直播中") : undefined,
                         probe.content.uploader,
                         formatDuration(probe.content.duration_ms ?? undefined),
                         probe.content.entry_count
@@ -662,23 +791,69 @@ export function CollectView() {
                         .filter(Boolean)
                         .join(" · ")}
                     </p>
-                    <div className="mt-3 max-h-48 space-y-1.5 overflow-y-auto pr-1">
-                      {ytdlpFormats.map((fmt) => (
-                        <label
-                          key={fmt.selector}
-                          className="flex cursor-pointer items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-xs hover:border-border hover:bg-muted/40"
-                        >
-                          <input
-                            type="radio"
-                            name="collect-probe-format"
-                            className="mt-0.5"
-                            checked={selector === fmt.selector}
-                            onChange={() => setSelector(fmt.selector)}
-                          />
-                          <span className="min-w-0 break-all">{fmt.label || fmt.selector}</span>
-                        </label>
-                      ))}
-                    </div>
+                    {probe.content.is_live &&
+                      !probe.content.is_playlist &&
+                      liveSync.phase !== "idle" && (
+                      <div
+                        className={`mt-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                          liveSync.phase === "error"
+                            ? "border-destructive/30 bg-destructive/5"
+                            : liveSync.phase === "done"
+                              ? "border-emerald-500/30 bg-emerald-500/5"
+                              : "border-border/70 bg-muted/40"
+                        }`}
+                        data-testid="collect-live-sync"
+                      >
+                        {liveSync.phase === "pending" && (
+                          <span className="text-muted-foreground">
+                            {translate("正在同步加入直播间列表并检查开播状态…")}
+                          </span>
+                        )}
+                        {liveSync.phase === "done" && (
+                          <span className="text-emerald-600">
+                            {liveSync.isLive
+                              ? translate("已加入直播间列表并自动开始录制")
+                              : translate("已加入直播间列表，开播后会自动录制")}
+                          </span>
+                        )}
+                        {liveSync.phase === "error" && (
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="break-all text-destructive">
+                              {translate("同步加入直播间列表失败：{{p0}}", {
+                                p0: liveSync.message,
+                              })}
+                            </span>
+                            <button
+                              type="button"
+                              className="text-emerald-600 hover:underline"
+                              onClick={retryLiveSync}
+                              data-testid="collect-live-sync-retry"
+                            >
+                              {translate("重试同步")}
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {!liveManaged && (
+                      <div className="mt-3 max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                        {ytdlpFormats.map((fmt) => (
+                          <label
+                            key={fmt.selector}
+                            className="flex cursor-pointer items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-xs hover:border-border hover:bg-muted/40"
+                          >
+                            <input
+                              type="radio"
+                              name="collect-probe-format"
+                              className="mt-0.5"
+                              checked={selector === fmt.selector}
+                              onChange={() => setSelector(fmt.selector)}
+                            />
+                            <span className="min-w-0 break-all">{fmt.label || fmt.selector}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -775,6 +950,7 @@ export function CollectView() {
                 )}
 
                 {/* 下载后的文件名 / 类型 / 后缀（可选） */}
+                {!liveManaged && (
                 <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
                     {translate("文件名（可选）")}
@@ -807,18 +983,21 @@ export function CollectView() {
                     />
                   </label>
                 </div>
+                )}
 
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy}
-                    onClick={submitCreate}
-                    data-testid="collect-probe-download"
-                  >
-                    <Download className="size-3.5" aria-hidden />
-                    {createMutation.isPending ? translate("提交中…") : translate("开始下载")}
-                  </Button>
+                  {!liveManaged && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy}
+                      onClick={submitCreate}
+                      data-testid="collect-probe-download"
+                    >
+                      <Download className="size-3.5" aria-hidden />
+                      {createMutation.isPending ? translate("提交中…") : translate("开始下载")}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     size="sm"
@@ -901,7 +1080,19 @@ export function CollectView() {
                       />
                     )}
                     {task.error && (
-                      <p className="mt-1 text-[11px] text-destructive">{task.error}</p>
+                      <>
+                        <p
+                          className="mt-1 line-clamp-2 break-all text-[11px] text-destructive"
+                          title={task.error}
+                        >
+                          {task.error}
+                        </p>
+                        {timeoutTip(task.error) && (
+                          <p className="mt-0.5 text-[11px] text-amber-600">
+                            {timeoutTip(task.error)}
+                          </p>
+                        )}
+                      </>
                     )}
                   </div>
 

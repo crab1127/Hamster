@@ -28,8 +28,9 @@ pub use filename::{
     filename_hint, sanitize_filename, url_basename, url_extension, YTDLP_OUTPUT_TEMPLATE,
 };
 pub use ytdlp::{
-    clamp_limit, download_args, parse_done_line, parse_error_line, parse_probe_json,
-    parse_progress_line, parse_search_json, probe_args, search_args, search_target,
+    clamp_limit, download_args, flat_playlist_args, parse_done_line, parse_error_line,
+    parse_probe_json, parse_progress_line, parse_search_json, probe_args, search_args,
+    search_target,
     subtitle_fetch_args, validate_format_id, validate_url, ProbeFormat, ProbeInfo, ProgressLine,
     Provider, Quality, SearchHit, BROWSER_USER_AGENT, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT,
     SUBTITLE_FORMAT, SUBTITLE_LANGS,

@@ -214,16 +214,8 @@ async fn open_registered(state: &AppState) {
 
 /// 历史数据回填：向量 / 媒体元数据。逐库跑，只在对应能力已启用时入队。
 async fn backfill_libraries(state: &AppState) {
-    let embed_model = state
-        .models
-        .preferences()
-        .ok()
-        .and_then(|prefs| {
-            prefs
-                .enabled
-                .get(model_runtime::ModelRole::EmbeddingClip.as_str())
-                .cloned()
-        });
+    // CLIP（图像向量）不在启动回填：它只在真正用到时（以图搜图 / 扫描分析的 embed 任务）
+    // 才由 ClipService 懒加载，空闲超时再释放，避免后台常驻 ~225 MB。
     let text_model = state.text.enabled_model_id().ok().flatten();
     let ffmpeg_ready = state
         .tools
@@ -236,24 +228,6 @@ async fn backfill_libraries(state: &AppState) {
         if let Err(error) = std::fs::remove_dir_all(&asr_tmp) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(path = %asr_tmp.display(), %error, "清理转写临时目录失败");
-            }
-        }
-
-        if let Some(model_id) = &embed_model {
-            if let Err(error) = assets::embed::enqueue_embed_backfill(
-                &ctx.db,
-                &state.global,
-                ctx.id(),
-                model_id,
-                1000,
-            )
-            .await
-            {
-                tracing::warn!(
-                    library = %ctx.id(),
-                    error = %format!("{error:#}"),
-                    "embed 任务回填失败，语义搜索可能不完整"
-                );
             }
         }
 
@@ -417,6 +391,25 @@ pub async fn start(
     ));
     let worker_handle = tokio::spawn(worker.run(shutdown.clone()));
 
+    // CLIP 会话空闲回收：每 30s 检查一次，闲置超过 CLIP_IDLE_TTL 就释放 ONNX 会话。
+    // 未加载时 evict_if_idle 是 no-op；随进程 shutdown 退出。
+    let clip_for_idle = Arc::clone(&state.clip);
+    let idle_shutdown = shutdown.clone();
+    let idle_handle = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = idle_shutdown.cancelled() => break,
+                _ = ticker.tick() => {
+                    if clip_for_idle.evict_if_idle(assets::embed::CLIP_IDLE_TTL) {
+                        tracing::info!("CLIP 会话空闲超时，已释放");
+                    }
+                }
+            }
+        }
+    });
+
     let addr = listener.local_addr()?;
     let registry = Arc::clone(&state.registry);
 
@@ -430,6 +423,7 @@ pub async fn start(
             })
             .await;
         let _ = tokio::time::timeout(Duration::from_secs(10), worker_handle).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), idle_handle).await;
         registry.close_all().await;
         global_pool.close().await;
         result

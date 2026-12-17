@@ -34,7 +34,7 @@ const app: ResourceNode = {
       search: {
         label: "搜索",
         description:
-          "素材语义检索的默认引擎，以及地址栏搜索引擎的增删改与默认选择。",
+          "素材智能搜索说明，以及地址栏搜索引擎的增删改与默认选择。",
       },
       collect: {
         label: "采集默认",
@@ -133,7 +133,6 @@ const app: ResourceNode = {
     TAG_NOT_FOUND: "标签不存在",
     SCAN_NOT_FOUND: "扫描任务不存在",
     BOARD_NOT_FOUND: "画板不存在",
-    BOARD_NODE_NOT_FOUND: "画板节点不存在",
     INVALID_PATH: "路径不合法",
     INVALID_FILTER: "筛选条件不合法",
     INVALID_TAG_NAME: "标签名不合法",

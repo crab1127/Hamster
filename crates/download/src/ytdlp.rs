@@ -201,6 +201,42 @@ pub fn probe_args(url: &str, extra_headers: &[(String, String)]) -> Vec<String> 
         "--skip-download".to_string(),
         "--no-warnings".to_string(),
         "--no-update".to_string(),
+        // B 站 CDN 偶发 connect timeout（20s 默认值太短），解析阶段多给一点余量。
+        "--socket-timeout".to_string(),
+        "30".to_string(),
+        "--retries".to_string(),
+        "2".to_string(),
+        "--add-header".to_string(),
+        format!("User-Agent:{BROWSER_USER_AGENT}"),
+    ];
+    if needs_bilibili_headers(url) {
+        args.push("--add-header".to_string());
+        args.push(format!("Referer:{BILIBILI_REFERER}"));
+    }
+    for (name, value) in extra_headers {
+        args.push("--add-header".to_string());
+        args.push(format!("{name}:{value}"));
+    }
+    args.push(url.to_string());
+    args
+}
+
+/// 播放列表枚举参数（Step 4 / 订阅调度）。
+///
+/// `--flat-playlist` 只列条目元信息，不解析每条的格式/地址，速度比逐个 probe 快一个数量级；
+/// 订阅只需要「有哪些新条目」，真正的格式选择留给入队时的 probe。
+/// 输出是每行一个 JSON（`--dump-json`），用 [`parse_search_json`] 逐行解析。
+pub fn flat_playlist_args(url: &str, extra_headers: &[(String, String)]) -> Vec<String> {
+    let mut args = vec![
+        "--flat-playlist".to_string(),
+        "--dump-json".to_string(),
+        "--skip-download".to_string(),
+        "--no-warnings".to_string(),
+        "--no-update".to_string(),
+        "--socket-timeout".to_string(),
+        "30".to_string(),
+        "--retries".to_string(),
+        "2".to_string(),
         "--add-header".to_string(),
         format!("User-Agent:{BROWSER_USER_AGENT}"),
     ];
@@ -280,6 +316,14 @@ pub fn download_args(
         "--no-playlist".to_string(),
         "--no-update".to_string(),
         "--no-warnings".to_string(),
+        // 截图里的 `connect timeout=20.0` 是 yt-dlp 默认值；B 站 CDN 抖动时
+        // 单条连接很容易踩线，这里放宽超时并允许有限重试，避免整条任务直接失败。
+        "--socket-timeout".to_string(),
+        "30".to_string(),
+        "--retries".to_string(),
+        "3".to_string(),
+        "--fragment-retries".to_string(),
+        "3".to_string(),
         // B 站标题常带 `:?*|` 等，Windows 开文件会 Errno 22
         "--windows-filenames".to_string(),
         // 进度靠模板输出，必须逐行刷新
@@ -565,6 +609,9 @@ pub struct ProbeInfo {
     /// yt-dlp 的 extractor key，例如 `BiliBili` / `Youtube`；直链是 `Generic`。
     pub extractor: Option<String>,
     pub is_playlist: bool,
+    /// yt-dlp 的 `live_status` 为 `is_live` / `is_upcoming` 时为 true。
+    /// 直播没有固定时长，解析层据此给前端更准确的提示。
+    pub is_live: bool,
     pub entry_count: u32,
     pub formats: Vec<ProbeFormat>,
     /// 顶层扩展名：图片 / 单个媒体文件只有它，没有 `formats`。
@@ -583,6 +630,18 @@ pub fn parse_probe_json(text: &str) -> Option<ProbeInfo> {
     let root: serde_json::Value = serde_json::from_str(trimmed).ok()?;
 
     let is_playlist = root.get("_type").and_then(|v| v.as_str()) == Some("playlist");
+    // 直播取顶层状态：播放列表取第一项时条目本身也带 live_status，这里都读一遍。
+    let live_status = root
+        .get("live_status")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            root.get("entries")
+                .and_then(|v| v.as_array())
+                .and_then(|list| list.first())
+                .and_then(|entry| entry.get("live_status"))
+                .and_then(|v| v.as_str())
+        });
+    let is_live = matches!(live_status, Some("is_live" | "is_upcoming" | "post_live"));
     let entry_count = root
         .get("entries")
         .and_then(|v| v.as_array())
@@ -677,6 +736,7 @@ pub fn parse_probe_json(text: &str) -> Option<ProbeInfo> {
         webpage_url,
         extractor,
         is_playlist,
+        is_live,
         entry_count,
         formats,
         ext: value
@@ -829,6 +889,21 @@ mod tests {
         // YouTube 不该带 B 站 Referer
         let yt = search_args(Provider::Youtube, "cat", 3);
         assert!(!yt.iter().any(|a| a.contains("bilibili")));
+    }
+
+    #[test]
+    fn flat_playlist_args_uses_flat_dump_and_keeps_headers() {
+        let args = flat_playlist_args(
+            "https://space.bilibili.com/123/channel/seriesdetail?sid=1",
+            &[("Cookie".to_string(), "SESSDATA=x".to_string())],
+        );
+        assert!(args.iter().any(|a| a == "--flat-playlist"));
+        assert!(args.iter().any(|a| a == "--dump-json"));
+        assert!(!args.iter().any(|a| a == "--dump-single-json"));
+        assert!(!args.iter().any(|a| a == "--no-playlist"), "订阅要枚举整表，不能 no-playlist");
+        assert!(args.windows(2).any(|w| w[0] == "--add-header" && w[1] == "Cookie:SESSDATA=x"));
+        assert!(args.windows(2).any(|w| w[0] == "--add-header" && w[1].starts_with("Referer:")));
+        assert_eq!(args.last().unwrap(), "https://space.bilibili.com/123/channel/seriesdetail?sid=1");
     }
 
     #[test]
@@ -1068,6 +1143,7 @@ mod tests {
         let args = probe_args("https://www.bilibili.com/video/BV1", &[]);
         assert!(args.iter().any(|a| a == "--dump-single-json"));
         assert!(args.iter().any(|a| a == "--skip-download"));
+        assert!(args.windows(2).any(|w| w[0] == "--socket-timeout" && w[1] == "30"));
         // 解析不该打印进度行（那是下载才有的）
         assert!(!args.iter().any(|a| a == "--progress"));
         assert!(args
@@ -1113,6 +1189,48 @@ mod tests {
     fn probe_json_rejects_non_json_and_empty_payload() {
         assert!(parse_probe_json("ERROR: nope").is_none());
         assert!(parse_probe_json(r#"{"formats":[]}"#).is_none());
+    }
+
+    #[test]
+    fn probe_json_detects_live_status() {
+        let live = parse_probe_json(
+            r#"{"id":"room-1","title":"live","live_status":"is_live","formats":[]}"#,
+        )
+        .expect("should parse");
+        assert!(live.is_live);
+        assert!(!live.is_playlist);
+
+        let upcoming = parse_probe_json(
+            r#"{"id":"room-2","title":"soon","live_status":"is_upcoming"}"#,
+        )
+        .expect("should parse");
+        assert!(upcoming.is_live);
+
+        let vod = parse_probe_json(
+            r#"{"id":"v-1","title":"vod","live_status":"not_live"}"#,
+        )
+        .expect("should parse");
+        assert!(!vod.is_live);
+    }
+
+    #[test]
+    fn download_args_retry_against_cdn_timeout() {
+        let args = download_args(
+            "https://www.bilibili.com/video/BV1",
+            Quality::Best,
+            std::path::Path::new("C:/tmp/dl"),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--socket-timeout" && w[1] == "30"));
+        assert!(args.windows(2).any(|w| w[0] == "--retries" && w[1] == "3"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--fragment-retries" && w[1] == "3"));
     }
 
     #[test]

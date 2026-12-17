@@ -34,7 +34,7 @@ const app: ResourceNode = {
       search: {
         label: "Search",
         description:
-          "Default engine for semantic asset search, and management of address bar search engines.",
+          "How smart asset search works, and management of address bar search engines.",
       },
       collect: {
         label: "Collection defaults",
@@ -149,7 +149,6 @@ const app: ResourceNode = {
     TAG_NOT_FOUND: "Tag not found",
     SCAN_NOT_FOUND: "Scan not found",
     BOARD_NOT_FOUND: "Board not found",
-    BOARD_NODE_NOT_FOUND: "Board node not found",
     INVALID_PATH: "Invalid path",
     INVALID_FILTER: "Invalid filter",
     INVALID_TAG_NAME: "Invalid tag name",

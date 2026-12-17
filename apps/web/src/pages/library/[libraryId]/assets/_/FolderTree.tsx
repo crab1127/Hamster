@@ -54,7 +54,13 @@ import {
 } from "@hdm/ui/components/dropdown-menu";
 import { toast } from "@hdm/ui/components/toast";
 import { virtualFoldersApi, watchRootsApi } from "@/api/assets";
-import type { VirtualFolderNodeDTO, WatchRootDTO, WatchSubfolderDTO } from "@/api/types";
+import { ApiError } from "@/api/client";
+import type {
+  VirtualFolderNodeDTO,
+  VirtualFolderTreeDTO,
+  WatchRootDTO,
+  WatchSubfolderDTO,
+} from "@/api/types";
 import { useScanContext } from "@assets/_/ScanProvider";
 import { queryKeys, useVirtualFolderTree, useWatchRoots } from "@assets/_/hooks";
 import { useAssetsUiStore } from "@assets/_/selectionStore";
@@ -63,7 +69,11 @@ import { folderDisplayName, useAssetsPaths } from "@assets/_paths";
 import {
   HDM_ASSET_IDS_MIME,
   flattenVirtualFolders,
+  insertVirtualFolder,
+  moveVirtualFolder,
   parseAssetIdsTransfer,
+  removeVirtualSubtree,
+  renameVirtualFolder,
 } from "./virtualFolderTree";
 import { Tree, type TreeRenderContext } from "./tree/Tree";
 import { TreeRow } from "./tree/TreeRow";
@@ -552,7 +562,10 @@ export function FolderTree() {
   const rootsQuery = useWatchRoots();
   const virtualQuery = useVirtualFolderTree();
   const roots = useMemo(() => rootsQuery.data ?? [], [rootsQuery.data]);
-  const virtualRoots = useMemo(() => virtualQuery.data ?? [], [virtualQuery.data]);
+  const virtualRoots = useMemo(
+    () => virtualQuery.data?.tree ?? [],
+    [virtualQuery.data],
+  );
   const clearTarget = useAssetsUiStore((state) => state.clearTarget);
 
   const [expandedPhysical, setExpandedPhysical] = useState<Set<string>>(new Set());
@@ -644,20 +657,70 @@ export function FolderTree() {
     },
   });
 
+  const putVirtualTree = async (
+    transform: (tree: VirtualFolderNodeDTO[]) => VirtualFolderNodeDTO[],
+  ): Promise<VirtualFolderTreeDTO> => {
+    const current = queryClient.getQueryData<VirtualFolderTreeDTO>(
+      queryKeys.virtualFolders(),
+    );
+    if (!current) {
+      throw new Error(translate("虚拟文件夹树尚未加载"));
+    }
+    return virtualFoldersApi.putTree({
+      updated_at: current.updated_at,
+      tree: transform(current.tree),
+    });
+  };
+
+  const onTreeConflict = (cause: unknown, title: string) => {
+    if (cause instanceof ApiError && cause.code === "CONFLICT") {
+      void refreshVirtual();
+      const message = describeError(cause);
+      setError(message);
+      toast.add({ title, description: message, type: "error" });
+      return true;
+    }
+    return false;
+  };
+
   const createVirtualMutation = useMutation({
-    mutationFn: (payload: { name: string; parent_id?: string }) =>
-      virtualFoldersApi.create(payload),
-    onSuccess: (dto, variables) => {
+    mutationFn: async (payload: { name: string; parent_id?: string }) => {
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const parentId = payload.parent_id ?? null;
+      const result = await putVirtualTree((tree) =>
+        insertVirtualFolder(
+          tree,
+          {
+            id,
+            name: payload.name,
+            parent_id: parentId ?? undefined,
+            sort_order: 0,
+            created_at: now,
+            updated_at: now,
+            asset_count: 0,
+            children: [],
+          },
+          parentId,
+        ),
+      );
+      return { result, id };
+    },
+    onSuccess: ({ result, id }, variables) => {
+      queryClient.setQueryData(queryKeys.virtualFolders(), result);
       setDraft(null);
       setError(null);
       if (variables.parent_id) {
         const parentId = variables.parent_id;
         setExpandedVirtual((previous) => new Set(previous).add(parentId));
       }
-      void refreshVirtual();
-      navigate(paths.virtualFolder(dto.id));
+      navigate(paths.virtualFolder(id));
     },
     onError: (cause) => {
+      if (onTreeConflict(cause, translate("新建失败"))) {
+        setDraftKey((key) => key + 1);
+        return;
+      }
       const message = describeError(cause);
       setError(message);
       // 失败时把输入框整行重挂载：保留刚输入的名称并重新聚焦，可直接改名重试。
@@ -668,14 +731,17 @@ export function FolderTree() {
 
   const renameVirtualMutation = useMutation({
     mutationFn: (payload: { id: string; name: string }) =>
-      virtualFoldersApi.update(payload.id, { name: payload.name }),
-    onSuccess: () => {
+      putVirtualTree((tree) => renameVirtualFolder(tree, payload.id, payload.name)),
+    onSuccess: (result) => {
+      queryClient.setQueryData(queryKeys.virtualFolders(), result);
       setRenamingId(null);
       setError(null);
-      void refreshVirtual();
     },
     onError: (cause) => {
       setRenamingId(null);
+      if (onTreeConflict(cause, translate("重命名失败"))) {
+        return;
+      }
       const message = describeError(cause);
       setError(message);
       toast.add({ title: translate("重命名失败"), description: message, type: "error" });
@@ -684,15 +750,17 @@ export function FolderTree() {
 
   const moveVirtualMutation = useMutation({
     mutationFn: (payload: { id: string; parentId: string | null; index?: number }) =>
-      virtualFoldersApi.move(payload.id, {
-        parent_id: payload.parentId,
-        index: payload.index,
-      }),
-    onSuccess: () => {
+      putVirtualTree((tree) =>
+        moveVirtualFolder(tree, payload.id, payload.parentId, payload.index),
+      ),
+    onSuccess: (result) => {
+      queryClient.setQueryData(queryKeys.virtualFolders(), result);
       setError(null);
-      void refreshVirtual();
     },
     onError: (cause) => {
+      if (onTreeConflict(cause, translate("移动失败"))) {
+        return;
+      }
       const message = describeError(cause);
       setError(message);
       toast.add({ title: translate("移动失败"), description: message, type: "error" });
@@ -700,17 +768,20 @@ export function FolderTree() {
   });
 
   const deleteVirtualMutation = useMutation({
-    mutationFn: (id: string) => virtualFoldersApi.remove(id),
-    onSuccess: (_data, id) => {
+    mutationFn: (id: string) => putVirtualTree((tree) => removeVirtualSubtree(tree, id)),
+    onSuccess: (result, id) => {
+      queryClient.setQueryData(queryKeys.virtualFolders(), result);
       setPendingVirtualDelete(null);
       setError(null);
-      void refreshVirtual();
       if (location.pathname.startsWith(`${paths.folders}/v/${id}`)) {
         navigate(paths.folders, { replace: true });
       }
     },
     onError: (cause) => {
       setPendingVirtualDelete(null);
+      if (onTreeConflict(cause, translate("删除失败"))) {
+        return;
+      }
       setError(describeError(cause));
     },
   });

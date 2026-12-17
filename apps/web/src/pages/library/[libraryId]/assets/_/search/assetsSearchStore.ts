@@ -3,7 +3,6 @@
 import { create } from "zustand";
 import type { SortField, SortOrder } from "@/api/types";
 import {
-  defaultEngine,
   defaultUrlState,
   EMPTY_FILTER,
   type LibraryFilter,
@@ -32,10 +31,9 @@ interface AssetsSearchState extends LibraryUrlState {
 // 模块级 store 只创建一次：初值取设置页持久化的偏好（localStorage 镜像），
 // 之后在设置页改偏好会显式调用 setView/setSort 同步，避免 keepAlive 下旧值残留。
 const initialDefaults = defaultUrlState();
-const initialFilter: LibraryFilter = { ...EMPTY_FILTER, engine: defaultEngine() };
 
 export const useAssetsSearchStore = create<AssetsSearchState>()((set, get) => ({
-  filter: { ...initialFilter },
+  filter: { ...EMPTY_FILTER },
   sort: initialDefaults.sort,
   order: initialDefaults.order,
   view: initialDefaults.view,
@@ -45,9 +43,9 @@ export const useAssetsSearchStore = create<AssetsSearchState>()((set, get) => ({
       filter: { ...state.filter, ...patch },
     })),
 
-  setFilter: (filter) => set({ filter: { ...initialFilter, ...filter } }),
+  setFilter: (filter) => set({ filter: { ...EMPTY_FILTER, ...filter } }),
 
-  resetFilter: () => set({ filter: { ...initialFilter } }),
+  resetFilter: () => set({ filter: { ...EMPTY_FILTER } }),
 
   setSort: (sort, order) => set({ sort, order }),
 

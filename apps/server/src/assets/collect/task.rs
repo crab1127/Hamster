@@ -44,6 +44,13 @@ pub struct TaskRow {
     pub quality: String,
     /// probe 选定的格式选择器（迭代 23 / D-079），续传与重试都沿用它。
     pub format_id: Option<String>,
+    /// 来源解析方式：`direct` / `ytdlp` / `gallerydl` / `torrent`（0004 migration）。
+    /// 与 engine 分离：自定义爬虫解析出的地址仍可交给 aria2 下载。
+    pub resolver_id: String,
+    /// 统一清晰度 id；yt-dlp 任务当前与 format_id 对齐，其余为 `original`。
+    pub quality_id: Option<String>,
+    /// 未来自定义 Resolver 的私有参数（JSON），阶段 1/2 为空。
+    pub resolver_options_json: Option<String>,
     /// 下载引擎：`ytdlp` / `aria2` / `gallerydl` / `http`。
     pub engine: String,
     /// 用户指定的输出文件名（不含目录）。
@@ -89,6 +96,9 @@ pub struct NewTask {
     pub thumbnail_url: Option<String>,
     pub quality: String,
     pub format_id: Option<String>,
+    pub resolver_id: String,
+    pub quality_id: Option<String>,
+    pub resolver_options_json: Option<String>,
     pub engine: String,
     pub file_name: Option<String>,
     pub file_type: Option<String>,
@@ -105,8 +115,9 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
                  (id, library_id, kind, source, provider, video_id, url, url_key, referer,
                   user_agent, title, uploader, duration_ms, thumbnail_url, quality, format_id,
                   engine, file_name, file_type, extension, source_path, select_files,
+                  resolver_id, quality_id, resolver_options_json,
                   state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         )
         .bind(&task.id)
         .bind(&task.library_id)
@@ -130,6 +141,9 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         .bind(&task.extension)
         .bind(&task.source_path)
         .bind(&task.select_files)
+        .bind(&task.resolver_id)
+        .bind(&task.quality_id)
+        .bind(&task.resolver_options_json)
         .bind(&now)
         .bind(&now)
         .execute(&pool)
@@ -524,6 +538,9 @@ mod tests {
             thumbnail_url: None,
             quality: "best".into(),
             format_id: None,
+            resolver_id: "direct".into(),
+            quality_id: Some("original".into()),
+            resolver_options_json: None,
             engine: ENGINE_ARIA2.into(),
             file_name: None,
             file_type: None,

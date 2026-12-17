@@ -325,7 +325,7 @@ function ViewSummaryInspector() {
 
   // .../assets/folders/v/:id
   if (assetSeg[0] === "folders" && assetSeg[1] === "v" && assetSeg[2]) {
-    const node = findVirtualFolder(virtualQuery.data ?? [], assetSeg[2]);
+    const node = findVirtualFolder(virtualQuery.data?.tree ?? [], assetSeg[2]);
     return (
       <SummaryShell
         icon={<LayoutGrid className="size-5" aria-hidden />}
@@ -394,7 +394,7 @@ function ViewSummaryInspector() {
       subtitle={translate("概览")}
       rows={[
         [translate("物理文件夹"), translate("{{p0}} 个", { p0: (rootsQuery.data ?? []).length })],
-        [translate("虚拟文件夹"), translate("{{p0}} 个", { p0: (virtualQuery.data ?? []).length })],
+        [translate("虚拟文件夹"), translate("{{p0}} 个", { p0: (virtualQuery.data?.tree ?? []).length })],
         [translate("标签"), translate("{{p0}} 个", { p0: (tagsQuery.data ?? []).length })],
         [translate("画布"), translate("{{p0}} 个", { p0: (boardsQuery.data ?? []).length })],
       ]}

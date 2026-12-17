@@ -26,7 +26,7 @@ import { PreviewHost } from "@hdm/preview"
 import { assetsApi, virtualFoldersApi } from "@/api/assets"
 import { ApiError } from "@/api/client"
 import { useApiBaseUrl } from "@/api/useApiBaseUrl"
-import type { AssetDTO, SortField, SortOrder } from "@/api/types"
+import type { AssetDTO, SearchRequest, SortField, SortOrder } from "@/api/types"
 import { SubtitleHits } from "@assets/_/SubtitleHits"
 import { toPreviewAsset } from "@assets/_/previewAsset"
 import { openPath, revealPath } from "@/lib/desktop"
@@ -48,14 +48,12 @@ import {
   useWatchRoots,
   useWatchSubfolders,
   queryKeys,
-  type LibrarySource,
 } from "@assets/_/hooks"
 import { joinFolderPrefix } from "@assets/_/folderPath"
 import { folderDisplayName, useAssetsPaths } from "@assets/_paths"
 import { virtualFolderBreadcrumb } from "@assets/_/virtualFolderTree"
 import { useAssetsSearchStore } from "@assets/_/search/assetsSearchStore"
 import {
-  defaultUrlState,
   buildSearchRequest,
   isFilterEmpty,
   readUrlState,
@@ -126,7 +124,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
     [watchRootsQuery.data]
   )
   const virtualTree = useMemo(
-    () => virtualTreeQuery.data ?? [],
+    () => virtualTreeQuery.data?.tree ?? [],
     [virtualTreeQuery.data]
   )
   const tags = useMemo(() => tagsQuery.data ?? [], [tagsQuery.data])
@@ -289,22 +287,9 @@ export function LibraryView({ scope }: LibraryViewProps) {
   ])
 
   const forcedUnclassified = scope === "unclassified"
-  // 「是否偏离默认排序」按用户偏好判定：偏好改了之后，裸 URL 仍算默认，不必走 search 接口。
-  const urlDefaults = defaultUrlState()
-  const defaultSort = sort === urlDefaults.sort && order === urlDefaults.order
 
-  const source = useMemo<LibrarySource>(() => {
-    const needsSearch =
-      scope === "folder" ||
-      scope === "virtualFolder" ||
-      forcedUnclassified ||
-      !isFilterEmpty(filter) ||
-      !defaultSort ||
-      Boolean(folderPathPrefix)
-
-    if (!needsSearch) {
-      return { kind: "all" }
-    }
+  // 列表统一走 POST /api/search：空条件即全库，文件夹/筛选/语义都叠在同一请求上。
+  const source = useMemo<SearchRequest>(() => {
     const request = buildSearchRequest(filter, sort, order)
     if (forcedUnclassified) {
       request.unclassified = true
@@ -317,9 +302,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
     if (scope === "virtualFolder" && virtualFolderId) {
       request.virtual_folder_id = virtualFolderId
     }
-    return { kind: "search", request }
+    return request
   }, [
-    defaultSort,
     filter,
     folderPathPrefix,
     forcedUnclassified,
@@ -766,8 +750,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
   /** 空态是否走「筛选无结果」：只看真实筛选条件，不含文件夹范围本身。 */
   const filteredEmpty = !isFilterEmpty(filter)
   /** 服务端只在语义分支给素材贴 score；有分数说明本次是语义结果，固定按相似度排序。 */
-  const semanticRanked =
-    source.kind === "search" && assets.some((asset) => asset.score != null)
+  const semanticRanked = assets.some((asset) => asset.score != null)
   /** 文件夹页只有子文件夹、没有直接素材时，别提示"去添加监控文件夹"。 */
   const emptyAction =
     childFolders.length > 0 ? (
@@ -891,6 +874,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
 
       <SubtitleHits
         query={filter.query}
+        filters={source}
         onPick={(assetId, startMs) => {
           commitSelection([assetId], assetId)
           setSeek({ assetId, ms: startMs, token: Date.now() })

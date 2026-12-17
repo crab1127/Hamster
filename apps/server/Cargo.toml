@@ -22,6 +22,7 @@ rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 # 读可执行文件同级 `.env`（已存在的环境变量优先，不被覆盖）。
 dotenvy = "0.15"
 hdm-api-contract = { path = "../../crates/api-contract" }
+hdm-resolver = { path = "../../crates/resolver" }
 hdm-mcp-core = { path = "../../crates/mcp-core" }
 download = { path = "../../crates/download" }
 model-runtime = { path = "../../crates/model-runtime" }
