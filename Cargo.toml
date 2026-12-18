@@ -5,6 +5,7 @@ members = [
     "apps/server",
     "apps/mcp",
     "crates/api-contract",
+    "crates/burn",
     "crates/download",
     "crates/model-runtime",
     "crates/mcp-core",

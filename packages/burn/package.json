@@ -1,0 +1,27 @@
+{
+  "name": "@hdm/burn",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "gen:sites": "node scripts/gen-sites.mjs",
+    "build:quickjs": "node scripts/build-quickjs.mjs"
+  },
+  "dependencies": {
+    "@types/url-parse": "^1.4.11",
+    "crypto-js": "^4.2.0",
+    "fast-xml-parser": "^5.12.1",
+    "node-html-parser": "^9.0.22",
+    "qs": "^6.17.2",
+    "url": "^0.11.4",
+    "url-parse": "^1.5.10"
+  },
+  "devDependencies": {
+    "@types/crypto-js": "^4.2.2",
+    "@types/node": "^26.6.12",
+    "@types/qs": "^6.15.1",
+    "typescript": "~7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

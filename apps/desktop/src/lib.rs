@@ -104,8 +104,12 @@ pub fn run() {
         .manage(ServerState {
             current: Mutex::new(None),
         })
+        .manage(commands::burn_cmd::BurnRuntimeState::default())
         .invoke_handler(tauri::generate_handler![
             get_server_url,
+            commands::burn_cmd::burn_invoke,
+            commands::burn_cmd::burn_webview_result,
+            commands::burn_cmd::burn_get_cookie,
             commands::pick_assets,
             commands::reveal_path,
             commands::open_path,

@@ -20,6 +20,7 @@
     "prepare:bundle": "node scripts/prepare-bundle.mjs",
     "prepare:server-web": "pnpm --filter web build && node -e \"const fs=require('fs');const p=require('path');const s='apps/web/dist';const d='apps/server/web';fs.rmSync(d,{recursive:true,force:true});fs.cpSync(s,d,{recursive:true});\"",
     "check:rust": "cargo check --workspace",
+    "build:burn": "pnpm --filter @hdm/burn build:quickjs",
     "test:rust": "cargo test --workspace",
     "pack": "pnpm prepare:bundle && pnpm --filter hdm-desktop pack",
     "pack:win": "pnpm prepare:bundle && pnpm --filter hdm-desktop pack:win",

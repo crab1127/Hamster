@@ -1,0 +1,20 @@
+[package]
+name = "hdm-burn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "hdm_burn"
+path = "src/lib.rs"
+
+[dependencies]
+rquickjs = { version = "0.15", features = ["full-async", "parallel"] }
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }

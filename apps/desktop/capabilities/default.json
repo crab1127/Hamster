@@ -3,7 +3,7 @@
   "identifier": "default",
   "description": "Capability for the main window and embedded browser webviews",
   "windows": ["main", "oauth-popup-*"],
-  "webviews": ["embedded-webview-*", "oauth-popup-*"],
+  "webviews": ["embedded-webview-*", "oauth-popup-*", "burn-webget-*"],
   "remote": {
     "urls": ["https://*", "http://*"]
   },

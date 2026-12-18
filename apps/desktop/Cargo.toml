@@ -31,7 +31,11 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 base64 = "0.22"
+async-trait = "0.1"
+getrandom = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 server_lib = { package = "server", path = "../server" }
+hdm-burn = { path = "../../crates/burn" }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
