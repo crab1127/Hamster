@@ -28,7 +28,7 @@ import type {
 } from "@/shared/messages";
 import { connectServer } from "@/shared/server";
 import { t } from "@/i18n/core";
-import { getRequestHeaders } from "./network";
+import { getRequestHeaders, readCookieHeader } from "./network";
 
 /**
  * 服务端 HTTP 客户端（只在 service worker 里用）。
@@ -129,18 +129,19 @@ function errorText(error: unknown): string {
 }
 
 /** `POST /api/import/url`：同步下载一张远程图片并入库。 */
-export function importUrl(
+export async function importUrl(
   request: ImportUrlRequest,
   requestUrl?: string,
 ): Promise<ApiReply<ImportUrlResult>> {
   // 原站请求头只在这里补：侧栏 / React state 里始终没有 cookie。
   // 页面地址作为 referer 兜底（D-071），抓到原请求 referer 时优先用它绕防盗链。
   // B 站封面入库地址是 WebP，但浏览器实际请求的是 AVIF——请求头得按后者查。
-  const captured = getRequestHeaders(requestUrl ?? request.url);
+  const target = requestUrl ?? request.url;
+  const captured = getRequestHeaders(target);
   const enriched: ImportUrlRequest = {
     ...request,
     referer: captured?.referer ?? request.referer,
-    cookie: captured?.cookie ?? undefined,
+    cookie: await resolveCookie(target, request.cookie, captured?.cookie),
     user_agent: captured?.userAgent ?? undefined,
   };
   return call<ImportUrlResult>(IMPORT_URL_PATH, {
@@ -151,9 +152,108 @@ export function importUrl(
   });
 }
 
+/**
+ * 取最终 Cookie：显式传入 > webRequest 抓到的原请求头 > 直接读 Cookie 罐兜底。
+ *
+ * 兜底覆盖「请求发生在扩展加载之前 / 命中缓存 / worker 休眠没观察到」的情况，
+ * 也能拿到 HttpOnly Cookie。
+ */
+async function resolveCookie(
+  targetUrl: string,
+  explicit: string | undefined,
+  captured: string | null | undefined,
+): Promise<string | undefined> {
+  const direct = explicit ?? captured ?? undefined;
+  if (direct) {
+    return direct;
+  }
+  return (await readCookieHeader(targetUrl)) ?? undefined;
+}
+
+/**
+ * 给建任务请求补原站请求头（Cookie / Referer / UA）。
+ *
+ * 侧栏与内容脚本拿不到 cookie，只有 service worker 能补：先查 `webRequest` 缓存，
+ * 没命中再按 URL 直接读 Cookie 罐。请求头按 `requestUrl`（浏览器实际加载的地址）查，
+ * 没有就按任务 URL 查。已显式带上的字段不覆盖。
+ */
+async function enrichCollectRequest(
+  request: CollectCreateRequest,
+  requestUrl?: string,
+): Promise<CollectCreateRequest> {
+  if (request.kind === "torrent" || request.kind === "screenshot") {
+    return request;
+  }
+  const selection = request.selection;
+  const target = requestUrl ?? selection.url;
+  const captured = getRequestHeaders(target);
+  const cookie = await resolveCookie(target, selection.cookie, captured?.cookie);
+  const referer = selection.referer ?? captured?.referer ?? undefined;
+  const userAgent = selection.user_agent ?? captured?.userAgent ?? undefined;
+  if (cookie === selection.cookie && referer === selection.referer && userAgent === selection.user_agent) {
+    return request;
+  }
+  return {
+    ...request,
+    selection: {
+      ...selection,
+      referer,
+      cookie,
+      user_agent: userAgent,
+    },
+  } as CollectCreateRequest;
+}
+
 /** `POST /api/collect/tasks`：按类型与选择信息建下载任务（收到即入队下载）。 */
-export function createCollect(request: CollectCreateRequest): Promise<ApiReply<CollectTaskView>> {
-  return call<CollectTaskView>(COLLECT_TASKS_PATH, { method: "POST", body: request });
+export async function createCollect(
+  request: CollectCreateRequest,
+  requestUrl?: string,
+): Promise<ApiReply<CollectTaskView>> {
+  const enriched = await enrichCollectRequest(request, requestUrl);
+  return call<CollectTaskView>(COLLECT_TASKS_PATH, {
+    method: "POST",
+    body: enriched,
+    // 截图任务请求体是 base64 PNG（可达数十 MB），给导入那一档超时。
+    timeoutMs: request.kind === "screenshot" ? IMPORT_TIMEOUT_MS : API_TIMEOUT_MS,
+  });
+}
+
+/** Blob → base64（不带 `data:` 前缀）。分块拼二进制串，避免一次展开过大参数栈。 */
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk));
+  }
+  return btoa(binary);
+}
+
+/** 截图走任务：PNG 转 base64，POST `/api/collect/tasks` `kind=screenshot`。 */
+export async function createScreenshotTask(
+  blob: Blob,
+  query: ScreenshotQuery,
+): Promise<ApiReply<CollectTaskView>> {
+  let base64: string;
+  try {
+    base64 = await blobToBase64(blob);
+  } catch (error) {
+    return {
+      ok: false,
+      code: "ENCODE_FAILED",
+      message: error instanceof Error ? error.message : String(error),
+      status: null,
+    };
+  }
+  return createCollect({
+    kind: "screenshot",
+    selection: {
+      base64,
+      shot_kind: query.kind,
+      page_url: query.page_url,
+      title: query.title,
+    },
+  });
 }
 
 /** `GET /api/collect/tasks`：按 id 找任务进度（服务端没有单条查询接口）。 */
@@ -167,12 +267,12 @@ export function listCollect(): Promise<ApiReply<CollectTaskView[]>> {
  * 与 import 一样，把原站请求头补上：B 站这类站点不带 Referer 会直接 403，
  * 而拖进来的链接多半正是从那个页面复制的。请求头按被解析的地址查。
  */
-export function probeUrl(request: ProbeRequest): Promise<ApiReply<ProbeResponse>> {
+export async function probeUrl(request: ProbeRequest): Promise<ApiReply<ProbeResponse>> {
   const captured = getRequestHeaders(request.url);
   const enriched: ProbeRequest = {
     ...request,
     referer: request.referer ?? captured?.referer ?? undefined,
-    cookie: request.cookie ?? captured?.cookie ?? undefined,
+    cookie: await resolveCookie(request.url, request.cookie, captured?.cookie),
     user_agent: request.user_agent ?? captured?.userAgent ?? undefined,
   };
   return call<ProbeResponse>(COLLECT_PROBE_PATH, {
@@ -205,14 +305,15 @@ export function createText(request: CreateTextRequest): Promise<ApiReply<CreateW
  * 请求头从 sw 内存里取（D-073）：图片防盗链要靠原站 Cookie / Referer，
  * 侧栏与右键都拿不到，只有这里有一份。
  */
-export function createClip(
+export async function createClip(
   request: CreateClipRequest,
   requestUrl?: string,
 ): Promise<ApiReply<CreateClipResult>> {
-  const captured = getRequestHeaders(requestUrl ?? request.url);
+  const target = requestUrl ?? request.url;
+  const captured = getRequestHeaders(target);
   const enriched: CreateClipRequest = {
     ...request,
-    cookie: captured?.cookie ?? request.cookie,
+    cookie: await resolveCookie(target, request.cookie, captured?.cookie),
     user_agent: captured?.userAgent ?? request.user_agent,
   };
   return call<CreateClipResult>(ASSET_CLIPS_PATH, {

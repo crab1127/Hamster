@@ -155,6 +155,7 @@ const panel: ResourceNode = {
     offline: "未连接 MediaForge 服务端：先启动桌面版（或 pnpm dev:server）",
     errorWithCode: "{{message}}（{{code}}）",
     notLink: "拖进来的不是 http(s) 链接",
+    imageTaskAdded: "已识别为图片，已添加下载任务",
     clipboardEmpty: "剪贴板是空的",
     clipboardUnavailable: "读不到剪贴板，直接在输入框里粘贴（Ctrl+V）即可",
     dropHint: "松开即解析这个链接",

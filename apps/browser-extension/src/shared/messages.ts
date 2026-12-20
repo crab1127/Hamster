@@ -118,12 +118,13 @@ export type ImportReply = ApiReply<ImportUrlResult>;
 
 // ============ 采集解析 / 建任务（与 crates/api-contract/src/collect.rs 对齐）============
 
-/** 任务类型（可扩展）；本期实现 direct / ytdlp / gallery_dl / torrent。 */
+/** 任务类型（可扩展）；本期实现 direct / ytdlp / gallery_dl / torrent / screenshot。 */
 export type CollectKind =
   | "direct"
   | "ytdlp"
   | "gallery_dl"
   | "torrent"
+  | "screenshot"
   | "magnet"
   | "stream"
   | "playlist"
@@ -231,6 +232,8 @@ export interface TaskOptions {
   referer?: string;
   /** 可选 User-Agent，随任务落库。 */
   user_agent?: string;
+  /** 原站 Cookie（防盗链 / 登录态），随任务落库供重试沿用；服务端不对外返回。 */
+  cookie?: string;
 }
 
 export interface DirectSelection extends TaskOptions {
@@ -260,12 +263,23 @@ export interface TorrentSelection extends TaskOptions {
   files?: number[];
 }
 
+/** 截图任务：PNG 字节以 base64 提交，服务端落盘后入队保存。 */
+export interface ScreenshotSelection extends TaskOptions {
+  /** PNG 的 base64（可带 `data:image/png;base64,` 前缀）。 */
+  base64: string;
+  /** 整页还是区域截图。 */
+  shot_kind?: "page" | "region";
+  page_url?: string;
+  title?: string;
+}
+
 /** `POST /api/collect/tasks` 请求体：`{ kind, selection }`。 */
 export type CollectCreateRequest =
   | { kind: "direct"; selection: DirectSelection }
   | { kind: "ytdlp"; selection: YtdlpSelection }
   | { kind: "gallery_dl"; selection: GalleryDlSelection }
-  | { kind: "torrent"; selection: TorrentSelection };
+  | { kind: "torrent"; selection: TorrentSelection }
+  | { kind: "screenshot"; selection: ScreenshotSelection };
 
 export type ProbeReply = ApiReply<ProbeResponse>;
 
@@ -429,8 +443,8 @@ export interface ExtensionMessage {
   /** 仅 `importUrl`。 */
   import?: ImportUrlRequest;
   /**
-   * 仅 `importUrl`：浏览器实际加载的地址（B 站首页是 AVIF），与入库地址不同。
-   * 请求头挂在这个地址上，不能拿入库地址去查。
+   * 仅 `importUrl` / `collectCreate`：浏览器实际加载的地址（B 站首页是 AVIF），
+   * 与入库地址不同。请求头挂在这个地址上，不能拿入库地址去查。
    */
   requestUrl?: string;
   /** 仅 `collectCreate`。 */
@@ -439,6 +453,6 @@ export interface ExtensionMessage {
   probe?: ProbeRequest;
   /** 仅 `captureScroll`：目标滚动位置（CSS 像素）。 */
   top?: number;
-  /** 仅 `recentPush`：侧栏批量入库后往「最近入库」补一条。 */
+  /** 仅 `recentPush` / `collectCreate`：写入「最近入库」的条目（collectCreate 时由后台补终态回写）。 */
   recentItem?: RecentItem;
 }

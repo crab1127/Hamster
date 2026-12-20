@@ -88,8 +88,10 @@ export default defineManifest({
     default_path: "src/sidepanel/index.html",
   },
 
-  // 两个内容脚本分工（D-074）：
+  // 内容脚本分工（D-074）：
   // - `index` 在 `document_idle` 扫 DOM，只跑顶层框架（iframe 里的广告图不占列表）；
+  // - `quick-add` 独立入口、`all_frames: true`：网页媒体 hover 快捷添加按钮，
+  //   iframe 里的播放器 / 图片也要有按钮，所以全帧注入；
   // - `collector` 在 `document_start` 就开始攒 `performance` 条目并上报，**全帧**都要跑，
   //   否则把播放器放进 iframe 的站（YouTube / Vimeo 这类）视频音频一条都嗅不到。
   content_scripts: [
@@ -101,6 +103,12 @@ export default defineManifest({
     },
     {
       matches: ["http://*/*", "https://*/*"],
+      js: ["src/content/quick-add.ts"],
+      run_at: "document_idle",
+      all_frames: true,
+    },
+    {
+      matches: ["http://*/*", "https://*/*"],
       js: ["src/content/collector.ts"],
       run_at: "document_start",
       all_frames: true,
@@ -109,6 +117,8 @@ export default defineManifest({
 
   // activeTab + tabs：读当前标签页的 url/title、给内容脚本发消息；storage：记住服务端地址、网络嗅探快照与最近入库；
   // scripting：后续按需注入；sidePanel：主入口；webRequest：观察响应头（只观察，不能阻断）；
+  // cookies：webRequest 缓存没命中时按 URL 直接读 Cookie 罐兜底（也覆盖 HttpOnly）；
+  // alarms：service worker 被回收后定时唤醒，继续回写后台建出的任务状态；
   // contextMenus：右键「收藏到 MediaForge」（批次 5）。
   permissions: [
     "storage",
@@ -117,6 +127,8 @@ export default defineManifest({
     "scripting",
     "sidePanel",
     "webRequest",
+    "cookies",
+    "alarms",
     "contextMenus",
   ],
   host_permissions: [...LOCAL_ORIGINS, ...SITE_HOSTS],

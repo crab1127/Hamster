@@ -813,12 +813,13 @@ export interface DownloadTaskDTO {
 
 // ============ 采集解析 / 建任务契约 ============
 
-/** 任务类型（可扩展）；本期实现 direct / ytdlp / gallery_dl / torrent。 */
+/** 任务类型（可扩展）；本期实现 direct / ytdlp / gallery_dl / torrent / screenshot。 */
 export type CollectKind =
   | "direct"
   | "ytdlp"
   | "gallery_dl"
   | "torrent"
+  | "screenshot"
   | "magnet"
   | "stream"
   | "playlist"
@@ -916,6 +917,8 @@ export interface TaskOptions {
   referer?: string;
   /** 可选 User-Agent，随任务落库 */
   user_agent?: string;
+  /** 原站 Cookie（防盗链 / 登录态），随任务落库供重试沿用；服务端不对外返回 */
+  cookie?: string;
 }
 
 export interface DirectSelection extends TaskOptions {
@@ -932,6 +935,8 @@ export interface YtdlpSelection extends TaskOptions {
   duration_ms?: number;
   thumbnail_url?: string;
   provider?: string;
+  /** 解析识别为直播间：建任务时服务端自动登记直播间监听并绑定录制场次 */
+  is_live?: boolean;
 }
 
 export interface GalleryDlSelection extends TaskOptions {
@@ -945,12 +950,23 @@ export interface TorrentSelection extends TaskOptions {
   files?: number[];
 }
 
+/** 截图任务：PNG 字节以 base64 提交，服务端落盘后入队保存。 */
+export interface ScreenshotSelection extends TaskOptions {
+  /** PNG 的 base64（可带 `data:image/png;base64,` 前缀） */
+  base64: string;
+  /** 整页还是区域截图 */
+  shot_kind?: "page" | "region";
+  page_url?: string;
+  title?: string;
+}
+
 /** `POST /api/collect/tasks` 请求体：`{ kind, selection }`。 */
 export type CreateTaskRequest =
   | { kind: "direct"; selection: DirectSelection }
   | { kind: "ytdlp"; selection: YtdlpSelection }
   | { kind: "gallery_dl"; selection: GalleryDlSelection }
-  | { kind: "torrent"; selection: TorrentSelection };
+  | { kind: "torrent"; selection: TorrentSelection }
+  | { kind: "screenshot"; selection: ScreenshotSelection };
 
 export interface ProbeRequest {
   url: string;
@@ -1174,6 +1190,8 @@ export interface SubscribeTargetDTO {
   library_id: string;
   enabled: boolean;
   interval_seconds: number;
+  /** 直播间录制优先级：越大越优先拿到并发空位（默认 0，播放列表恒为 0） */
+  priority: number;
   last_checked_at?: string | null;
   last_error?: string | null;
   consecutive_failures: number;
@@ -1211,4 +1229,6 @@ export interface CreateSubscribeRequest {
   title?: string | null;
   headers: [string, string][];
   interval_seconds?: number | null;
+  /** 仅直播间：录制优先级（缺省 0，范围 -100..=100）；播放列表传非 0 会被拒绝 */
+  priority?: number | null;
 }

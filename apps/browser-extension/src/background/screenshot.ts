@@ -20,9 +20,8 @@ import type {
   CaptureMetricsReply,
   CaptureRegionReply,
   CaptureScrollReply,
-  ScreenshotResult,
 } from "@/shared/messages";
-import { createScreenshot } from "./api";
+import { createScreenshotTask } from "./api";
 
 /** 整页高度上限（CSS 像素）。再长用户也不会看，拼出来的 PNG 还会撞上体积上限。 */
 export const MAX_CAPTURE_HEIGHT = 30_000;
@@ -43,8 +42,8 @@ export type ShotKind = "page" | "region";
 
 export interface ShotSuccess {
   ok: true;
-  assetId: string;
-  deduped: boolean;
+  /** 建出来的截图任务 id：入库由服务端 runner 完成，调用方只关心任务已入队。 */
+  taskId: string;
   /** 页面超过 `MAX_CAPTURE_HEIGHT`，只截了前 30000px。 */
   truncated: boolean;
   /** 拼了几屏（区域截图恒为 1）。 */
@@ -267,15 +266,14 @@ async function upload(
     };
   }
 
-  const reply = await createScreenshot(blob, { page_url: pageUrl, title, kind });
+  // 截图走任务：PNG 转 base64 交给后端建 screenshot 任务，由 runner 落库。
+  const reply = await createScreenshotTask(blob, { page_url: pageUrl, title, kind });
   if (!reply.ok) {
     return { ok: false, error: `${reply.code}: ${reply.message}` };
   }
-  const result: ScreenshotResult = reply.data;
   return {
     ok: true,
-    assetId: result.asset.id,
-    deduped: result.deduped,
+    taskId: reply.data.id,
     truncated,
     frames,
   };

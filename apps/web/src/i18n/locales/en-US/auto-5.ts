@@ -55,22 +55,34 @@ const part: ResourceNode = {
   "还没有播放列表订阅": "No playlist subscriptions yet",
   "粘贴播放列表链接添加订阅，有新内容会自动下载":
     "Paste a playlist URL to subscribe; new items download automatically",
-  // 左栏解析直播间 → 自动同步到直播间列表
   "解析到直播间「{{p0}}」": "Resolved live room \"{{p0}}\"",
-  "正在同步加入直播间列表并检查开播状态…":
-    "Adding to live rooms and checking stream status…",
-  "已加入直播间列表并自动开始录制":
-    "Added to live rooms; recording started automatically",
-  "已加入直播间列表，开播后会自动录制":
-    "Added to live rooms; recording starts automatically when streaming begins",
-  "同步加入直播间列表失败：{{p0}}": "Failed to add to live rooms: {{p0}}",
-  "重试同步": "Retry sync",
-  "已加入直播间列表，自动录制已开始": "Added to live rooms; recording started",
-  "已加入直播间列表，开播后自动录制":
-    "Added to live rooms; recording starts when streaming begins",
-  "直播间已加入列表，将自动录制":
-    "This live room is already in the list and will record automatically",
-  "缺少直播间链接": "Missing live room URL",
+  // 设置页：订阅检查间隔
+  "订阅检查间隔": "Subscription check intervals",
+  "添加订阅未单独填写间隔时使用的默认值（分钟）。修改只影响之后新增的订阅，已有订阅保留各自间隔。":
+    "Default interval (minutes) used when adding a subscription without a custom interval. Changes apply to new subscriptions only; existing ones keep their own intervals.",
+  "直播间": "Live room",
+  "播放列表检查间隔（分钟）": "Playlist check interval (minutes)",
+  "直播间检查间隔（分钟）": "Live room check interval (minutes)",
+  "分钟（默认 60）": "min (default 60)",
+  "分钟（默认 5）": "min (default 5)",
+  "播放列表检查间隔无效": "Invalid playlist check interval",
+  "请输入 1 到 10080 之间的整数分钟":
+    "Enter a whole number of minutes from 1 to 10080",
+  "直播间检查间隔无效": "Invalid live room check interval",
+  "请输入 1 到 1440 之间的整数分钟":
+    "Enter a whole number of minutes from 1 to 1440",
+  "订阅检查间隔已更新": "Subscription check intervals updated",
+  "之后新添加的订阅按新间隔检查；已有订阅保留各自设置的间隔":
+    "New subscriptions will use the new intervals; existing subscriptions keep their configured intervals",
+  // 直播间录制优先级
+  "优先级": "Priority",
+  "录制优先级": "Recording priority",
+  "任务按优先级从高到低领取并发空位，不抢占正在录制的任务":
+    "Tasks claim free concurrency slots by priority (high to low); running recordings are never preempted",
+  "优先级需为 {{p0}} 到 {{p1}} 之间的整数":
+    "Priority must be an integer between {{p0}} and {{p1}}",
+  "优先级已更新": "Priority updated",
+  "优先级更新失败": "Failed to update priority",
 };
 
 export default part;

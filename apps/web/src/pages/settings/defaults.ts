@@ -7,12 +7,13 @@
  */
 export const SETTINGS_DEFAULTS = {
   "ui.theme_mode": "system",
-  "ui.locale": "zh-CN",
   "ui.assets_default_view": "grid",
   "ui.assets_default_sort": "created_at:desc",
   "search.default_engine": "text",
   "collect.default_quality": "best",
   "collect.max_concurrent": "8",
+  "collect.playlist_interval_seconds": "3600",
+  "collect.live_interval_seconds": "300",
   "analysis.thumbnail_enabled": "true",
   "analysis.color_enabled": "true",
   "analysis.embed_enabled": "true",

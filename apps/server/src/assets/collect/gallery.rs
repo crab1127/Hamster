@@ -178,13 +178,33 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     svc.seed_live(&row.id, &row.library_id, row.progress as f32);
 
     let dir_arg = strip_unc_prefix(&task_dir);
-    let args = vec![
+    let mut args = vec![
         "--directory".to_string(),
         dir_arg.to_string_lossy().to_string(),
         "--filename".to_string(),
         "{num:>03}.{extension}".to_string(),
-        row.url.clone(),
     ];
+    // 原站请求头随任务落库：防盗链 / UA 走 `-o headers.*`；
+    // Cookie 单独走按域限定的临时文件（`--cookies`），不进命令行、不带给第三方 CDN。
+    for (name, value) in [
+        ("Referer", row.referer.as_deref()),
+        ("User-Agent", row.user_agent.as_deref()),
+    ] {
+        let Some(trimmed) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        if trimmed.contains('\r') || trimmed.contains('\n') {
+            continue;
+        }
+        args.push("-o".to_string());
+        args.push(format!("headers.{name}={trimmed}"));
+    }
+    let cookie_file = download::TempCookieFile::create(&row.url, row.cookie.as_deref());
+    if let Some(path) = cookie_file.path() {
+        args.push("--cookies".to_string());
+        args.push(path.to_string_lossy().to_string());
+    }
+    args.push(row.url.clone());
 
     tracing::debug!(
         task_id = %row.id,

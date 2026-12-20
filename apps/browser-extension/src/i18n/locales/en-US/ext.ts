@@ -80,6 +80,8 @@ const ext: ResourceNode = {
     savedToLibrary: "Added to library",
     pageTooLong: "Page is too long; captured only the first 30000px",
     shotExists: "The same screenshot is already in the library",
+    shotQueued: "Added screenshot task",
+    taskTimeout: "Task did not finish in time; it may have failed or been removed",
   },
   screenshot: {
     unsupportedEncoding: "Unsupported encoding returned by the screenshot",
@@ -107,6 +109,19 @@ const ext: ResourceNode = {
   clip: {
     noContent: "Could not extract the page content",
     tooShort: "Content is too short to be an article",
+  },
+  tasks: {
+    failed: "Failed",
+    completed: "Done",
+    paused: "Paused",
+    cancelled: "Cancelled",
+  },
+  quickAdd: {
+    add: "Add",
+    aria: "Add to MediaForge",
+    adding: "Adding…",
+    added: "Added",
+    failed: "Failed to add",
   },
   background: {
     missingTabId: "Missing tab ID",

@@ -45,6 +45,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 blake3 = "1"
+base64 = "0.22"
 walkdir = "2"
 # 导入过滤规则（迭代 34）。只要 gitignore 解析与匹配，不要它自带的 walker。
 ignore = { version = "0.4", default-features = false }

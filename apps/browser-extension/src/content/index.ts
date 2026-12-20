@@ -12,8 +12,7 @@ import type {
 } from "@/shared/messages";
 
 /** 统计当前页面里的图片/视频数量。只读 DOM，不注入任何 UI。 */
-function summarizePage(): PageMediaSummary {
-  // currentSrc 非空 = 浏览器已经解析出真实地址（排除用 CSS 背景/懒加载占位的空 img）
+function summarizePage(): PageMediaSummary {  // currentSrc 非空 = 浏览器已经解析出真实地址（排除用 CSS 背景/懒加载占位的空 img）
   const images = Array.from(document.images).filter((img) => img.currentSrc !== "");
 
   return {

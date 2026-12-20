@@ -13,6 +13,10 @@ pub const ENTRY_QUEUED: &str = "queued";
 pub const ENTRY_COMPLETED: &str = "completed";
 pub const ENTRY_FAILED: &str = "failed";
 
+/// 优先级取值范围（数值越大越优先领取队列并发空位；0 = 普通）。
+pub const PRIORITY_MIN: i64 = -100;
+pub const PRIORITY_MAX: i64 = 100;
+
 /// 一条监听目标。
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct WatchTargetRow {
@@ -29,6 +33,8 @@ pub struct WatchTargetRow {
     pub headers_json: Option<String>,
     pub enabled: i64,
     pub interval_seconds: i64,
+    /// 任务领取优先级：越大越优先拿到并发空位（默认 0）。
+    pub priority: i64,
     pub last_checked_at: Option<String>,
     pub last_error: Option<String>,
     pub consecutive_failures: i64,
@@ -50,6 +56,8 @@ pub struct NewWatchTarget {
     pub format_id: Option<String>,
     pub headers_json: Option<String>,
     pub interval_seconds: i64,
+    /// 任务领取优先级：越大越优先拿到并发空位（默认 0）。
+    pub priority: i64,
 }
 
 pub async fn insert_target(db: &Db, input: NewWatchTarget) -> anyhow::Result<WatchTargetRow> {
@@ -59,9 +67,9 @@ pub async fn insert_target(db: &Db, input: NewWatchTarget) -> anyhow::Result<Wat
         sqlx::query(
             "INSERT INTO watch_targets
                  (id, kind, resolver_id, source_url, url_key, canonical_id, title, library_id,
-                  quality_id, format_id, headers_json, enabled, interval_seconds,
+                  quality_id, format_id, headers_json, enabled, interval_seconds, priority,
                   consecutive_failures, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)",
         )
         .bind(&id)
         .bind(&input.kind)
@@ -75,6 +83,7 @@ pub async fn insert_target(db: &Db, input: NewWatchTarget) -> anyhow::Result<Wat
         .bind(&input.format_id)
         .bind(&input.headers_json)
         .bind(input.interval_seconds)
+        .bind(input.priority)
         .bind(&now)
         .bind(&now)
         .execute(&pool)
@@ -148,6 +157,11 @@ pub async fn delete_target(db: &Db, id: &str) -> anyhow::Result<()> {
     let id = id.to_string();
     db.write(move |pool| async move {
         let mut tx = pool.begin().await?;
+        // 任务与订阅解绑但不删任务：已排队/进行中的任务照常跑，只是不再继承该订阅的优先级。
+        sqlx::query("UPDATE download_tasks SET watch_target_id = NULL WHERE watch_target_id = ?")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM watch_entries WHERE watch_target_id = ?")
             .bind(&id)
             .execute(&mut *tx)
@@ -167,6 +181,21 @@ pub async fn set_enabled(db: &Db, id: &str, enabled: bool) -> anyhow::Result<()>
     db.write(move |pool| async move {
         sqlx::query("UPDATE watch_targets SET enabled = ?, updated_at = ? WHERE id = ?")
             .bind(if enabled { 1 } else { 0 })
+            .bind(now)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 修改目标的领取优先级（越大越优先）；调用方负责范围校验。
+pub async fn set_priority(db: &Db, id: &str, priority: i64) -> anyhow::Result<()> {
+    let (id, now) = (id.to_string(), now_rfc3339());
+    db.write(move |pool| async move {
+        sqlx::query("UPDATE watch_targets SET priority = ?, updated_at = ? WHERE id = ?")
+            .bind(priority)
             .bind(now)
             .bind(id)
             .execute(&pool)
@@ -546,6 +575,7 @@ mod tests {
             format_id: None,
             headers_json: None,
             interval_seconds: 1800,
+            priority: 0,
         }
     }
 
@@ -615,6 +645,11 @@ mod tests {
 
         set_enabled(&db, &target.id, false).await.unwrap();
         assert_eq!(get_target(&db, &target.id).await.unwrap().unwrap().enabled, 0);
+
+        set_priority(&db, &target.id, 10).await.unwrap();
+        assert_eq!(get_target(&db, &target.id).await.unwrap().unwrap().priority, 10);
+        set_priority(&db, &target.id, -5).await.unwrap();
+        assert_eq!(get_target(&db, &target.id).await.unwrap().unwrap().priority, -5);
 
         let row = finish_check(&db, &target.id, Some("上游 403")).await.unwrap().unwrap();
         assert_eq!(row.consecutive_failures, 1);

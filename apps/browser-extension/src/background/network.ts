@@ -189,6 +189,29 @@ export function getRequestHeaders(url: string): RequestHeaders | null {
   return headers;
 }
 
+/**
+ * 按 URL 直接读浏览器 Cookie 罐，拼成 `Cookie` 请求头。
+ *
+ * `webRequest` 缓存是「观察到请求才有」：扩展重载前就加载好的资源、命中 HTTP 缓存的
+ * 资源、worker 当时在休眠的请求都抓不到。这里用 `chrome.cookies.getAll` 兜底，
+ * 顺带覆盖 HttpOnly Cookie。读不到 / 权限不可用时返回 null，不影响主流程。
+ */
+export async function readCookieHeader(url: string): Promise<string | null> {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    const cookies = await chrome.cookies.getAll({ url: parsed.href });
+    if (cookies.length === 0) {
+      return null;
+    }
+    return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+  } catch {
+    return null;
+  }
+}
+
 function recordOf(tabId: number): TabNetwork {
   let record = records.get(tabId);
   if (record === undefined) {

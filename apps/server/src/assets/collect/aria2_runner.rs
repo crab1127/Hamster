@@ -65,7 +65,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         None => (
             Aria2Mode::Direct,
             row.url.clone(),
-            probe_remote(&row.url, &[])
+            probe_remote(&row.url, &probe_headers(row))
                 .await
                 .and_then(|probe| probe.content_length),
         ),
@@ -94,6 +94,12 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         .filter(|value| !value.is_empty())
     {
         args.push(format!("--user-agent={user_agent}"));
+    }
+    // Cookie 走 Netscape 临时文件 + `--load-cookies`：不再拼 `--header=Cookie:`，
+    // 避免出现在进程命令行、也避免被 aria2 带给任意重定向目标。
+    let cookie_file = download::TempCookieFile::create(&row.url, row.cookie.as_deref());
+    if let Some(path) = cookie_file.path() {
+        args.push(format!("--load-cookies={}", path.to_string_lossy()));
     }
 
     let control = svc.control_for(&row.id);
@@ -219,6 +225,24 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
                 .await;
         }
     }
+}
+
+/// 探测请求头：与下载实际带的保持同一份（Referer / Cookie / User-Agent）。
+fn probe_headers(row: &task::TaskRow) -> Vec<(String, String)> {
+    [
+        ("Referer", row.referer.as_deref()),
+        ("Cookie", row.cookie.as_deref()),
+        ("User-Agent", row.user_agent.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| {
+        let value = value?.trim();
+        if value.is_empty() || value.contains('\r') || value.contains('\n') {
+            return None;
+        }
+        Some((name.to_string(), value.to_string()))
+    })
+    .collect()
 }
 
 /// 种子下载完成：列出所有成品文件逐个入库；单文件时按用户指定的文件名改名。
@@ -428,7 +452,18 @@ async fn probe_remote_validated(
         let parsed = reqwest::Url::parse(&current).ok()?;
         current = parsed.to_string();
 
-        let head = send_probe(&client, reqwest::Method::HEAD, &current, headers, false).await;
+        // Cookie 只在同一站点作用域内发送：跳到第三方 CDN 时不再带原站 Cookie。
+        let hop_headers: Vec<(String, String)> = if download::same_cookie_scope(url, &current) {
+            headers.to_vec()
+        } else {
+            headers
+                .iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("cookie"))
+                .cloned()
+                .collect()
+        };
+
+        let head = send_probe(&client, reqwest::Method::HEAD, &current, &hop_headers, false).await;
         let response = match head {
             Ok(response) if response.status().is_redirection() => {
                 current = redirect_target(&parsed, &response)?;
@@ -436,7 +471,7 @@ async fn probe_remote_validated(
             }
             Ok(response) if response.status().is_success() => response,
             Ok(response) if matches!(response.status().as_u16(), 403 | 405 | 501) => {
-                match send_probe(&client, reqwest::Method::GET, &current, headers, true).await {
+                match send_probe(&client, reqwest::Method::GET, &current, &hop_headers, true).await {
                     Ok(response) if response.status().is_redirection() => {
                         current = redirect_target(&parsed, &response)?;
                         continue;
@@ -453,7 +488,7 @@ async fn probe_remote_validated(
             }
             Ok(response) => response,
             Err(_) => {
-                match send_probe(&client, reqwest::Method::GET, &current, headers, true).await {
+                match send_probe(&client, reqwest::Method::GET, &current, &hop_headers, true).await {
                     Ok(response) if response.status().is_redirection() => {
                         current = redirect_target(&parsed, &response)?;
                         continue;

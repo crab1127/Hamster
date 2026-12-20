@@ -18,9 +18,13 @@ pub const ENGINE_ARIA2: &str = "aria2";
 pub const ENGINE_GALLERYDL: &str = "gallerydl";
 /// 小文件 / 无 aria2 时的同步 HTTP 直链。
 pub const ENGINE_HTTP: &str = "http";
+/// 截图任务：PNG 已由建任务时落盘，runner 只需入库。
+pub const ENGINE_SCREENSHOT: &str = "screenshot";
 
 /// 种子任务存放在任务目录里的文件名（相对 `downloads/{task_id}/`）。
 pub const TORRENT_SOURCE_NAME: &str = "source.torrent";
+/// 截图任务存放在任务目录里的文件名（相对 `downloads/{task_id}/`）。
+pub const SCREENSHOT_SOURCE_NAME: &str = "screenshot.png";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TaskRow {
@@ -37,6 +41,8 @@ pub struct TaskRow {
     /// 创建时带过来的防盗链头，随任务持久化，重启后重试仍可用。
     pub referer: Option<String>,
     pub user_agent: Option<String>,
+    /// 原站 Cookie；同样只落这里，不进 DTO / 日志。
+    pub cookie: Option<String>,
     pub title: Option<String>,
     pub uploader: Option<String>,
     pub duration_ms: Option<i64>,
@@ -63,6 +69,8 @@ pub struct TaskRow {
     pub source_path: Option<String>,
     /// 种子任务：选中文件序号（逗号分隔，1 起）。
     pub select_files: Option<String>,
+    /// 截图任务：`page` / `region`。
+    pub shot_kind: Option<String>,
     pub state: String,
     pub progress: f64,
     pub bytes_downloaded: i64,
@@ -90,6 +98,7 @@ pub struct NewTask {
     pub url_key: String,
     pub referer: Option<String>,
     pub user_agent: Option<String>,
+    pub cookie: Option<String>,
     pub title: Option<String>,
     pub uploader: Option<String>,
     pub duration_ms: Option<i64>,
@@ -105,6 +114,7 @@ pub struct NewTask {
     pub extension: Option<String>,
     pub source_path: Option<String>,
     pub select_files: Option<String>,
+    pub shot_kind: Option<String>,
 }
 
 pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
@@ -113,11 +123,11 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         sqlx::query(
             "INSERT INTO download_tasks
                  (id, library_id, kind, source, provider, video_id, url, url_key, referer,
-                  user_agent, title, uploader, duration_ms, thumbnail_url, quality, format_id,
-                  engine, file_name, file_type, extension, source_path, select_files,
+                  user_agent, cookie, title, uploader, duration_ms, thumbnail_url, quality, format_id,
+                  engine, file_name, file_type, extension, source_path, select_files, shot_kind,
                   resolver_id, quality_id, resolver_options_json,
                   state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         )
         .bind(&task.id)
         .bind(&task.library_id)
@@ -129,6 +139,7 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         .bind(&task.url_key)
         .bind(&task.referer)
         .bind(&task.user_agent)
+        .bind(&task.cookie)
         .bind(&task.title)
         .bind(&task.uploader)
         .bind(task.duration_ms)
@@ -141,6 +152,7 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         .bind(&task.extension)
         .bind(&task.source_path)
         .bind(&task.select_files)
+        .bind(&task.shot_kind)
         .bind(&task.resolver_id)
         .bind(&task.quality_id)
         .bind(&task.resolver_options_json)
@@ -217,15 +229,23 @@ pub async fn get(db: &Db, id: &str) -> anyhow::Result<Option<TaskRow>> {
     Ok(row)
 }
 
-/// 取最早排队的任务并**原子地**转成 `preparing`。
+/// 取下一个排队任务并**原子地**转成 `preparing`。
+///
+/// 领取顺序：先按来源订阅的优先级（`watch_targets.priority`，越大越优先），
+/// 同优先级按创建时间先进先出；没有关联订阅的任务（手动下载等）按 0 处理。
+/// 已禁用的订阅（`enabled = 0`）同样按 0 处理，「暂停」= 让路，不占优先权。
+/// 优先级只影响「谁先拿到下一个并发空位」，不会抢占已在执行的任务。
 ///
 /// 返回 `None` 表示队列空了。`Db::write` 是串行写，条件更新再兜一层，
 /// 保证同一个任务不会被两个调度循环同时领走。
 pub async fn claim_next_queued(db: &Db) -> anyhow::Result<Option<TaskRow>> {
     db.write(|pool| async move {
         let candidate = sqlx::query_as::<_, TaskRow>(
-            "SELECT * FROM download_tasks WHERE state = 'queued'
-             ORDER BY created_at ASC LIMIT 1",
+            "SELECT t.* FROM download_tasks t
+             LEFT JOIN watch_targets w ON w.id = t.watch_target_id
+             WHERE t.state = 'queued'
+             ORDER BY CASE WHEN w.enabled = 1 THEN w.priority ELSE 0 END DESC, t.created_at ASC
+             LIMIT 1",
         )
         .fetch_optional(&pool)
         .await?;
@@ -260,10 +280,14 @@ pub async fn claim_next_queued(db: &Db) -> anyhow::Result<Option<TaskRow>> {
 }
 
 /// 只改状态（可同时清错误）。不动进度。
+///
+/// 进入 `completed` / `cancelled` 时顺手清空 `cookie`：任务已结束且不能再继续
+/// （`failed` 还可以 `requeue` 重试，所以失败保留）。Cookie 不留在库里当长期明文。
 pub async fn set_state(db: &Db, id: &str, state: &str, clear_error: bool) -> anyhow::Result<()> {
     let id = id.to_string();
     let state = state.to_string();
     let finished = matches!(state.as_str(), STATE_COMPLETED | STATE_FAILED | STATE_CANCELLED);
+    let clear_cookie = matches!(state.as_str(), STATE_COMPLETED | STATE_CANCELLED);
     db.write(move |pool| async move {
         let now = now_rfc3339();
         let sql = match (clear_error, finished) {
@@ -292,6 +316,12 @@ pub async fn set_state(db: &Db, id: &str, state: &str, clear_error: bool) -> any
             query = query.bind(&now);
         }
         query.bind(&id).execute(&pool).await?;
+        if clear_cookie {
+            sqlx::query("UPDATE download_tasks SET cookie = NULL WHERE id = ?")
+                .bind(&id)
+                .execute(&pool)
+                .await?;
+        }
         Ok(())
     })
     .await
@@ -319,6 +349,7 @@ pub async fn fail(db: &Db, id: &str, message: &str) -> anyhow::Result<()> {
 }
 
 /// 完成：写最终路径与入库后的素材 id。`note` 用于「下载成功但没入库」这类情况。
+/// 完成即清空 `cookie`（不再需要，也不留长期明文）。
 pub async fn complete(
     db: &Db,
     id: &str,
@@ -335,7 +366,7 @@ pub async fn complete(
         sqlx::query(
             "UPDATE download_tasks
              SET state = 'completed', progress = 1.0, file_path = ?, asset_id = ?,
-                 error_message = ?, updated_at = ?, finished_at = ?
+                 error_message = ?, cookie = NULL, updated_at = ?, finished_at = ?
              WHERE id = ?",
         )
         .bind(&file_path)
@@ -532,6 +563,7 @@ mod tests {
             url_key: download::stable_url_key(url),
             referer: None,
             user_agent: None,
+            cookie: None,
             title: None,
             uploader: None,
             duration_ms: None,
@@ -547,6 +579,7 @@ mod tests {
             extension: None,
             source_path: None,
             select_files: None,
+            shot_kind: None,
             state: STATE_QUEUED.into(),
             progress: 0.0,
             bytes_downloaded: 0,
@@ -597,5 +630,147 @@ mod tests {
         assert!(select_files(&task).is_empty());
         task.select_files = Some("3,1,2".into());
         assert_eq!(select_files(&task), vec![3, 1, 2]);
+    }
+
+    fn queued_task(id: &str, url: &str) -> NewTask {
+        NewTask {
+            id: id.into(),
+            library_id: "lib1".into(),
+            kind: "ytdlp".into(),
+            source: "url".into(),
+            provider: None,
+            video_id: None,
+            url: url.into(),
+            url_key: download::stable_url_key(url),
+            referer: None,
+            user_agent: None,
+            cookie: None,
+            title: Some(format!("任务 {id}")),
+            uploader: None,
+            duration_ms: None,
+            thumbnail_url: None,
+            quality: "best".into(),
+            format_id: None,
+            resolver_id: "ytdlp".into(),
+            quality_id: None,
+            resolver_options_json: None,
+            engine: ENGINE_YTDLP.into(),
+            file_name: None,
+            file_type: None,
+            extension: None,
+            source_path: None,
+            select_files: None,
+            shot_kind: None,
+        }
+    }
+
+    fn live_target(url: &str) -> crate::assets::collect::watch::NewWatchTarget {
+        crate::assets::collect::watch::NewWatchTarget {
+            kind: crate::assets::collect::watch::KIND_LIVE.to_string(),
+            resolver_id: "ytdlp".to_string(),
+            source_url: url.to_string(),
+            url_key: download::stable_url_key(url),
+            canonical_id: String::new(),
+            title: Some("直播间".to_string()),
+            library_id: "lib1".to_string(),
+            quality_id: None,
+            format_id: None,
+            headers_json: None,
+            interval_seconds: 300,
+            priority: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn claim_orders_by_watch_priority_then_created_at() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect_global(&dir.path().join("global.db"))
+            .await
+            .expect("global connect");
+
+        let watch = crate::assets::collect::watch::insert_target;
+        let normal = watch(&db, live_target("https://live.bilibili.com/1"))
+            .await
+            .expect("insert normal target");
+        let high = watch(&db, live_target("https://live.bilibili.com/2"))
+            .await
+            .expect("insert high target");
+        crate::assets::collect::watch::set_priority(&db, &high.id, 10)
+            .await
+            .expect("set priority");
+
+        // 无关联订阅的手动任务：按优先级 0 处理，且创建最早。
+        let manual = insert(&db, queued_task("manual", "https://cdn.example.com/a.mp4"))
+            .await
+            .expect("insert manual");
+        // 普通优先级直播任务：早于高优先级任务创建。
+        let normal_task = insert(
+            &db,
+            queued_task("normal", "https://www.bilibili.com/video/BV1normal"),
+        )
+        .await
+        .expect("insert normal task");
+        crate::assets::collect::watch::link_task(&db, &normal_task.id, &normal.id, "live:normal")
+            .await
+            .expect("link normal");
+        // 高优先级直播任务：最晚创建，仍应最先被领取。
+        let high_task = insert(
+            &db,
+            queued_task("high", "https://www.bilibili.com/video/BV1high"),
+        )
+        .await
+        .expect("insert high task");
+        crate::assets::collect::watch::link_task(&db, &high_task.id, &high.id, "live:high")
+            .await
+            .expect("link high");
+        // 已禁用的订阅：优先级再高也按 0 处理（暂停 = 让路）。
+        let disabled = watch(&db, live_target("https://live.bilibili.com/3"))
+            .await
+            .expect("insert disabled target");
+        crate::assets::collect::watch::set_priority(&db, &disabled.id, 50)
+            .await
+            .expect("set disabled priority");
+        crate::assets::collect::watch::set_enabled(&db, &disabled.id, false)
+            .await
+            .expect("disable target");
+        let disabled_task = insert(
+            &db,
+            queued_task("disabled", "https://www.bilibili.com/video/BV1disabled"),
+        )
+        .await
+        .expect("insert disabled task");
+        crate::assets::collect::watch::link_task(
+            &db,
+            &disabled_task.id,
+            &disabled.id,
+            "live:disabled",
+        )
+        .await
+        .expect("link disabled");
+
+        // 显式错开创建时间，确保 FIFO 顺序为 manual → normal → disabled。
+        for (id, at) in [
+            (&manual.id, "2026-01-01T00:00:00Z"),
+            (&normal_task.id, "2026-01-01T00:01:00Z"),
+            (&high_task.id, "2026-01-01T00:02:00Z"),
+            (&disabled_task.id, "2026-01-01T00:03:00Z"),
+        ] {
+            sqlx::query("UPDATE download_tasks SET created_at = ? WHERE id = ?")
+                .bind(at)
+                .bind(id)
+                .execute(db.pool())
+                .await
+                .expect("set created_at");
+        }
+
+        let first = claim_next_queued(&db).await.expect("claim").expect("task");
+        assert_eq!(first.id, high_task.id, "高优先级订阅的任务先领取");
+        let second = claim_next_queued(&db).await.expect("claim").expect("task");
+        assert_eq!(second.id, manual.id, "无订阅任务按 0，比普通订阅任务创建更早则先领");
+        let third = claim_next_queued(&db).await.expect("claim").expect("task");
+        assert_eq!(third.id, normal_task.id);
+        let fourth = claim_next_queued(&db).await.expect("claim").expect("task");
+        assert_eq!(fourth.id, disabled_task.id, "禁用订阅按 0 处理且最后创建，排在最后");
+        assert!(claim_next_queued(&db).await.expect("claim").is_none());
     }
 }

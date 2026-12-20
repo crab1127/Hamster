@@ -187,14 +187,52 @@ pub fn validate_format_id(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// 追加透传的请求头。
+///
+/// Cookie 不在这里走 `--add-header`：那会把原站 Cookie 带到进程的所有请求上
+/// （包括重定向到第三方 CDN 的请求），也会出现在进程命令行里。Cookie 一律由调用方
+/// 写临时文件后通过 `--cookies` 传入（见 [`crate::cookies`]），这里跳过。
+fn push_extra_headers(args: &mut Vec<String>, extra_headers: &[(String, String)]) {
+    for (name, value) in extra_headers {
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty()
+            || value.is_empty()
+            || value.contains('\r')
+            || value.contains('\n')
+            || name.eq_ignore_ascii_case("cookie")
+        {
+            continue;
+        }
+        args.push("--add-header".to_string());
+        args.push(format!("{name}:{value}"));
+    }
+}
+
+fn push_cookie_file(args: &mut Vec<String>, cookie_file: Option<&std::path::Path>) {
+    if let Some(path) = cookie_file {
+        args.push("--cookies".to_string());
+        args.push(path.to_string_lossy().to_string());
+    }
+}
+
 /// 链接解析参数（迭代 23 / D-079）。
 ///
 /// `-J`（`--dump-single-json`）只解析不下载；`--no-playlist` 保证一个链接只回一个条目——
 /// 合集链接会解析第一个视频，而不是把几百条都拉一遍（那样一次要几十秒）。
 ///
-/// `extra_headers` 是扩展透传来的原站请求头（Cookie / Referer / UA），**必须已经洗过**
-/// CR/LF 与长度：这里只负责拼参数，不做安全校验（那是 server 层 `safe_header` 的事）。
+/// `extra_headers` 是扩展透传来的原站请求头（Referer / UA 等），**必须已经洗过**
+/// CR/LF 与长度；Cookie 不进 `extra_headers`，改用 `cookie_file`（Netscape 格式）按域限定。
 pub fn probe_args(url: &str, extra_headers: &[(String, String)]) -> Vec<String> {
+    probe_args_with_cookie(url, extra_headers, None)
+}
+
+/// 在 [`probe_args`] 基础上带上按域限定的 Cookie 文件。
+pub fn probe_args_with_cookie(
+    url: &str,
+    extra_headers: &[(String, String)],
+    cookie_file: Option<&std::path::Path>,
+) -> Vec<String> {
     let mut args = vec![
         "--dump-single-json".to_string(),
         "--no-playlist".to_string(),
@@ -213,10 +251,8 @@ pub fn probe_args(url: &str, extra_headers: &[(String, String)]) -> Vec<String> 
         args.push("--add-header".to_string());
         args.push(format!("Referer:{BILIBILI_REFERER}"));
     }
-    for (name, value) in extra_headers {
-        args.push("--add-header".to_string());
-        args.push(format!("{name}:{value}"));
-    }
+    push_extra_headers(&mut args, extra_headers);
+    push_cookie_file(&mut args, cookie_file);
     args.push(url.to_string());
     args
 }
@@ -227,6 +263,15 @@ pub fn probe_args(url: &str, extra_headers: &[(String, String)]) -> Vec<String> 
 /// 订阅只需要「有哪些新条目」，真正的格式选择留给入队时的 probe。
 /// 输出是每行一个 JSON（`--dump-json`），用 [`parse_search_json`] 逐行解析。
 pub fn flat_playlist_args(url: &str, extra_headers: &[(String, String)]) -> Vec<String> {
+    flat_playlist_args_with_cookie(url, extra_headers, None)
+}
+
+/// 在 [`flat_playlist_args`] 基础上带上按域限定的 Cookie 文件。
+pub fn flat_playlist_args_with_cookie(
+    url: &str,
+    extra_headers: &[(String, String)],
+    cookie_file: Option<&std::path::Path>,
+) -> Vec<String> {
     let mut args = vec![
         "--flat-playlist".to_string(),
         "--dump-json".to_string(),
@@ -244,10 +289,8 @@ pub fn flat_playlist_args(url: &str, extra_headers: &[(String, String)]) -> Vec<
         args.push("--add-header".to_string());
         args.push(format!("Referer:{BILIBILI_REFERER}"));
     }
-    for (name, value) in extra_headers {
-        args.push("--add-header".to_string());
-        args.push(format!("{name}:{value}"));
-    }
+    push_extra_headers(&mut args, extra_headers);
+    push_cookie_file(&mut args, cookie_file);
     args.push(url.to_string());
     args
 }
@@ -305,6 +348,35 @@ pub fn download_args(
     // 用户自定义输出模板（相对文件名）；缺省用标题模板。
     output_template: Option<&str>,
 ) -> Vec<String> {
+    download_args_with_headers(
+        url,
+        quality,
+        output_dir,
+        ffmpeg_dir,
+        subtitle_dir,
+        format_id,
+        output_template,
+        &[],
+        None,
+    )
+}
+
+/// 在 [`download_args`] 基础上把原站请求头（Referer / UA 等）透传给 yt-dlp。
+///
+/// `extra_headers` 必须已经洗过（无 CR/LF、长度受限），否则会变成 `--add-header` 参数注入。
+/// Cookie 不进 `extra_headers`：调用方用 [`crate::TempCookieFile`] 生成按域限定的文件，
+/// 通过 `cookie_file` 传给 `--cookies`。
+pub fn download_args_with_headers(
+    url: &str,
+    quality: Quality,
+    output_dir: &std::path::Path,
+    ffmpeg_dir: Option<&std::path::Path>,
+    subtitle_dir: Option<&std::path::Path>,
+    format_id: Option<&str>,
+    output_template: Option<&str>,
+    extra_headers: &[(String, String)],
+    cookie_file: Option<&std::path::Path>,
+) -> Vec<String> {
     // 选择器后面仍挂 `/bv*+ba/b` 兜底：probe 时能下的格式，到下载时可能已经过期
     // （B 站链接有签名有效期），宁可降档下成功，也不要直接失败。
     let selector = match format_id {
@@ -348,6 +420,8 @@ pub fn download_args(
         args.push("--add-header".to_string());
         args.push(format!("Referer:{BILIBILI_REFERER}"));
     }
+    push_extra_headers(&mut args, extra_headers);
+    push_cookie_file(&mut args, cookie_file);
 
     if quality.extracts_audio() {
         args.push("--extract-audio".to_string());
@@ -893,16 +967,25 @@ mod tests {
 
     #[test]
     fn flat_playlist_args_uses_flat_dump_and_keeps_headers() {
-        let args = flat_playlist_args(
+        let cookie_file = std::path::Path::new("C:/tmp/cookies.txt");
+        let args = flat_playlist_args_with_cookie(
             "https://space.bilibili.com/123/channel/seriesdetail?sid=1",
-            &[("Cookie".to_string(), "SESSDATA=x".to_string())],
+            &[
+                ("Cookie".to_string(), "SESSDATA=x".to_string()),
+                ("Referer".to_string(), "https://space.bilibili.com/".to_string()),
+            ],
+            Some(cookie_file),
         );
         assert!(args.iter().any(|a| a == "--flat-playlist"));
         assert!(args.iter().any(|a| a == "--dump-json"));
         assert!(!args.iter().any(|a| a == "--dump-single-json"));
         assert!(!args.iter().any(|a| a == "--no-playlist"), "订阅要枚举整表，不能 no-playlist");
-        assert!(args.windows(2).any(|w| w[0] == "--add-header" && w[1] == "Cookie:SESSDATA=x"));
-        assert!(args.windows(2).any(|w| w[0] == "--add-header" && w[1].starts_with("Referer:")));
+        assert!(
+            args.windows(2).any(|w| w[0] == "--cookies" && w[1] == "C:/tmp/cookies.txt"),
+            "Cookie 走按域限定的文件，不走 --add-header"
+        );
+        assert!(!args.iter().any(|a| a.starts_with("Cookie:")), "Cookie 不能进命令行参数");
+        assert!(args.windows(2).any(|w| w[0] == "--add-header" && w[1] == "Referer:https://space.bilibili.com/"));
         assert_eq!(args.last().unwrap(), "https://space.bilibili.com/123/channel/seriesdetail?sid=1");
     }
 
@@ -1151,17 +1234,19 @@ mod tests {
             .any(|w| w[0] == "--add-header" && w[1].starts_with("Referer:https://www.bilibili.com")));
         assert_eq!(args.last().unwrap(), "https://www.bilibili.com/video/BV1");
 
-        let with_cookie = probe_args(
+        let with_cookie = probe_args_with_cookie(
             "https://example.com/v",
             &[("Cookie".to_string(), "a=1".to_string())],
+            Some(std::path::Path::new("C:/tmp/cookies.txt")),
         );
         assert!(with_cookie
             .windows(2)
-            .any(|w| w[0] == "--add-header" && w[1] == "Cookie:a=1"));
-        // 非 B 站不带 Referer，只带 UA 与我们给的 Cookie
+            .any(|w| w[0] == "--cookies" && w[1] == "C:/tmp/cookies.txt"));
+        assert!(!with_cookie.iter().any(|a| a.starts_with("Cookie:")), "Cookie 不能进命令行参数");
+        // 非 B 站不带 Referer，只带 UA 与 Cookie 文件
         assert_eq!(
             with_cookie.iter().filter(|a| *a == "--add-header").count(),
-            2
+            1
         );
     }
 
@@ -1247,6 +1332,31 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|w| w[0] == "-f" && w[1] == "137+ba/bv*+ba/b"));
+    }
+
+    #[test]
+    fn download_args_with_headers_uses_cookie_file_not_header() {
+        let args = download_args_with_headers(
+            "https://example.com/v",
+            Quality::Best,
+            std::path::Path::new("C:/tmp/dl"),
+            None,
+            None,
+            None,
+            None,
+            &[
+                ("Cookie".to_string(), "SESSDATA=secret".to_string()),
+                ("Referer".to_string(), "https://example.com/page".to_string()),
+            ],
+            Some(std::path::Path::new("C:/tmp/cookies.txt")),
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--cookies" && w[1] == "C:/tmp/cookies.txt"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--add-header" && w[1] == "Referer:https://example.com/page"));
+        assert!(!args.iter().any(|a| a.contains("SESSDATA")), "Cookie 不能出现在命令行");
     }
 
     #[test]

@@ -50,3 +50,31 @@ export async function pushRecent(item: RecentItem): Promise<void> {
 export function recentKey(url: string, kind: RecentItem["kind"]): string {
   return `${kind}|${url}`;
 }
+
+/**
+ * 更新已有条目的状态 / 详情（后台轮询任务终态时用）。
+ *
+ * 只改仍处于 `collecting` 的条目：已经被侧栏 / 其他路径回填成 done / error 的不覆盖。
+ */
+export async function settleRecent(
+  key: string,
+  status: RecentItem["status"],
+  detail: string,
+): Promise<void> {
+  try {
+    const current = await read();
+    let changed = false;
+    const next = current.map((entry) => {
+      if (entry.key !== key || entry.status !== "collecting") {
+        return entry;
+      }
+      changed = true;
+      return { ...entry, status, detail, at: Date.now() };
+    });
+    if (changed) {
+      await chrome.storage.local.set({ [STORAGE_KEY]: next });
+    }
+  } catch {
+    // 反馈记录写失败不影响主流程。
+  }
+}

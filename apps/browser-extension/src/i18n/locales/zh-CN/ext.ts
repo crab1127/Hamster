@@ -74,6 +74,8 @@ const ext: ResourceNode = {
     savedToLibrary: "已存入素材库",
     pageTooLong: "页面过长，只截了前 30000px",
     shotExists: "库里已有同一张截图",
+    shotQueued: "已加入截图任务",
+    taskTimeout: "任务长时间未完成，可能已失败或被删除",
   },
   screenshot: {
     unsupportedEncoding: "截图返回的编码不受支持",
@@ -99,6 +101,19 @@ const ext: ResourceNode = {
   clip: {
     noContent: "没能提取出正文",
     tooShort: "正文太短，不像一篇文章",
+  },
+  tasks: {
+    failed: "失败",
+    completed: "完成",
+    paused: "已暂停",
+    cancelled: "已取消",
+  },
+  quickAdd: {
+    add: "添加",
+    aria: "添加到 MediaForge",
+    adding: "添加中…",
+    added: "已添加",
+    failed: "添加失败",
   },
   background: {
     missingTabId: "缺少标签页 ID",

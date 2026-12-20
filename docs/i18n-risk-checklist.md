@@ -8,8 +8,26 @@
 
 ## 0. 一句话结论
 
-英文覆盖目前依赖三层彼此独立的东西：**语义命名空间**（`app` / `settings` / `panel` / `ext`）+ **以中文原文为 key 的扁平词典**（`auto-*.ts`，共 1168 条）+ **扩展 manifest 的 `_locales`**。
-zh-CN 能"天然正确"（找不到 key 就原样返回中文），所以**只测中文永远测不出漏翻**；测试必须以英文模式为主，并覆盖下面的 P0。
+英文覆盖目前依赖三层彼此独立的东西：**语义命名空间**（`app` / `settings` / `panel` / `ext`）+ **以中文原文为 key 的扁平词典**（`auto-*.ts`，现约 1266 条）+ **扩展 manifest 的 `_locales`**。
+zh-CN 能"天然正确"（找不到 key 就原样返回中文），所以**只测中文永远测不出漏翻**；测试必须以英文模式为主。
+
+## 0.1 状态总览（2026-12-20 更新）
+
+> 下方 §1–§2 是编写时的原始清单，保留作背景；**实际是否已修以本表为准**。
+
+| 项 | 状态 | 说明 |
+| --- | --- | --- |
+| P0-1 manifest 缺 `default_locale` | ✅ 已修 | `manifest.config.ts:54` 已声明 `default_locale: "zh_CN"` |
+| P0-2 英文残留中文标点（拆句） | ✅ 已修 | 改为整句 key + `{{p0}}` 占位符（如 `"从库中移除「{{p0}}」？"`） |
+| P0-3 英文词典空值条目 | ✅ 已修 | `auto-*.ts` 已无空值条目；校验脚本会阻止复发 |
+| P0-4 服务端文案直出 | ✅ 已修 | 任务引擎改按 `engine_code` 本地化；`item.detail` 仅用于搜索匹配、不渲染 |
+| P1 §2.3 reload 与 LocaleRefresh 重叠 | ✅ 已收口 | 删除 `LocaleRefresh`，只保留 `window.location.reload()` |
+| P1 §2.4 `ui.locale` 幽灵配置 | ✅ 已收口 | 删除服务端 key / 默认值 / PATCH 与前端写入，语言只存 localStorage |
+| P1 §2.7 `preferredBrowserLocale` 重复 | ⬜ 未修 | `i18n/index.ts` 与 `i18n/core.ts` 仍各一份，改一处易漏另一处 |
+| P1 §2.6 英文复数 `1 items` | ⬜ 未修 | `"{{p0}} 个": "{{p0}} items"`，需产品确认是否可接受无复数 |
+| §4 防腐化校验脚本 | ✅ 已落地 | `scripts/check-i18n.mjs`（key/占位符/值/manifest），已挂 `pnpm check:i18n` 与 CI |
+
+未修的两项保留在 §2 作为 Code Review 检查项，不阻塞当前上线。
 
 ---
 

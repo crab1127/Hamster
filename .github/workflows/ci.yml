@@ -11,17 +11,41 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust · server
+    name: Rust · 逻辑 crate（check / test）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # 只校验 server（含 api-contract 依赖），不拉 desktop/tauri 的系统 GUI 依赖。
-      - name: cargo check
-        run: cargo check -p server
-      - name: cargo test
-        run: cargo test -p server --lib
+      # server 含 api-contract 依赖；其余纯逻辑 crate 不依赖 Tauri 系统库。
+      # desktop 在单独 job 安装 GTK/WebKit 后校验，避免这里因缺系统库失败。
+      - name: cargo check（workspace，排除 desktop）
+        run: cargo check --workspace --exclude desktop
+      - name: cargo test（逻辑 crate）
+        run: cargo test --workspace --exclude desktop --lib
+
+  rust-desktop:
+    name: Rust · desktop（Tauri 壳）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 安装 Tauri 系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+      - name: cargo check -p desktop
+        run: cargo check -p desktop
 
   web:
     name: Web · 类型检查 / 构建 / lint
@@ -43,3 +67,24 @@ jobs:
         run: pnpm --filter web build
       - name: lint
         run: pnpm --filter web lint
+      - name: build · browser-extension
+        run: pnpm --filter browser-extension build
+
+  guards:
+    name: 守卫 · i18n / 契约一致性
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: install
+        run: pnpm install --frozen-lockfile
+      - name: check i18n parity
+        run: pnpm check:i18n
+      - name: check API contract
+        run: pnpm check:contract

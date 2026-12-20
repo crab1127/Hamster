@@ -10,11 +10,13 @@ import {
 } from "react";
 import {
   classifyDropUrl,
+  currentCookie,
   emit,
   fileNameFromUrl,
   probeTaskRequest,
+  readDroppedTarget,
   readDroppedText,
-  readDroppedUrl,
+  withPageCookie,
 } from "./bridge";
 import { extractClip } from "./clip";
 import {
@@ -210,6 +212,7 @@ export function App({ label }: AppProps) {
         label,
         url,
         pageUrl,
+        cookie: currentCookie(),
       });
     },
     [label, pageUrl],
@@ -422,9 +425,10 @@ export function App({ label }: AppProps) {
           depth.n = 0;
           setOver(false);
           if (!e.dataTransfer) return;
-          const url = readDroppedUrl(e.dataTransfer);
-          if (url) {
-            const kind = classifyDropUrl(url);
+          const dropped = readDroppedTarget(e.dataTransfer);
+          if (dropped) {
+            const url = dropped.url;
+            const kind = dropped.fromImage ? "image" : classifyDropUrl(url);
             if (kind === "stream" || kind === "magnet" || kind === "torrent") {
               showToast(
                 false,
@@ -450,6 +454,7 @@ export function App({ label }: AppProps) {
                     url,
                     referer: pageUrl || undefined,
                     file_name: fileNameFromUrl(url),
+                    cookie: currentCookie(),
                   },
                 },
               });
@@ -551,6 +556,7 @@ export function App({ label }: AppProps) {
             url: item.url,
             referer: item.pageUrl || pageUrl || undefined,
             file_name: item.name || undefined,
+            cookie: currentCookie(),
           },
         },
       });
@@ -584,10 +590,33 @@ export function App({ label }: AppProps) {
       emit("sniff-ingest-request", {
         label,
         url: entry.url,
-        request,
+        request: withPageCookie(request, currentCookie()),
       });
     },
     [label, pageUrl, showToast],
+  );
+
+  const ingestDirect = useCallback(
+    (url: string, itemLabel: string) => {
+      setStatus((prev) => ({
+        ...prev,
+        [url]: { phase: "running" },
+      }));
+      emit("sniff-ingest-request", {
+        label,
+        url,
+        request: {
+          kind: "direct",
+          selection: {
+            url,
+            referer: pageUrl || undefined,
+            file_name: itemLabel || fileNameFromUrl(url),
+            cookie: currentCookie(),
+          },
+        },
+      });
+    },
+    [label, pageUrl],
   );
 
   const setFilterAndCloseConflict = useCallback((next: MediaFilter) => {
@@ -710,6 +739,7 @@ export function App({ label }: AppProps) {
             busy={batchBusy}
             onRequestProbe={requestProbe}
             onIngest={ingestProbe}
+            onIngestDirect={ingestDirect}
           />
         ) : (
           <div className="body">

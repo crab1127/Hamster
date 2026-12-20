@@ -39,7 +39,7 @@ const app: ResourceNode = {
       collect: {
         label: "Collection defaults",
         description:
-          "Default quality and concurrent download limit when resolving links; concurrency changes apply immediately.",
+          "Default quality, concurrent download limit, and default subscription check intervals; concurrency changes apply immediately.",
       },
       scan: {
         label: "Scan policy",

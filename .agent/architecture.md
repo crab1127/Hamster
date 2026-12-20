@@ -60,29 +60,31 @@ crates/
 
 ## 服务端地址链路
 
-这是本模板最关键的一条链路，改启动逻辑前务必理解：
+这是本项目最关键的一条链路，改启动逻辑前务必理解：
 
-1. `apps/desktop/src/lib.rs` 调用 `ServerConfig::embedded()`：`127.0.0.1` + 端口 `0`。
-2. `server_lib::start` 先校验配置，再 `TcpListener::bind`，拿到系统分配的真实端口，返回 `(SocketAddr, serve future)`。
-3. 地址通过 `oneshot` 发给 `ServerState.addr_rx`；serve future 在 Tauri 的 async runtime 上跑。
-4. 前端 `getApiBaseUrl()` 在 Tauri 环境执行 `invoke("get_server_url")`，拿到 `http://127.0.0.1:<随机端口>`，用 `OnceCell` 缓存。
-5. 窗口退出（`RunEvent::Exit`）时发送 shutdown 信号，axum 等现有请求处理完再退出。
+1. `apps/desktop/src/lib.rs` 调用 `ServerConfig::embedded_library(app_dir)`：`127.0.0.1`，端口从 **18321** 起。
+2. `server_lib::start` 先校验配置，再按 `port_candidates()` 依次 `TcpListener::bind`——被占用就试 18322…18331，**不是**端口 `0` 系统随机分配。端口必须可预测：浏览器扩展只能在 18321–18331 这段区间探测（配置见 `config.rs` 的 `EMBEDDED_PORT_START` / `EMBEDDED_PORT_ATTEMPTS` 与扩展侧 `shared/config.ts`，两边改动要同步）。
+3. `start` 返回 `(实际 SocketAddr, serve future)`；`lib.rs` 把地址存进 Tauri 状态，serve future 在 Tauri 的 async runtime 上跑。
+4. 前端 `getApiBaseUrl()`（`apps/web/src/api/client.ts`）在 Tauri 环境执行 `invoke("get_server_url")` 拿到 `http://127.0.0.1:<端口>`，用 `Promise` 缓存；浏览器环境走 `VITE_API_BASE_URL` 或相对路径。
+5. 窗口退出（`RunEvent::Exit`）时发 shutdown 信号，axum 等现有请求处理完再退出，并关闭连接池让 WAL checkpoint。
 
 浏览器开发环境没有 Tauri IPC，走另一条路：
 
-- 开发：`/api` 由 Vite 代理到 `http://127.0.0.1:3000`，所以前端用相对路径即可。
+- 开发：`/api` 由 Vite 代理到本机服务端，前端用相对路径即可。
 - 生产：同源反向代理 `/api` 到服务端，或设 `VITE_API_BASE_URL` 指向完整地址。
+
+> 独立部署（`ServerConfig::from_env`）默认 `127.0.0.1:18321`，只试这一个端口、不漂移；端口被占用即启动失败。暴露到局域网/公网必须设 `HDM_AUTH_TOKEN`。
 
 ## 环境变量
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
 | `HDM_SERVER_HOST` | 独立部署监听地址 | `127.0.0.1` |
-| `HDM_SERVER_PORT` | 独立部署端口 | `3000` |
+| `HDM_SERVER_PORT` | 独立部署端口 | `18321` |
 | `HDM_SERVER_CORS_ORIGIN` | 允许的来源，逗号分隔；`*` 表示全部 | `*` |
 | `VITE_API_BASE_URL` | 前端请求的完整 base URL | 空（走相对路径 / 代理） |
 
-> 端口 `0` 只用于内嵌模式。独立部署请显式指定端口。
+> 端口 `0` 已不再使用：内嵌模式也从 18321 起按区间递增，保证扩展可预测地探测到服务。独立部署只试 `HDM_SERVER_PORT` 指定的单个端口，不漂移。
 
 ## CORS 规则
 

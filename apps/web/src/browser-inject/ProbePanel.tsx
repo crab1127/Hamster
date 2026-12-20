@@ -9,13 +9,15 @@ import {
 } from "react";
 import {
   bestSelector,
+  classifyDropUrl,
+  fileNameFromUrl,
   formatDuration,
   formatSize,
   hostOf,
   probeFormats,
   probeThumb,
   probeTitle,
-  readDroppedUrl,
+  readDroppedTarget,
 } from "./bridge";
 import type { IngestState, ProbeEntry, ProbeFormatView, ProbeResultView } from "./types";
 
@@ -120,6 +122,8 @@ interface ProbePanelProps {
   busy: boolean;
   onRequestProbe: (url: string) => void;
   onIngest: (entry: ProbeEntry, result: ProbeResultView) => void;
+  /** 拖进来的图片直接建 direct 任务（不走 yt-dlp 解析）。 */
+  onIngestDirect?: (url: string, label: string) => void;
 }
 
 export function ProbePanel({
@@ -129,6 +133,7 @@ export function ProbePanel({
   busy,
   onRequestProbe,
   onIngest,
+  onIngestDirect,
 }: ProbePanelProps) {
   const { entries, expanded } = useSyncExternalStore(
     subscribeProbe,
@@ -175,14 +180,20 @@ export function ProbePanel({
       event.preventDefault();
       dragDepth.current = 0;
       setDragging(false);
-      const url = readDroppedUrl(event.dataTransfer);
-      if (!url) {
+      const dropped = readDroppedTarget(event.dataTransfer);
+      if (!dropped) {
         setNotice(translate("拖进来的不是 http(s) 链接"));
         return;
       }
-      parse(url);
+      const kind = dropped.fromImage ? "image" : classifyDropUrl(dropped.url);
+      if (kind === "image" && onIngestDirect) {
+        onIngestDirect(dropped.url, fileNameFromUrl(dropped.url));
+        setNotice(translate("已识别为图片，已添加下载任务"));
+        return;
+      }
+      parse(dropped.url);
     },
-    [parse],
+    [onIngestDirect, parse],
   );
 
   const pasteFromClipboard = useCallback(async () => {
@@ -224,7 +235,8 @@ export function ProbePanel({
     const onDragEnter = (event: DragEvent) => {
       if (
         !event.dataTransfer?.types.includes("text/uri-list") &&
-        !event.dataTransfer?.types.includes("text/plain")
+        !event.dataTransfer?.types.includes("text/plain") &&
+        !event.dataTransfer?.types.includes("text/html")
       ) {
         return;
       }

@@ -157,6 +157,7 @@ const panel: ResourceNode = {
       "MediaForge server not connected: start the desktop app (or pnpm dev:server) first",
     errorWithCode: "{{message}} ({{code}})",
     notLink: "Dropped item is not an http(s) link",
+    imageTaskAdded: "Recognized as an image; download task added",
     clipboardEmpty: "Clipboard is empty",
     clipboardUnavailable:
       "Cannot read clipboard; paste directly into the input (Ctrl+V)",

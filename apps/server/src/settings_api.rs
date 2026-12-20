@@ -68,8 +68,6 @@ const ASSET_VIEWS: &[&str] = &["grid", "list", "justified", "masonry"];
 const SEMANTIC_ENGINES: &[&str] = &["clip", "text", "subtitle"];
 const COLLECT_QUALITIES: &[&str] = &["best", "p1080", "p720", "audio"];
 const THEME_MODES: &[&str] = &["system", "light", "dark"];
-/// 界面语言；与 `@hdm/i18n` 的 `LOCALES` 同值域。
-const UI_LOCALES: &[&str] = &["zh-CN", "en-US"];
 /// 拖拽 / 托盘「添加素材」时的默认存储策略。
 ///
 /// 刻意**不含 `move`**：默认策略会在用户没留意的情况下删源文件，破坏性太强；
@@ -89,11 +87,7 @@ const DEFINITIONS: &[SettingDef] = &[
         default_value: "system",
         kind: SettingKind::OneOf(THEME_MODES),
     },
-    SettingDef {
-        key: "ui.locale",
-        default_value: "zh-CN",
-        kind: SettingKind::OneOf(UI_LOCALES),
-    },
+    // 界面语言是纯本地偏好（localStorage），不进服务端 KV：见 @hdm/i18n。
     SettingDef {
         key: "ui.assets_default_view",
         default_value: "grid",
@@ -119,6 +113,24 @@ const DEFINITIONS: &[SettingDef] = &[
         key: "collect.max_concurrent",
         default_value: "8",
         kind: SettingKind::UInt { min: 1, max: 32 },
+    },
+    // 订阅默认检查间隔（秒）。仅在新建订阅未显式指定 interval_seconds 时使用；
+    // 默认值须与 scheduler 的 DEFAULT_*_INTERVAL_SECS 同步，key 见 scheduler 常量。
+    SettingDef {
+        key: "collect.playlist_interval_seconds",
+        default_value: "3600",
+        kind: SettingKind::UInt {
+            min: 60,
+            max: 604_800,
+        },
+    },
+    SettingDef {
+        key: "collect.live_interval_seconds",
+        default_value: "300",
+        kind: SettingKind::UInt {
+            min: 60,
+            max: 86_400,
+        },
     },
     SettingDef {
         key: "analysis.thumbnail_enabled",
@@ -569,6 +581,28 @@ mod tests {
         assert!(find("asr.language").kind.validate("zh"));
         assert!(!find("asr.language").kind.validate("klingon"));
         assert!(!find("asr.threads").kind.validate("0"));
+    }
+
+    #[test]
+    fn subscription_interval_settings_match_scheduler_defaults() {
+        let find = |key: &str| find_definition(key).expect("key exists");
+        let playlist = find(crate::assets::collect::scheduler::PLAYLIST_INTERVAL_SETTING);
+        let live = find(crate::assets::collect::scheduler::LIVE_INTERVAL_SETTING);
+        assert_eq!(playlist.default_value, "3600");
+        assert_eq!(live.default_value, "300");
+        assert_eq!(
+            playlist.default_value.parse::<i64>().unwrap(),
+            crate::assets::collect::scheduler::DEFAULT_INTERVAL_SECS
+        );
+        assert_eq!(
+            live.default_value.parse::<i64>().unwrap(),
+            crate::assets::collect::scheduler::DEFAULT_LIVE_INTERVAL_SECS
+        );
+        // 下限 60 秒，低于下限的集中值拒写。
+        assert!(!playlist.kind.validate("30"));
+        assert!(!live.kind.validate("10"));
+        assert!(playlist.kind.validate("7200"));
+        assert!(live.kind.validate("600"));
     }
 
     #[test]

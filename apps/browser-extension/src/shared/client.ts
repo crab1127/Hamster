@@ -224,9 +224,24 @@ export function requestImport(request: ImportUrlRequest, requestUrl?: string): P
   });
 }
 
-/** 按类型与选择信息建采集任务（direct / ytdlp / gallery_dl / torrent）。 */
-export function requestCollectCreate(request: CollectCreateRequest): Promise<CollectCreateReply> {
-  return callBackend<CollectTaskView>({ type: MESSAGE.collectCreate, collect: request });
+/**
+ * 按类型与选择信息建采集任务（direct / ytdlp / gallery_dl / torrent / screenshot）。
+ *
+ * `requestUrl` 是浏览器实际加载该资源的地址（DOM 原图与页面上加载的缩略图不同时），
+ * 后台据它查原站请求头（Cookie / Referer）。截图任务用不到。
+ * `recentItem` 可选：带上后由后台在任务终态时回写「最近入库」（hover 快捷添加用）。
+ */
+export function requestCollectCreate(
+  request: CollectCreateRequest,
+  requestUrl?: string,
+  recentItem?: RecentItem,
+): Promise<CollectCreateReply> {
+  return callBackend<CollectTaskView>({
+    type: MESSAGE.collectCreate,
+    collect: request,
+    ...(requestUrl ? { requestUrl } : {}),
+    ...(recentItem ? { recentItem } : {}),
+  });
 }
 
 /** 拉取采集任务列表（用于按 id 找进度）。 */

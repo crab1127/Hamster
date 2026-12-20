@@ -14,6 +14,7 @@ pub mod http_runner;
 pub mod probe;
 pub mod runner;
 pub mod scheduler;
+pub mod screenshot_runner;
 pub mod search;
 pub mod task;
 pub mod torrent;
@@ -43,13 +44,15 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use hdm_api_contract::{
-    CollectKind, CollectProvider, CollectQuality, CollectSearchItemDTO, CollectSearchResponseDTO,
-    CollectStatusDTO, CollectTaskEventPayload, CreateTaskRequest, DirectContent, DirectSelection,
-    CreateSubscribeRequest, DownloadStateDto, DownloadTaskDTO, GalleryDlSelection, LiveSessionDTO,
-    ProbeRequest, ProbeResponseDTO, SubscribeKind, SubscribeTargetDTO, TorrentSelection,
-    YtdlpContent, YtdlpSelection, COLLECT_PATH, COLLECT_PROBE_PATH, COLLECT_PROBE_TORRENT_PATH,
-    COLLECT_SEARCH_PATH, COLLECT_SUBSCRIPTIONS_PATH, COLLECT_SUBSCRIPTION_BY_ID_PATH,
+    CaptureKind, CollectKind, CollectProvider, CollectQuality, CollectSearchItemDTO,
+    CollectSearchResponseDTO, CollectStatusDTO, CollectTaskEventPayload, CreateTaskRequest,
+    DirectContent, DirectSelection, CreateSubscribeRequest, DownloadStateDto, DownloadTaskDTO,
+    GalleryDlSelection, LiveSessionDTO, ProbeRequest, ProbeResponseDTO, ScreenshotSelection,
+    SubscribeKind, SubscribeTargetDTO, TorrentSelection, YtdlpContent, YtdlpSelection, COLLECT_PATH,
+    COLLECT_PROBE_PATH, COLLECT_PROBE_TORRENT_PATH, COLLECT_SEARCH_PATH,
+    COLLECT_SUBSCRIPTIONS_PATH, COLLECT_SUBSCRIPTION_BY_ID_PATH,
     COLLECT_SUBSCRIPTION_SESSIONS_PATH, COLLECT_TASKS_PATH,
 };
 use hdm_resolver::{
@@ -87,6 +90,9 @@ const QUALITY_ORIGINAL: &str = "original";
 const PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 /// SSE 进度事件节流间隔：一条进度行就推一次会把广播通道冲爆。
 const PROGRESS_SSE_INTERVAL: Duration = Duration::from_secs(1);
+/// 建任务路由的请求体上限：截图任务带 base64 PNG（32MB 原图约 43MB base64），
+/// 其余任务都是几百字节的 JSON，放宽到 48MB 只影响这一个路由。
+const TASK_BODY_LIMIT: usize = 48 * 1024 * 1024;
 
 // ============================ 服务 ============================
 
@@ -928,6 +934,7 @@ impl CollectService {
         if row.engine == task::ENGINE_ARIA2
             || row.engine == task::ENGINE_HTTP
             || row.engine == task::ENGINE_GALLERYDL
+            || row.engine == task::ENGINE_SCREENSHOT
         {
             // 已入库的文件路径就在任务目录里，删目录等于删素材；只有未入库时才清。
             if row.asset_id.is_none() && row.state != task::STATE_COMPLETED {
@@ -1297,6 +1304,12 @@ impl CollectService {
                 )
                 .await
             }
+            CreateTaskRequest::Screenshot(selection) => {
+                self.create_screenshot_task(
+                    &library_id, selection, file_name, file_type, extension,
+                )
+                .await
+            }
         };
         if let Ok(dto) = &result {
             self.remember_task_lib(&dto.id, &dto.library_id);
@@ -1328,9 +1341,13 @@ impl CollectService {
 
         let referer = non_empty(selection.options.referer.clone());
         let user_agent = non_empty(selection.options.user_agent.clone());
+        let cookie = non_empty(selection.options.cookie.clone());
         let mut headers: Vec<(String, String)> = Vec::new();
         if let Some(value) = referer.as_deref() {
             headers.push(("Referer".to_string(), value.to_string()));
+        }
+        if let Some(value) = cookie.as_deref() {
+            headers.push(("Cookie".to_string(), value.to_string()));
         }
         if let Some(value) = user_agent.as_deref() {
             headers.push(("User-Agent".to_string(), value.to_string()));
@@ -1375,6 +1392,7 @@ impl CollectService {
                 url_key,
                 referer,
                 user_agent,
+                cookie,
                 title,
                 uploader: None,
                 duration_ms: None,
@@ -1390,6 +1408,7 @@ impl CollectService {
                 extension,
                 source_path: None,
                 select_files: None,
+                shot_kind: None,
             },
         )
         .await
@@ -1459,6 +1478,7 @@ impl CollectService {
                 url_key,
                 referer: non_empty(selection.options.referer),
                 user_agent: non_empty(selection.options.user_agent),
+                cookie: non_empty(selection.options.cookie),
                 title,
                 uploader: non_empty(selection.uploader),
                 duration_ms: selection.duration_ms,
@@ -1467,7 +1487,7 @@ impl CollectService {
                 format_id: format_id.clone(),
                 // 统一清晰度先与旧选择器对齐，runner 仍读 format_id。
                 resolver_id: RESOLVER_YTDLP.to_string(),
-                quality_id: format_id,
+                quality_id: format_id.clone(),
                 resolver_options_json: None,
                 engine: task::ENGINE_YTDLP.to_string(),
                 file_name,
@@ -1475,11 +1495,82 @@ impl CollectService {
                 extension,
                 source_path: None,
                 select_files: None,
+                shot_kind: None,
             },
         )
         .await
         .map_err(ApiError::Internal)?;
-        Ok(self.to_dto(row))
+        let dto = self.to_dto(row);
+        if selection.is_live {
+            self.bind_live_task(&dto, format_id.as_deref()).await;
+        }
+        Ok(dto)
+    }
+
+    /// 直播任务建好后：确保直播间监听存在，并把任务绑定到当前活跃场次。
+    ///
+    /// 解析链接不再直接写 `watch_targets`；用户为直播创建任务（手动开始录制）时才自动登记。
+    /// 失败只记日志，不影响任务本身继续下载。
+    async fn bind_live_task(&self, task: &DownloadTaskDTO, format_id: Option<&str>) {
+        let url_key = download::stable_url_key(&task.url);
+        let target = match watch::find_target_by_key(&self.global, watch::KIND_LIVE, &url_key).await
+        {
+            Ok(Some(existing)) => existing,
+            Ok(None) => {
+                let interval_seconds =
+                    scheduler::default_interval_seconds(&self.global, true).await;
+                let inserted = watch::insert_target(
+                    &self.global,
+                    watch::NewWatchTarget {
+                        kind: watch::KIND_LIVE.to_string(),
+                        resolver_id: RESOLVER_YTDLP.to_string(),
+                        source_url: task.url.clone(),
+                        url_key: url_key.clone(),
+                        canonical_id: String::new(),
+                        title: task.title.clone(),
+                        library_id: task.library_id.clone(),
+                        quality_id: None,
+                        format_id: format_id.map(str::to_string),
+                        headers_json: None,
+                        interval_seconds,
+                        // 自动登记的直播间没有用户配置的优先级，默认普通。
+                        priority: 0,
+                    },
+                )
+                .await;
+                match inserted {
+                    Ok(row) => row,
+                    Err(error) => {
+                        // 并发建任务撞唯一键时回查已有订阅。
+                        match watch::find_target_by_key(&self.global, watch::KIND_LIVE, &url_key).await {
+                            Ok(Some(existing)) => existing,
+                            _ => {
+                                tracing::warn!(task_id = %task.id, error = %format!("{error:#}"), "直播任务自动登记直播间失败");
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(task_id = %task.id, error = %format!("{error:#}"), "查询直播间订阅失败");
+                return;
+            }
+        };
+
+        let session = match watch::start_live_session(&self.global, &target.id, task.title.as_deref()).await
+        {
+            Ok((session, _inserted)) => session,
+            Err(error) => {
+                tracing::warn!(task_id = %task.id, error = %format!("{error:#}"), "直播任务绑定场次失败");
+                return;
+            }
+        };
+        // 已有任务在跑（例如同一场已被调度器拉起）时不覆盖，避免丢任务关联。
+        if session.task_id.is_none() {
+            let _ = watch::attach_session_task(&self.global, &session.id, &task.id).await;
+        }
+        let _ = watch::link_task(&self.global, &task.id, &target.id, &session.session_key).await;
     }
 
     async fn create_gallery(
@@ -1525,6 +1616,7 @@ impl CollectService {
                 url_key,
                 referer: non_empty(selection.options.referer),
                 user_agent: non_empty(selection.options.user_agent),
+                cookie: non_empty(selection.options.cookie),
                 title,
                 uploader: None,
                 duration_ms: None,
@@ -1541,6 +1633,7 @@ impl CollectService {
                 extension,
                 source_path: None,
                 select_files: None,
+                shot_kind: None,
             },
         )
         .await
@@ -1623,6 +1716,7 @@ impl CollectService {
                 url_key: String::new(),
                 referer: non_empty(selection.options.referer),
                 user_agent: non_empty(selection.options.user_agent),
+                cookie: non_empty(selection.options.cookie),
                 title: Some(title),
                 uploader: None,
                 duration_ms: None,
@@ -1638,6 +1732,97 @@ impl CollectService {
                 extension,
                 source_path: Some(source_path),
                 select_files,
+                shot_kind: None,
+            },
+        )
+        .await;
+        match inserted {
+            Ok(row) => Ok(self.to_dto(row)),
+            Err(error) => {
+                remove_dir_quiet(&task_dir).await;
+                Err(ApiError::Internal(error))
+            }
+        }
+    }
+
+    /// 截图任务：前端把 PNG 编成 base64 提交，这里解码校验后先落盘到任务目录，
+    /// 入队由 `screenshot_runner` 负责 `create_screenshot` 入库（保留 `capture_kind`）。
+    async fn create_screenshot_task(
+        &self,
+        library_id: &str,
+        selection: ScreenshotSelection,
+        file_name: Option<String>,
+        file_type: Option<String>,
+        extension: Option<String>,
+    ) -> Result<DownloadTaskDTO, ApiError> {
+        let bytes = decode_screenshot_base64(&selection.base64)?;
+        crate::assets::screenshot::inspect_png(&bytes)?;
+
+        let lib = self.resolve_library(library_id).await?;
+        let kind = match selection.shot_kind.as_deref() {
+            Some("region") => CaptureKind::Region,
+            _ => CaptureKind::Page,
+        };
+        let page_url = selection
+            .page_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+            .map(str::to_string);
+        let title = non_empty(selection.title).or_else(|| file_name.clone());
+
+        let id = uuid::Uuid::now_v7().to_string();
+        let task_dir = self.aria2_task_dir_for(&lib, &id);
+        if let Err(error) = tokio::fs::create_dir_all(&task_dir).await {
+            return Err(ApiError::Internal(anyhow::anyhow!(
+                "创建截图任务目录失败: {error}"
+            )));
+        }
+        if let Err(error) = tokio::fs::write(task_dir.join(task::SCREENSHOT_SOURCE_NAME), &bytes).await {
+            remove_dir_quiet(&task_dir).await;
+            return Err(ApiError::Internal(anyhow::anyhow!(
+                "写入截图文件失败: {error}"
+            )));
+        }
+
+        // 任务去重键按内容哈希：同一张图重复截图不会同时排多个任务。
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let url_key = format!("screenshot:{:016x}", hasher.finish());
+
+        let inserted = task::insert(
+            &self.global,
+            task::NewTask {
+                id,
+                library_id: library_id.to_string(),
+                kind: CollectKind::Screenshot.as_str().to_string(),
+                source: "upload".to_string(),
+                provider: page_url
+                    .as_deref()
+                    .and_then(infer_provider)
+                    .map(|value| value.as_str().to_string()),
+                video_id: None,
+                url: page_url.unwrap_or_default(),
+                url_key,
+                referer: non_empty(selection.options.referer),
+                user_agent: non_empty(selection.options.user_agent),
+                cookie: None,
+                title,
+                uploader: None,
+                duration_ms: None,
+                thumbnail_url: None,
+                quality: CollectQuality::Best.as_str().to_string(),
+                format_id: None,
+                resolver_id: "screenshot".to_string(),
+                quality_id: Some(QUALITY_ORIGINAL.to_string()),
+                resolver_options_json: None,
+                engine: task::ENGINE_SCREENSHOT.to_string(),
+                file_name,
+                file_type,
+                extension: extension.or_else(|| Some("png".to_string())),
+                source_path: Some(task::SCREENSHOT_SOURCE_NAME.to_string()),
+                select_files: None,
+                shot_kind: Some(kind.as_str().to_string()),
             },
         )
         .await;
@@ -2176,7 +2361,13 @@ pub fn router() -> Router<AppState> {
             post(do_probe_torrent).layer(DefaultBodyLimit::max(torrent::MAX_TORRENT_BYTES)),
         )
         // 任务控制（pause/resume/cancel/delete）统一走 `/api/tasks/{id}/…`。
-        .route(COLLECT_TASKS_PATH, get(list_tasks).post(create_task))
+        // 截图任务带 base64 PNG，单独放宽这个路由的 body 上限。
+        .route(
+            COLLECT_TASKS_PATH,
+            get(list_tasks)
+                .post(create_task)
+                .layer(DefaultBodyLimit::max(TASK_BODY_LIMIT)),
+        )
         // 订阅（播放列表监听）。
         .route(
             COLLECT_SUBSCRIPTIONS_PATH,
@@ -2272,6 +2463,7 @@ fn subscription_dto(
         library_id: row.library_id,
         enabled: row.enabled != 0,
         interval_seconds: row.interval_seconds,
+        priority: row.priority,
         last_checked_at: row.last_checked_at,
         last_error: row.last_error,
         consecutive_failures: row.consecutive_failures,
@@ -2329,10 +2521,37 @@ async fn create_subscription(
         .resolve_target_library_id(request.library_id.as_deref())
         .await?;
 
+    let priority = request.priority.unwrap_or(0);
+    if !(watch::PRIORITY_MIN..=watch::PRIORITY_MAX).contains(&priority) {
+        return Err(ApiError::InvalidRequest(format!(
+            "优先级需在 {} 到 {} 之间",
+            watch::PRIORITY_MIN,
+            watch::PRIORITY_MAX
+        )));
+    }
+    if !is_live && priority != 0 {
+        return Err(ApiError::InvalidRequest(
+            "只有直播间订阅支持设置优先级".to_string(),
+        ));
+    }
+
     if let Some(existing) = watch::find_target_by_key(&state.collect.db(), kind_str, &url_key)
         .await
         .map_err(ApiError::Internal)?
     {
+        // 已存在的订阅（例如建直播任务时自动登记的直播间）：本次若显式带优先级则同步更新，
+        // 否则表单里选的「高 / 低」会被静默忽略；未带则保留原值。
+        let existing = if request.priority.is_some() && existing.priority != priority {
+            watch::set_priority(&state.collect.db(), &existing.id, priority)
+                .await
+                .map_err(ApiError::Internal)?;
+            watch::get_target(&state.collect.db(), &existing.id)
+                .await
+                .map_err(ApiError::Internal)?
+                .unwrap_or(existing)
+        } else {
+            existing
+        };
         return Ok((
             StatusCode::OK,
             Json(subscription_dto_for(&state, existing).await?),
@@ -2361,11 +2580,7 @@ async fn create_subscription(
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "ytdlp".to_string());
 
-    let default_interval = if is_live {
-        scheduler::DEFAULT_LIVE_INTERVAL_SECS
-    } else {
-        scheduler::DEFAULT_INTERVAL_SECS
-    };
+    let default_interval = scheduler::default_interval_seconds(state.collect.db(), is_live).await;
     let row = watch::insert_target(
         &state.collect.db(),
         watch::NewWatchTarget {
@@ -2383,6 +2598,7 @@ async fn create_subscription(
                 .interval_seconds
                 .unwrap_or(default_interval)
                 .max(60),
+            priority,
         },
     )
     .await
@@ -2459,10 +2675,12 @@ async fn list_subscriptions(
     Ok(Json(out))
 }
 
-/// `PATCH /api/collect/subscriptions/{id}?enabled=true|false`。
+/// `PATCH /api/collect/subscriptions/{id}?enabled=true|false&priority=10`。
+/// 两个参数都可选，但至少给一个；`priority` 范围见 [`watch::PRIORITY_MIN`] / [`watch::PRIORITY_MAX`]。
 #[derive(Debug, Deserialize)]
 struct UpdateSubscribeQuery {
-    enabled: bool,
+    enabled: Option<bool>,
+    priority: Option<i64>,
 }
 
 async fn update_subscription(
@@ -2471,13 +2689,39 @@ async fn update_subscription(
     payload: Result<Query<UpdateSubscribeQuery>, QueryRejection>,
 ) -> Result<Json<SubscribeTargetDTO>, ApiError> {
     let Query(query) = payload.map_err(|rejection| ApiError::InvalidRequest(rejection.body_text()))?;
-    watch::set_enabled(&state.collect.db(), &id, query.enabled)
-        .await
-        .map_err(ApiError::Internal)?;
-    let row = watch::get_target(&state.collect.db(), &id)
+    if query.enabled.is_none() && query.priority.is_none() {
+        return Err(ApiError::InvalidRequest("缺少 enabled 或 priority 参数".to_string()));
+    }
+    let target = watch::get_target(&state.collect.db(), &id)
         .await
         .map_err(ApiError::Internal)?
         .ok_or_else(|| ApiError::InvalidRequest("订阅不存在".to_string()))?;
+    if let Some(priority) = query.priority {
+        if target.kind != watch::KIND_LIVE {
+            return Err(ApiError::InvalidRequest(
+                "只有直播间订阅支持设置优先级".to_string(),
+            ));
+        }
+        if !(watch::PRIORITY_MIN..=watch::PRIORITY_MAX).contains(&priority) {
+            return Err(ApiError::InvalidRequest(format!(
+                "优先级需在 {} 到 {} 之间",
+                watch::PRIORITY_MIN,
+                watch::PRIORITY_MAX
+            )));
+        }
+        watch::set_priority(&state.collect.db(), &id, priority)
+            .await
+            .map_err(ApiError::Internal)?;
+    }
+    if let Some(enabled) = query.enabled {
+        watch::set_enabled(&state.collect.db(), &id, enabled)
+            .await
+            .map_err(ApiError::Internal)?;
+    }
+    let row = watch::get_target(&state.collect.db(), &id)
+        .await
+        .map_err(ApiError::Internal)?
+        .unwrap_or(target);
     subscription_dto_for(&state, row).await.map(Json)
 }
 
@@ -2556,6 +2800,30 @@ fn live_session_dto(row: watch::LiveSessionRow) -> LiveSessionDTO {
         ended_at: row.ended_at,
         last_seen_live_at: row.last_seen_live_at,
     }
+}
+
+/// 解截图 base64：兼容 `data:image/png;base64,` 前缀与换行空白；先按编码长度粗筛上限。
+fn decode_screenshot_base64(raw: &str) -> Result<Vec<u8>, ApiError> {
+    let trimmed = raw.trim();
+    let payload = trimmed
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(',').map(|(_, data)| data))
+        .unwrap_or(trimmed);
+    let cleaned: String = payload.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Err(ApiError::InvalidRequest("截图内容为空".to_string()));
+    }
+    let max = crate::assets::screenshot::MAX_SCREENSHOT_BYTES;
+    if cleaned.len() > (max / 3 + 1) * 4 + 4 {
+        return Err(ApiError::FileTooLarge);
+    }
+    let bytes = B64
+        .decode(cleaned.as_bytes())
+        .map_err(|_| ApiError::InvalidRequest("截图不是合法的 base64".to_string()))?;
+    if bytes.len() > max {
+        return Err(ApiError::FileTooLarge);
+    }
+    Ok(bytes)
 }
 
 /// 原站请求头透传给 yt-dlp。值必须先洗：它会被拼进 `--add-header`，
@@ -2781,6 +3049,7 @@ mod tests {
             url_key: download::stable_url_key(url),
             referer: None,
             user_agent: None,
+            cookie: None,
             title: Some("t".into()),
             uploader: None,
             duration_ms: None,
@@ -2796,6 +3065,7 @@ mod tests {
             extension: None,
             source_path: None,
             select_files: None,
+            shot_kind: None,
         }
     }
 
@@ -2809,6 +3079,7 @@ mod tests {
             duration_ms: None,
             thumbnail_url: None,
             provider: None,
+            is_live: false,
             options: TaskOptions::default(),
         })
     }
@@ -3159,6 +3430,7 @@ mod tests {
             url_key: "https://x".into(),
             referer: None,
             user_agent: None,
+            cookie: None,
             title: None,
             uploader: None,
             duration_ms: None,
@@ -3174,6 +3446,7 @@ mod tests {
             extension: None,
             source_path: None,
             select_files: None,
+            shot_kind: None,
             state: "downloading".into(),
             progress: 0.5,
             bytes_downloaded: 50,
@@ -3365,5 +3638,46 @@ mod tests {
             "还清欠账后可用许可应正好等于目标上限"
         );
         assert_eq!(svc.gate.lock().unwrap().debt, 0);
+    }
+
+    /// 直播任务建好后自动登记直播间监听，并把任务绑定到活跃场次；重复绑定不新增订阅。
+    #[tokio::test]
+    async fn live_task_auto_registers_target_and_binds_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path()).await;
+        let url = "https://live.bilibili.com/12345";
+
+        let first = task::insert(&svc.global, new_task(&svc, url)).await.unwrap();
+        svc.bind_live_task(&svc.to_dto(first.clone()), None).await;
+
+        let targets = watch::list_targets(&svc.global, Some(watch::KIND_LIVE))
+            .await
+            .unwrap();
+        assert_eq!(targets.len(), 1, "应自动登记为直播间订阅");
+        assert_eq!(targets[0].source_url, url);
+        let session = watch::get_active_session(&svc.global, &targets[0].id)
+            .await
+            .unwrap()
+            .expect("应创建活跃场次");
+        assert_eq!(session.task_id.as_deref(), Some(first.id.as_str()));
+
+        // 第二个任务复用同一订阅，且不覆盖已有场次的 task_id。
+        let second = task::insert(&svc.global, new_task(&svc, url)).await.unwrap();
+        svc.bind_live_task(&svc.to_dto(second), None).await;
+
+        assert_eq!(
+            watch::list_targets(&svc.global, Some(watch::KIND_LIVE))
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "同一 url_key 不应重复登记订阅"
+        );
+        let still = watch::get_active_session(&svc.global, &targets[0].id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(still.id, session.id);
+        assert_eq!(still.task_id.as_deref(), Some(first.id.as_str()));
     }
 }

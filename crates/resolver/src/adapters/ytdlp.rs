@@ -51,7 +51,10 @@ impl MediaResolver for YtdlpResolver {
             .clone()
             .ok_or_else(|| ResolverError::tool_missing("yt-dlp"))?;
 
-        let args = download::probe_args(&url, &request.headers);
+        // Cookie 走按域限定的临时文件，不拼进 --add-header（避免带到第三方 CDN / 进程命令行）。
+        let cookie_file =
+            download::TempCookieFile::create(&url, download::cookie_header_value(&request.headers));
+        let args = download::probe_args_with_cookie(&url, &request.headers, cookie_file.path());
         let started = std::time::Instant::now();
 
         let mut command = tokio::process::Command::new(&exe);
@@ -102,7 +105,9 @@ impl MediaResolver for YtdlpResolver {
             .clone()
             .ok_or_else(|| ResolverError::tool_missing("yt-dlp"))?;
 
-        let args = download::flat_playlist_args(&url, &request.headers);
+        let cookie_file =
+            download::TempCookieFile::create(&url, download::cookie_header_value(&request.headers));
+        let args = download::flat_playlist_args_with_cookie(&url, &request.headers, cookie_file.path());
         let mut command = tokio::process::Command::new(&exe);
         command
             .args(&args)
@@ -151,7 +156,9 @@ impl MediaResolver for YtdlpResolver {
 
         // 复用 probe 参数（--dump-single-json --skip-download）拿状态，
         // 不真正起下载：录制由调度器在确认开播后再创建任务。
-        let args = download::probe_args(&url, &request.headers);
+        let cookie_file =
+            download::TempCookieFile::create(&url, download::cookie_header_value(&request.headers));
+        let args = download::probe_args_with_cookie(&url, &request.headers, cookie_file.path());
         let mut command = tokio::process::Command::new(&exe);
         command
             .args(&args)

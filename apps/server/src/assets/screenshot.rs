@@ -99,7 +99,7 @@ pub async fn create_screenshot(
 }
 
 /// 校验字节并读出像素尺寸。
-fn inspect_png(bytes: &[u8]) -> Result<(u32, u32), ApiError> {
+pub(crate) fn inspect_png(bytes: &[u8]) -> Result<(u32, u32), ApiError> {
     if bytes.is_empty() {
         return Err(ApiError::InvalidRequest("截图内容为空".to_string()));
     }

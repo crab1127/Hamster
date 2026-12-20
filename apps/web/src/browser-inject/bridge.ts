@@ -1,6 +1,22 @@
 import type { CreateTaskRequest } from "@/api/types";
 import type { ProbeFormatView, ProbeResultView } from "./types";
 
+/** 当前页面可读的 Cookie（HttpOnly 之外的登录态 / 防盗链用）。 */
+export function currentCookie(): string | undefined {
+  const raw = typeof document !== "undefined" ? document.cookie.trim() : "";
+  return raw === "" ? undefined : raw;
+}
+
+/** 给建任务请求补上页面 Cookie（种子 / 截图用不到，跳过）。 */
+export function withPageCookie(
+  request: CreateTaskRequest,
+  cookie: string | undefined,
+): CreateTaskRequest {
+  if (!cookie) return request;
+  if (request.kind === "torrent" || request.kind === "screenshot") return request;
+  return { ...request, selection: { ...request.selection, cookie } } as CreateTaskRequest;
+}
+
 /** 向主窗 emit Tauri 事件。 */
 export function emit(name: string, payload: unknown) {
   try {
@@ -25,14 +41,13 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-/** 从拖放 / 剪贴板文本取出 http(s) 链接。 */
-export function readDroppedUrl(data: DataTransfer | { getData: (type: string) => string }): string | null {
-  const uriList = data.getData("text/uri-list");
-  const fromList = uriList
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line !== "" && !line.startsWith("#"));
-  const raw = (fromList ?? data.getData("text/plain")).trim();
+interface DroppedTarget {
+  url: string;
+  /** 拖拽来源本身是 `<img>`（地址没扩展名时也能确认是图片）。 */
+  fromImage: boolean;
+}
+
+function toHttpUrl(raw: string): string | null {
   if (!raw) return null;
   try {
     const url = new URL(raw);
@@ -40,6 +55,43 @@ export function readDroppedUrl(data: DataTransfer | { getData: (type: string) =>
   } catch {
     return null;
   }
+}
+
+/**
+ * 读取拖放 / 剪贴板里的目标地址。
+ * 先看 `text/html`（拖网页图片 / 链接时带 HTML 片段，能拿到 `img[src]` / `a[href]`），
+ * 再退回 `text/uri-list` / `text/plain`。
+ */
+export function readDroppedTarget(
+  data: DataTransfer | { getData: (type: string) => string },
+): DroppedTarget | null {
+  const html = data.getData("text/html");
+  if (html) {
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const imgSrc = doc.querySelector("img[src]")?.getAttribute("src")?.trim() ?? "";
+      const fromImg = toHttpUrl(imgSrc);
+      if (fromImg) return { url: fromImg, fromImage: true };
+      const href = doc.querySelector("a[href]")?.getAttribute("href")?.trim() ?? "";
+      const fromLink = toHttpUrl(href);
+      if (fromLink) return { url: fromLink, fromImage: false };
+    } catch {
+      // fall through
+    }
+  }
+
+  const uriList = data.getData("text/uri-list");
+  const fromList = uriList
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line !== "" && !line.startsWith("#"));
+  const url = toHttpUrl((fromList ?? data.getData("text/plain")).trim());
+  return url ? { url, fromImage: false } : null;
+}
+
+/** 从拖放 / 剪贴板文本取出 http(s) 链接。 */
+export function readDroppedUrl(data: DataTransfer | { getData: (type: string) => string }): string | null {
+  return readDroppedTarget(data)?.url ?? null;
 }
 
 /** 拖放纯文本（非 URL）。 */

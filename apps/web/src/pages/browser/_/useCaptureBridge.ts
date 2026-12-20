@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@/lib/env";
-import { webAssetsApi } from "@/api/assets";
+import { collectApi, webAssetsApi } from "@/api/assets";
 import type { ClipImageRef } from "@/api/types";
 
 const MAX_CAPTURE_HEIGHT = 30_000;
@@ -222,6 +222,18 @@ async function captureRegion(label: string): Promise<Blob> {
   return canvas.convertToBlob({ type: "image/png" });
 }
 
+function blobToBase64(blob: Blob): Promise<string> {
+  return blob.arrayBuffer().then((buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk));
+    }
+    return btoa(binary);
+  });
+}
+
 async function uploadShot(
   blob: Blob,
   kind: "page" | "region",
@@ -233,12 +245,18 @@ async function uploadShot(
       translate("截图 {{p0}}MB，超过 32MB 上限", { p0: Math.round(blob.size / 1024 / 1024) }),
     );
   }
-  const res = await webAssetsApi.createScreenshot(blob, {
-    kind,
-    page_url: pageUrl,
-    title,
+  // 截图也走任务：前端拿 base64，后端建 screenshot 任务并由 runner 落库。
+  const base64 = await blobToBase64(blob);
+  await collectApi.create({
+    kind: "screenshot",
+    selection: {
+      base64,
+      shot_kind: kind,
+      page_url: pageUrl,
+      title,
+    },
   });
-  return res.deduped ? translate("截图已在库中") : translate("截图已入库");
+  return translate("截图已加入任务");
 }
 
 export function useCaptureBridge() {

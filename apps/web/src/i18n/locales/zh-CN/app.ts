@@ -39,7 +39,7 @@ const app: ResourceNode = {
       collect: {
         label: "采集默认",
         description:
-          "解析链接时的默认画质与同时下载任务数；并发调整立即生效。",
+          "解析链接时的默认画质、同时下载任务数与订阅默认检查间隔；并发调整立即生效。",
       },
       scan: {
         label: "扫描策略",

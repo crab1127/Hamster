@@ -15,7 +15,8 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { requestProbe } from "@/shared/client";
-import { formatDuration, hostOf } from "@/shared/media";
+import { fileNameOf, formatDuration, hostOf, kindFromUrl } from "@/shared/media";
+import type { MediaKind } from "@/shared/media";
 import type {
   CollectCreateRequest,
   ProbeFormat,
@@ -38,24 +39,57 @@ import type {
  * 最新的排最前，最多留 `MAX_ENTRIES` 条；重复解析同一地址只刷新那一条。
  */
 
-/** 拖进来的东西是不是链接：`text/uri-list` 优先，其次 `text/plain`。 */
-function readDroppedUrl(data: DataTransfer): string | null {
-  const uriList = data.getData("text/uri-list");
-  // uri-list 可能是多行、带 `#` 注释，只认第一行有效的 http(s)。
-  const fromList = uriList
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line !== "" && !line.startsWith("#"));
-  const raw = fromList ?? data.getData("text/plain").trim();
-  if (raw === "") {
-    return null;
-  }
+/** 把候选字符串收敛成 http(s) 地址；不是就返回 null。 */
+function toHttpUrl(raw: string): string | null {
   try {
     const url = new URL(raw);
     return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
   } catch {
     return null;
   }
+}
+
+interface DroppedTarget {
+  url: string;
+  /** 拖拽来源本身是不是 `<img>`（地址没扩展名时也能确定是图片）。 */
+  fromImage: boolean;
+}
+
+/**
+ * 读取拖进来的目标，按可靠性依次尝试：
+ * 1. `text/html`：从网页里拖图片 / 链接时浏览器会带一份 HTML 片段，
+ *    能拿到 `img[src]`（原图或缩略图）或 `a[href]`，比纯文本地址更准；
+ * 2. `text/uri-list`：可能是多行、带 `#` 注释，只认第一行有效的 http(s)；
+ * 3. `text/plain`：纯文本链接的兜底。
+ */
+function readDroppedTarget(data: DataTransfer): DroppedTarget | null {
+  const html = data.getData("text/html");
+  if (html !== "") {
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const imgSrc = doc.querySelector("img[src]")?.getAttribute("src")?.trim() ?? "";
+      const fromImg = toHttpUrl(imgSrc);
+      if (fromImg !== null) {
+        return { url: fromImg, fromImage: true };
+      }
+      const href = doc.querySelector("a[href]")?.getAttribute("href")?.trim() ?? "";
+      const fromLink = toHttpUrl(href);
+      if (fromLink !== null) {
+        return { url: fromLink, fromImage: false };
+      }
+    } catch {
+      // HTML 片段解析失败就继续看后面的类型。
+    }
+  }
+
+  const uriList = data.getData("text/uri-list");
+  const fromList = uriList
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line !== "" && !line.startsWith("#"));
+  const raw = fromList ?? data.getData("text/plain").trim();
+  const url = toHttpUrl(raw);
+  return url === null ? null : { url, fromImage: false };
 }
 
 /** 格式排序：有画面的按高度降序，纯音频沉底，同高度按体积降序。 */
@@ -316,15 +350,36 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, busy }: ProbePanelPr
       event.preventDefault();
       dragDepth.current = 0;
       setDragging(false);
-      const url = readDroppedUrl(event.dataTransfer);
-      if (url === null) {
+      const dropped = readDroppedTarget(event.dataTransfer);
+      if (dropped === null) {
         setNotice(t("probe.notLink"));
         return;
       }
-      setInput(url);
-      void parse(url);
+      const mediaKind: MediaKind | null = dropped.fromImage
+        ? "image"
+        : kindFromUrl(dropped.url);
+      // 图片不走 yt-dlp 解析：拖进来直接建 direct 任务，和侧栏勾选的行为一致。
+      if (mediaKind === "image") {
+        onCollect(
+          {
+            kind: "direct",
+            selection: {
+              url: dropped.url,
+              referer: pageUrl || undefined,
+              file_name: fileNameOf(dropped.url),
+              file_type: "image",
+            },
+          },
+          fileNameOf(dropped.url),
+          "image",
+        );
+        setNotice(t("probe.imageTaskAdded"));
+        return;
+      }
+      setInput(dropped.url);
+      void parse(dropped.url);
     },
-    [parse, t],
+    [onCollect, pageUrl, parse, t],
   );
 
   /** 从剪贴板读一次（侧栏里 `navigator.clipboard.readText` 需要用户手势，这里就是手势）。 */
@@ -384,7 +439,8 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, busy }: ProbePanelPr
     const onDragEnter = (event: DragEvent) => {
       if (
         !event.dataTransfer?.types.includes("text/uri-list") &&
-        !event.dataTransfer?.types.includes("text/plain")
+        !event.dataTransfer?.types.includes("text/plain") &&
+        !event.dataTransfer?.types.includes("text/html")
       ) {
         return;
       }

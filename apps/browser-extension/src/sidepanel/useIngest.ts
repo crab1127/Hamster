@@ -1,24 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { pushRecentItem, requestCollectCreate, requestCollectList, requestImport } from "@/shared/client";
+import { pushRecentItem, requestCollectCreate, requestCollectList } from "@/shared/client";
+import { describeApiError } from "@/shared/errors";
 import { fileNameOf } from "@/shared/media";
 import type { MediaItem } from "@/shared/media";
-import { runImportQueue } from "@/shared/importer";
-import type { ImportJob, ImportState } from "@/shared/importer";
+import { t } from "@/i18n/core";
 import type {
-  ApiReply,
   CollectCreateRequest,
   CollectTaskView,
-  ImportUrlResult,
   RecentItem,
 } from "@/shared/messages";
+import type { ImportState } from "@/shared/importer";
 
 /**
- * 侧栏的入库编排（迭代 20 批次 5 / D-071）。
+ * 侧栏的入库编排（迭代 20 批次 5 / D-071，R1 起统一走任务）。
  *
- * 两路分开，但共用一份「选中集合」：
- * - 图片 → `POST /api/import/url`，并发 3 队列，每条一个状态机（shared/importer.ts）
- * - 音视频 / 页面 → `POST /api/collect/tasks`（新契约 `{kind, selection}`），
- *   建完任务轮询 `GET /api/collect/tasks` 更新进度。
+ * 嗅探到的图片 / 视频 / 音频统一建 `direct` 任务（`POST /api/collect/tasks`），
+ * 不再走同步的 `/api/import/url`：任务有排队、进度、失败原因与重试，且和主窗
+ * 采集页共用一套任务中心。建完任务轮询 `GET /api/collect/tasks` 更新进度，
+ * 再把任务状态折回卡片状态（排队 / 进行中 / 已入库 / 失败）。
  *
  * 状态都按 `scopeKey`（标签页 + URL + 刷新序号）隔离：换页 / 刷新后勾选与
  * 已完成状态自动归零，避免上一页的「已入库」贴到这一页的同名资源上。
@@ -37,6 +36,32 @@ function isTerminal(task: CollectTaskView): boolean {
   );
 }
 
+/** 服务端任务状态 → 侧栏卡片状态。 */
+function taskToState(task: CollectTaskView): ImportState {
+  switch (task.state) {
+    case "queued":
+      return { phase: "queued", assetId: null, error: null, code: null };
+    case "preparing":
+    case "downloading":
+      return { phase: "running", assetId: null, error: null, code: null };
+    case "completed":
+      return task.asset_id
+        ? { phase: "done", assetId: task.asset_id, error: null, code: null }
+        : { phase: "deduped", assetId: null, error: null, code: null };
+    case "failed":
+      return {
+        phase: "error",
+        assetId: null,
+        error: task.error ?? t("tasks.failed"),
+        code: "TASK_FAILED",
+      };
+    case "cancelled":
+      return { phase: "error", assetId: null, error: t("tasks.cancelled"), code: "CANCELLED" };
+    case "paused":
+      return { phase: "error", assetId: null, error: t("tasks.paused"), code: "PAUSED" };
+  }
+}
+
 /** 轮询间隔：服务端进度本身 1s 更新一次，2s 足够且不会给本机造成压力。 */
 const POLL_MS = 2_000;
 
@@ -52,7 +77,27 @@ export interface CollectMeta {
 }
 
 function requestUrl(request: CollectCreateRequest): string {
-  return request.kind === "torrent" ? request.selection.token : request.selection.url;
+  if (request.kind === "torrent") {
+    return request.selection.token;
+  }
+  if (request.kind === "screenshot") {
+    return request.selection.page_url ?? "screenshot";
+  }
+  return request.selection.url;
+}
+
+interface CollectOptions {
+  /** 浏览器实际加载的地址（原图与页面缩略图不同时）用于查原站请求头。 */
+  requestUrl?: string;
+  /** 绑定到卡片条目：任务状态变化时同步折回该条目的导入状态。 */
+  itemId?: string;
+}
+
+interface TaskBinding {
+  itemId: string;
+  recentKind: RecentItem["kind"];
+  label: string;
+  url: string;
 }
 
 export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) {
@@ -70,6 +115,13 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
 
   // 采集任务不属于某个页面：切页后仍要继续显示进度（用户可能在别的标签页等下载）。
   const taskIdsRef = useRef<Set<string>>(new Set());
+  const tasksRef = useRef<CollectTaskView[]>([]);
+  const taskBindingsRef = useRef<Map<string, TaskBinding>>(new Map());
+
+  const commitTasks = useCallback((next: CollectTaskView[]) => {
+    tasksRef.current = next;
+    setTasks(next);
+  }, []);
 
   /** 只有当前 scope 的勾选 / 状态才算数：换页后旧数据自然失效，无需在 effect 里清空。 */
   const selected = selection.key === scopeKey ? selection.value : EMPTY_SELECTION;
@@ -123,44 +175,24 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
     [scopeKey],
   );
 
-  /** 每条图片导入完成都往「最近入库」补一条。 */
-  const sendImport = useCallback(
-    async (job: ImportJob): Promise<ApiReply<ImportUrlResult>> => {
-      const reply = await requestImport(
-        {
-          url: job.url,
-          referer: job.referer,
-          file_name: job.fileName,
-        },
-        job.requestUrl,
-      );
-      const status: RecentItem["status"] = !reply.ok
-        ? "error"
-        : reply.data.deduped
-          ? "deduped"
-          : "done";
-      pushRecentItem({
-        key: `image|${job.url}`,
-        kind: "image",
-        label: job.label || fileNameOf(job.url),
-        url: job.url,
-        status,
-        detail: reply.ok ? reply.data.asset_id : `${reply.code}: ${reply.message}`,
-        at: Date.now(),
-      });
-      return reply;
-    },
-    [],
-  );
-
   /** 建一个采集任务（新契约 `{kind, selection}`）并纳入轮询。 */
   const startCollect = useCallback(
-    async (request: CollectCreateRequest, meta: CollectMeta) => {
+    async (request: CollectCreateRequest, meta: CollectMeta, options?: CollectOptions) => {
       const url = requestUrl(request);
       setCreating(true);
       try {
-        const reply = await requestCollectCreate(request);
+        const reply = await requestCollectCreate(request, options?.requestUrl);
         if (!reply.ok) {
+          const message = describeApiError(reply.code, reply.message, reply.status);
+          const detail = `${reply.code}: ${reply.message}`;
+          if (options?.itemId) {
+            setState(options.itemId, {
+              phase: "error",
+              assetId: null,
+              error: message,
+              code: reply.code,
+            });
+          }
           // 建任务失败也记一条，侧栏重开时能看到原因。
           pushRecentItem({
             key: `${meta.recentKind}|${url}`,
@@ -168,14 +200,23 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
             label: meta.label,
             url,
             status: "error",
-            detail: `${reply.code}: ${reply.message}`,
+            detail,
             at: Date.now(),
           });
           return;
         }
         const task = reply.data;
         taskIdsRef.current.add(task.id);
-        setTasks((prev) => [task, ...prev.filter((entry) => entry.id !== task.id)]);
+        if (options?.itemId) {
+          taskBindingsRef.current.set(task.id, {
+            itemId: options.itemId,
+            recentKind: meta.recentKind,
+            label: meta.label,
+            url,
+          });
+          setState(options.itemId, taskToState(task));
+        }
+        commitTasks([task, ...tasksRef.current.filter((entry) => entry.id !== task.id)]);
         pushRecentItem({
           key: `${meta.recentKind}|${url}`,
           kind: meta.recentKind,
@@ -189,13 +230,14 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
         setCreating(false);
       }
     },
-    [],
+    [commitTasks, setState],
   );
 
   /**
    * 入库选中项。
    *
-   * 图片走并发 3 队列；音视频去重后逐个建 direct 任务（嗅探到的是直链资源）。
+   * 图片、视频、音频统一建 `direct` 任务（嗅探到的是直链资源）：图片不再走同步
+   * import，任务完成后自动入库；卡片状态跟任务状态走。
    * 已完成（done/deduped）的条目不再重发，但失败项可以重新勾选重试。
    */
   const importSelected = useCallback(
@@ -215,50 +257,35 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
         return;
       }
 
-      const images = chosen.filter((item) => item.kind === "image");
-      const media = chosen.filter((item) => item.kind !== "image");
-
       setRunning(true);
       try {
-        if (images.length > 0) {
-          const jobs: ImportJob[] = images.map((item) => ({
-            id: item.id,
-            url: item.url,
-            fileName: fileNameOf(item.url),
-            referer: pageUrl || undefined,
-            // DOM 把 AVIF 换成可入库的 WebP/JPEG 后，请求头还在浏览器实际加载的那条上。
-            requestUrl: item.thumbnailUrl ?? item.url,
-            label: item.label,
-          }));
-          await runImportQueue(jobs, { onState: setState, send: sendImport });
-        }
-        if (media.length > 0) {
-          const seen = new Set<string>();
-          for (const item of media) {
-            const kind = item.kind;
-            if (kind === "image" || seen.has(item.url)) {
-              continue;
-            }
-            seen.add(item.url);
-            await startCollect(
-              {
-                kind: "direct",
-                selection: {
-                  url: item.url,
-                  referer: pageUrl || undefined,
-                  file_name: fileNameOf(item.url),
-                },
-              },
-              { label: item.label || fileNameOf(item.url), recentKind: kind },
-            );
+        const seen = new Set<string>();
+        for (const item of chosen) {
+          if (seen.has(item.url)) {
+            continue;
           }
+          seen.add(item.url);
+          await startCollect(
+            {
+              kind: "direct",
+              selection: {
+                url: item.url,
+                referer: pageUrl || undefined,
+                file_name: fileNameOf(item.url),
+                file_type: item.kind,
+              },
+            },
+            { label: item.label || fileNameOf(item.url), recentKind: item.kind },
+            // DOM 把 AVIF 换成可入库的 WebP/JPEG 后，请求头还在浏览器实际加载的那条上。
+            { requestUrl: item.thumbnailUrl ?? item.url, itemId: item.id },
+          );
         }
       } finally {
         setRunning(false);
         clearSelection();
       }
     },
-    [running, selected, importStates, setState, sendImport, pageUrl, startCollect, clearSelection],
+    [running, selected, importStates, pageUrl, startCollect, clearSelection],
   );
 
   /** 整页采集：B 站 / YouTube 这类页面的 `blob:` 流只能靠页面地址解析。 */
@@ -272,6 +299,7 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
         selection: { url: pageUrl, title: pageTitle || undefined },
       },
       { label: pageTitle || fileNameOf(pageUrl), recentKind: "page" },
+      { requestUrl: pageUrl },
     );
   }, [pageUrl, pageTitle, startCollect]);
 
@@ -289,12 +317,49 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
         return;
       }
       const byId = new Map(reply.data.map((task) => [task.id, task]));
-      setTasks((prev) =>
-        prev.map((task) => {
-          const fresh = byId.get(task.id);
-          return fresh ?? task;
-        }),
-      );
+      let changed = false;
+      const next = tasksRef.current.map((task) => {
+        const fresh = byId.get(task.id);
+        if (!fresh) {
+          return task;
+        }
+        const taskChanged =
+          fresh.state !== task.state ||
+          fresh.progress !== task.progress ||
+          fresh.asset_id !== task.asset_id ||
+          fresh.error !== task.error;
+        if (taskChanged) {
+          changed = true;
+        }
+        const binding = taskBindingsRef.current.get(fresh.id);
+        if (binding && taskChanged) {
+          setState(binding.itemId, taskToState(fresh));
+          if (!isTerminal(task) && isTerminal(fresh)) {
+            const status: RecentItem["status"] =
+              fresh.state === "completed"
+                ? fresh.asset_id
+                  ? "done"
+                  : "deduped"
+                : "error";
+            pushRecentItem({
+              key: `${binding.recentKind}|${binding.url}`,
+              kind: binding.recentKind,
+              label: binding.label,
+              url: binding.url,
+              status,
+              detail:
+                fresh.state === "completed"
+                  ? (fresh.asset_id ?? "")
+                  : (fresh.error ?? fresh.state),
+              at: Date.now(),
+            });
+          }
+        }
+        return fresh;
+      });
+      if (changed) {
+        commitTasks(next);
+      }
     };
     void poll();
     const timer = setInterval(() => void poll(), POLL_MS);
@@ -302,7 +367,7 @@ export function useIngest(scopeKey: string, pageUrl: string, pageTitle: string) 
       disposed = true;
       clearInterval(timer);
     };
-  }, [hasActive]);
+  }, [hasActive, commitTasks, setState]);
 
   return {
     selected,

@@ -23,6 +23,8 @@ import type {
   SubscribeTargetDTO,
 } from "@/api/types";
 import { describeError } from "@/lib/errors";
+import { settingNumber } from "@/pages/settings/defaults";
+import { useSettings } from "@/pages/settings/useSettings";
 
 const QUALITY_OPTIONS: { value: CollectQuality; label: string }[] = [
   { value: "best", label: translate("最高可用") },
@@ -31,11 +33,14 @@ const QUALITY_OPTIONS: { value: CollectQuality; label: string }[] = [
   { value: "audio", label: translate("仅音频") },
 ];
 
-/** 与服务端 scheduler 默认值保持一致（仅用于输入框占位提示）。 */
-const DEFAULT_INTERVAL: Record<SubscribeKind, number> = {
-  playlist: 1800,
-  live: 300,
-};
+/**
+ * 直播间录制优先级范围：与服务端 `watch::PRIORITY_MIN` / `PRIORITY_MAX` 保持一致。
+ * 数值越大越优先拿到并发空位；只影响排队任务谁先开跑，不会抢占已在录制的直播。
+ */
+const PRIORITY_MIN = -100;
+const PRIORITY_MAX = 100;
+
+const PRIORITY_HINT = translate("任务按优先级从高到低领取并发空位，不抢占正在录制的任务");
 
 const SUBSCRIPTIONS_KEY = ["collect", "subscriptions"];
 
@@ -91,10 +96,20 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
   const [url, setUrl] = useState("");
   const [intervalText, setIntervalText] = useState("");
   const [quality, setQuality] = useState<CollectQuality>("best");
+  const [priorityText, setPriorityText] = useState("0");
   const [showOptions, setShowOptions] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  // 留空时使用设置页「订阅检查间隔」配置的默认值；这里只作占位提示。
+  const settingsQuery = useSettings();
+  const defaultInterval = settingNumber(
+    settingsQuery.data?.values,
+    kind === "live"
+      ? "collect.live_interval_seconds"
+      : "collect.playlist_interval_seconds",
+  );
 
   const listQuery = useQuery({
     queryKey: SUBSCRIPTIONS_KEY,
@@ -116,6 +131,8 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
     onSuccess: async () => {
       setUrl("");
       setIntervalText("");
+      setQuality("best");
+      setPriorityText("0");
       setFormError(null);
       toast.add({
         title: translate("已添加订阅"),
@@ -169,6 +186,33 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
       }),
   });
 
+  const priorityMutation = useMutation({
+    mutationFn: (payload: { id: string; priority: number }) =>
+      subscriptionsApi.setPriority(payload.id, payload.priority),
+    onMutate: async ({ id, priority }) => {
+      await queryClient.cancelQueries({ queryKey: SUBSCRIPTIONS_KEY });
+      const previous = queryClient.getQueryData<SubscribeTargetDTO[]>(SUBSCRIPTIONS_KEY);
+      queryClient.setQueryData<SubscribeTargetDTO[]>(SUBSCRIPTIONS_KEY, (current) =>
+        current?.map((item) => (item.id === id ? { ...item, priority } : item)),
+      );
+      return { previous };
+    },
+    onSuccess: () => {
+      toast.add({ title: translate("优先级已更新"), type: "success" });
+    },
+    onError: (cause, _payload, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(SUBSCRIPTIONS_KEY, context.previous);
+      }
+      toast.add({
+        title: translate("优先级更新失败"),
+        description: describeError(cause),
+        type: "error",
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: SUBSCRIPTIONS_KEY }),
+  });
+
   const deleteMutation = useMutation({
     mutationFn: (id: string) => subscriptionsApi.remove(id),
     onSuccess: async () => {
@@ -201,6 +245,25 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
       }
       intervalSeconds = parsed;
     }
+    let priorityValue = 0;
+    if (kind === "live") {
+      const rawPriority = priorityText.trim();
+      const parsedPriority = Number(rawPriority === "" ? "0" : rawPriority);
+      if (
+        !Number.isInteger(parsedPriority) ||
+        parsedPriority < PRIORITY_MIN ||
+        parsedPriority > PRIORITY_MAX
+      ) {
+        setFormError(
+          translate("优先级需为 {{p0}} 到 {{p1}} 之间的整数", {
+            p0: PRIORITY_MIN,
+            p1: PRIORITY_MAX,
+          }),
+        );
+        return;
+      }
+      priorityValue = parsedPriority;
+    }
     setFormError(null);
     const request: CreateSubscribeRequest = {
       kind,
@@ -209,6 +272,7 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
       quality_id: quality,
       headers: [],
       interval_seconds: intervalSeconds,
+      priority: kind === "live" ? priorityValue : undefined,
     };
     createMutation.mutate(request);
   };
@@ -319,7 +383,7 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
                 value={intervalText}
                 onChange={(event) => setIntervalText(event.target.value)}
                 inputMode="numeric"
-                placeholder={String(DEFAULT_INTERVAL[kind])}
+                placeholder={String(defaultInterval)}
                 data-testid="subscribe-interval-input"
                 className="h-7 rounded-md border border-input bg-card px-2 text-xs text-foreground outline-none focus:border-emerald-500/60"
               />
@@ -339,6 +403,23 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
                 ))}
               </select>
             </label>
+            {isLiveKind && (
+              <label className="flex flex-col gap-1 text-[11px] text-muted-foreground" title={PRIORITY_HINT}>
+                {translate("录制优先级")}
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={PRIORITY_MIN}
+                  max={PRIORITY_MAX}
+                  step={1}
+                  value={priorityText}
+                  onChange={(event) => setPriorityText(event.target.value)}
+                  placeholder="0"
+                  data-testid="subscribe-priority-input"
+                  className="h-7 w-20 rounded-md border border-input bg-card px-2 text-xs text-foreground outline-none focus:border-emerald-500/60"
+                />
+              </label>
+            )}
           </div>
         )}
 
@@ -397,10 +478,16 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
                 target={target}
                 checking={checkMutation.isPending && checkMutation.variables === target.id}
                 toggling={toggleMutation.isPending && toggleMutation.variables?.id === target.id}
+                priorityBusy={
+                  priorityMutation.isPending && priorityMutation.variables?.id === target.id
+                }
                 confirming={confirmingId === target.id}
                 deleting={deleteMutation.isPending && deleteMutation.variables === target.id}
                 expanded={expandedId === target.id}
                 onToggle={(enabled) => toggleMutation.mutate({ id: target.id, enabled })}
+                onChangePriority={(nextPriority) =>
+                  priorityMutation.mutate({ id: target.id, priority: nextPriority })
+                }
                 onCheck={() => checkMutation.mutate(target.id)}
                 onAskDelete={() => setConfirmingId(target.id)}
                 onCancelDelete={() => setConfirmingId(null)}
@@ -417,14 +504,70 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
   );
 }
 
+/**
+ * 列表内的优先级输入：失焦 / 回车时提交，非法值回退；Escape 撤销输入。
+ * 父级用 `key={id}:{priority}` 重挂载来同步外部值（乐观更新 / 回滚 / 轮询）。
+ */
+function PriorityInput({
+  value,
+  disabled,
+  testId,
+  onCommit,
+}: {
+  value: number;
+  disabled: boolean;
+  testId: string;
+  onCommit: (priority: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+
+  const commit = () => {
+    const trimmed = text.trim();
+    const parsed = Number(trimmed === "" ? String(value) : trimmed);
+    if (!Number.isInteger(parsed) || parsed < PRIORITY_MIN || parsed > PRIORITY_MAX) {
+      setText(String(value));
+      return;
+    }
+    if (parsed !== value) {
+      onCommit(parsed);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      inputMode="numeric"
+      min={PRIORITY_MIN}
+      max={PRIORITY_MAX}
+      step={1}
+      value={text}
+      disabled={disabled}
+      aria-label={translate("录制优先级")}
+      data-testid={testId}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.currentTarget.blur();
+        } else if (event.key === "Escape") {
+          setText(String(value));
+        }
+      }}
+      className="h-5 w-14 rounded border border-input bg-card px-1 text-[10px] text-foreground outline-none focus:border-emerald-500/60 disabled:opacity-60"
+    />
+  );
+}
+
 function SubscriptionItem({
   target,
   checking,
   toggling,
+  priorityBusy,
   confirming,
   deleting,
   expanded,
   onToggle,
+  onChangePriority,
   onCheck,
   onAskDelete,
   onCancelDelete,
@@ -434,10 +577,12 @@ function SubscriptionItem({
   target: SubscribeTargetDTO;
   checking: boolean;
   toggling: boolean;
+  priorityBusy: boolean;
   confirming: boolean;
   deleting: boolean;
   expanded: boolean;
   onToggle: (enabled: boolean) => void;
+  onChangePriority: (priority: number) => void;
   onCheck: () => void;
   onAskDelete: () => void;
   onCancelDelete: () => void;
@@ -492,6 +637,18 @@ function SubscriptionItem({
         )}
         <span>{target.resolver_id}</span>
         <span>{translate("每 {{p0}} 检查", { p0: formatInterval(target.interval_seconds) })}</span>
+        {isLive && (
+          <label className="inline-flex items-center gap-1" title={PRIORITY_HINT}>
+            <span>{translate("优先级")}</span>
+            <PriorityInput
+              key={`${target.id}:${target.priority}`}
+              value={target.priority}
+              disabled={priorityBusy}
+              testId={`subscribe-priority-${target.id}`}
+              onCommit={onChangePriority}
+            />
+          </label>
+        )}
         {isLive ? (
           <span>{translate("场次 {{p0}}", { p0: target.session_count })}</span>
         ) : (

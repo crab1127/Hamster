@@ -531,6 +531,13 @@ export const subscriptionsApi = {
       query: { enabled: enabled ? "true" : "false" },
     }),
 
+  /** 修改直播间录制优先级（-100..100，越大越优先领取并发空位；不抢占已在录制的任务）。 */
+  setPriority: (id: string, priority: number) =>
+    apiFetch<SubscribeTargetDTO>(PATHS.collectSubscription(id), {
+      method: "PATCH",
+      query: { priority: String(priority) },
+    }),
+
   remove: (id: string) =>
     apiFetch<void>(PATHS.collectSubscription(id), { method: "DELETE" }),
 

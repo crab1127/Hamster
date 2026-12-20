@@ -368,6 +368,15 @@ function readElement(element: Element, skipped: MediaSkipped): MediaItem | null 
 }
 
 /**
+ * 单个媒体元素的解析结果（hover 快捷添加按钮复用同一套地址优先级）。
+ * 不可解析（`data:` / 内联流等）时返回 null。
+ */
+export function readMediaElement(element: Element): MediaItem | null {
+  const skipped: MediaSkipped = { inline: 0, unsupported: 0, other: 0 };
+  return readElement(element, skipped);
+}
+
+/**
  * `performance` 里的资源条目（D-074 修订）。
  *
  * 它补两道盲区：`webRequest` 只能观察**监听器注册之后**的请求（worker 睡着时直接漏），

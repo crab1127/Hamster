@@ -2,6 +2,7 @@ import { createCollect, importUrl, listCollect, probeUrl } from "./api";
 import { clearBadge, onContextClicked, registerContextMenus } from "./context-menu";
 import { getNetworkSnapshot, noteResourceHints } from "./network";
 import { listRecent, pushRecent } from "./recent";
+import { resumeTaskWatch, TASK_WATCH_ALARM, trackTask } from "./task-watch";
 import { connectServer } from "@/shared/server";
 import { t } from "@/i18n/core";
 import { MESSAGE } from "@/shared/messages";
@@ -47,13 +48,46 @@ function openPanelOnActionClick(): void {
 
 openPanelOnActionClick();
 
+/**
+ * 任务终态回写的兜底唤醒：service worker 会被回收，`setInterval` 随之消失；
+ * 每分钟拉一次 alarm 把 SW 叫醒，继续跟踪后台建出的任务（右键 / hover / 截图）。
+ */
+function ensureTaskWatchAlarm(): void {
+  void chrome.alarms
+    .get(TASK_WATCH_ALARM)
+    .then((existing) => {
+      if (!existing) {
+        return chrome.alarms.create(TASK_WATCH_ALARM, { periodInMinutes: 1 });
+      }
+      return undefined;
+    })
+    .catch(() => {
+      // alarms 不可用不影响 SW 存活期间的轮询。
+    });
+}
+
+ensureTaskWatchAlarm();
+resumeTaskWatch();
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === TASK_WATCH_ALARM) {
+    resumeTaskWatch();
+  }
+});
+
 chrome.runtime.onInstalled.addListener((details) => {
   console.info("[MediaForge] 扩展已安装/更新", details.reason);
   openPanelOnActionClick();
   registerContextMenus();
+  ensureTaskWatchAlarm();
+  resumeTaskWatch();
 });
 
-chrome.runtime.onStartup.addListener(openPanelOnActionClick);
+chrome.runtime.onStartup.addListener(() => {
+  openPanelOnActionClick();
+  ensureTaskWatchAlarm();
+  resumeTaskWatch();
+});
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   onContextClicked(info, tab);
@@ -150,8 +184,18 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
 
   if (type === MESSAGE.collectCreate) {
     const request = message.collect;
-    const selection = request?.selection as { url?: unknown; token?: unknown } | undefined;
-    if (!request?.kind || !selection || (request.kind === "torrent" ? !selection.token : !selection.url)) {
+    const selection = request?.selection as
+      | { url?: unknown; token?: unknown; base64?: unknown }
+      | undefined;
+    const missing =
+      !request?.kind ||
+      !selection ||
+      (request.kind === "torrent"
+        ? !selection.token
+        : request.kind === "screenshot"
+          ? !selection.base64
+          : !selection.url);
+    if (missing) {
       sendResponse({
         ok: false,
         code: "INVALID_REQUEST",
@@ -160,8 +204,22 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
       } satisfies CollectCreateReply);
       return;
     }
-    createCollect(request)
-      .then((reply): CollectCreateReply => reply)
+    createCollect(request, message.requestUrl)
+      .then((reply): CollectCreateReply => {
+        // 调用方带了「最近入库」条目（hover 快捷添加等）：建任务成功即写 collecting，
+        // 并登记后台跟踪，任务到终态后回写 done / deduped / error。
+        if (reply.ok && message.recentItem) {
+          const entry: RecentItem = {
+            ...message.recentItem,
+            status: "collecting",
+            detail: reply.data.id,
+            at: Date.now(),
+          };
+          void pushRecent(entry);
+          void trackTask(reply.data.id, entry.key);
+        }
+        return reply;
+      })
       .catch((error: unknown): ApiReply<CollectTaskView> => offline<CollectTaskView>(error))
       .then(sendResponse);
     return true;

@@ -20,6 +20,7 @@ interface SniffProbeRequest {
   label: string;
   url: string;
   pageUrl?: string;
+  cookie?: string;
 }
 
 async function ingest(req: SniffIngestRequest): Promise<{ ok: boolean; message: string }> {
@@ -32,7 +33,9 @@ async function ingest(req: SniffIngestRequest): Promise<{ ok: boolean; message: 
           ? translate("已加入 yt-dlp 下载")
           : req.request.kind === "gallery_dl"
             ? translate("已加入图集下载")
-            : translate("已加入下载队列"),
+            : req.request.kind === "screenshot"
+              ? translate("截图已加入任务")
+              : translate("已加入下载队列"),
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -90,6 +93,7 @@ export function useSniffIngest() {
           .probe({
             url: payload.url,
             referer: payload.pageUrl,
+            cookie: payload.cookie,
           })
           .then((result) => {
             void invoke("eval_in_webview", {

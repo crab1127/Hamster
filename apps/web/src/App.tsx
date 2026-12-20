@@ -1,5 +1,4 @@
 import { BrowserRouter, HashRouter } from "react-router-dom";
-import { Fragment, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@hdm/ui/components/toast";
 import { TooltipProvider } from "@hdm/ui/components/tooltip";
@@ -9,7 +8,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { rootQueryClient } from "@/lib/queryClient";
 import { ThemeProvider } from "@/theme/ThemeProvider";
 import { isTauri } from "@/lib/env";
-import { I18nProvider, useLocale } from "@hdm/i18n/react";
+import { I18nProvider } from "@hdm/i18n/react";
 import { i18n } from "@/i18n";
 
 const pages = import.meta.glob("./pages/**/*.tsx", { eager: false });
@@ -23,12 +22,6 @@ const defaultPage = {
   index: "/library",
 };
 
-/** 语言切换时重挂载路由树，保证使用静态 translate() 的组件也立即刷新。 */
-function LocaleRefresh({ children }: { children: ReactNode }) {
-  const locale = useLocale();
-  return <Fragment key={locale}>{children}</Fragment>;
-}
-
 function App() {
   return (
     <ThemeProvider>
@@ -39,9 +32,7 @@ function App() {
               <AuthGate>
                 <Router>
                   <KeepAliveProvider>
-                    <LocaleRefresh>
-                      <AppRouter pages={pages} defaultPage={defaultPage} />
-                    </LocaleRefresh>
+                    <AppRouter pages={pages} defaultPage={defaultPage} />
                   </KeepAliveProvider>
                 </Router>
               </AuthGate>

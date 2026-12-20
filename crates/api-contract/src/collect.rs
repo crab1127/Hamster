@@ -203,12 +203,14 @@ pub enum CollectKind {
     Stream,
     /// 播放列表（预留）。
     Playlist,
+    /// 截图：前端截好 PNG（base64）后建任务，服务端落盘并入库为截图素材。
+    Screenshot,
     /// 自定义扩展类型（预留）。
     Custom,
 }
 
 impl CollectKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Direct,
         Self::Ytdlp,
         Self::GalleryDl,
@@ -216,6 +218,7 @@ impl CollectKind {
         Self::Magnet,
         Self::Stream,
         Self::Playlist,
+        Self::Screenshot,
         Self::Custom,
     ];
 
@@ -228,6 +231,7 @@ impl CollectKind {
             Self::Magnet => "magnet",
             Self::Stream => "stream",
             Self::Playlist => "playlist",
+            Self::Screenshot => "screenshot",
             Self::Custom => "custom",
         }
     }
@@ -241,6 +245,7 @@ impl CollectKind {
             Self::Magnet => "磁力",
             Self::Stream => "流媒体",
             Self::Playlist => "播放列表",
+            Self::Screenshot => "截图",
             Self::Custom => "自定义",
         }
     }
@@ -256,7 +261,7 @@ impl CollectKind {
     pub const fn is_supported(self) -> bool {
         matches!(
             self,
-            Self::Direct | Self::Ytdlp | Self::GalleryDl | Self::Torrent
+            Self::Direct | Self::Ytdlp | Self::GalleryDl | Self::Torrent | Self::Screenshot
         )
     }
 }
@@ -438,6 +443,10 @@ pub struct TaskOptions {
     /// 可选的 User-Agent；同样随任务落库。
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// 原站 Cookie（防盗链 / 登录态）。随任务落库供重试沿用；
+    /// 不对外暴露到 DTO / 列表响应，也不写日志。
+    #[serde(default)]
+    pub cookie: Option<String>,
 }
 
 /// 直链任务的选择信息。
@@ -469,6 +478,9 @@ pub struct YtdlpSelection {
     pub thumbnail_url: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
+    /// 解析识别为直播间（非回放 / 播放列表）：建任务时自动登记直播间监听并绑定录制场次。
+    #[serde(default)]
+    pub is_live: bool,
     #[serde(flatten)]
     pub options: TaskOptions,
 }
@@ -495,6 +507,24 @@ pub struct TorrentSelection {
     pub options: TaskOptions,
 }
 
+/// 截图任务的选择信息：PNG 字节（base64）由前端上传，服务端落盘后建任务入库。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenshotSelection {
+    /// PNG 字节的 base64（可带 `data:image/png;base64,` 前缀）。
+    pub base64: String,
+    /// `page`（整页）或 `region`（区域）；缺省按整页。
+    #[serde(default)]
+    pub shot_kind: Option<String>,
+    /// 截的是哪个页面（只用于回填来源，服务端不访问它）。
+    #[serde(default)]
+    pub page_url: Option<String>,
+    /// 截图标题（用于起文件名）。
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(flatten)]
+    pub options: TaskOptions,
+}
+
 /// `POST /api/collect/tasks` 请求体：`{ kind, selection }`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "selection", rename_all = "snake_case")]
@@ -503,6 +533,7 @@ pub enum CreateTaskRequest {
     Ytdlp(YtdlpSelection),
     GalleryDl(GalleryDlSelection),
     Torrent(TorrentSelection),
+    Screenshot(ScreenshotSelection),
 }
 
 impl CreateTaskRequest {
@@ -512,6 +543,7 @@ impl CreateTaskRequest {
             Self::Ytdlp(_) => CollectKind::Ytdlp,
             Self::GalleryDl(_) => CollectKind::GalleryDl,
             Self::Torrent(_) => CollectKind::Torrent,
+            Self::Screenshot(_) => CollectKind::Screenshot,
         }
     }
 
@@ -521,6 +553,7 @@ impl CreateTaskRequest {
             Self::Ytdlp(sel) => &sel.options,
             Self::GalleryDl(sel) => &sel.options,
             Self::Torrent(sel) => &sel.options,
+            Self::Screenshot(sel) => &sel.options,
         }
     }
 }
@@ -530,7 +563,7 @@ pub struct DownloadTaskDTO {
     pub id: String,
     /// 目标库 id。
     pub library_id: String,
-    /// 任务类型：`direct` / `ytdlp` / `gallery_dl` / `torrent`。
+    /// 任务类型：`direct` / `ytdlp` / `gallery_dl` / `torrent` / `screenshot`。
     pub kind: String,
     /// `search`（从结果里点下载）或 `url`（粘贴链接）。
     pub source: String,
@@ -610,6 +643,9 @@ pub struct SubscribeTargetDTO {
     pub library_id: String,
     pub enabled: bool,
     pub interval_seconds: i64,
+    /// 直播间录制任务的领取优先级：数值越大越优先拿到并发空位（默认 0，播放列表恒为 0）。
+    #[serde(default)]
+    pub priority: i64,
     pub last_checked_at: Option<String>,
     pub last_error: Option<String>,
     pub consecutive_failures: i64,
@@ -660,8 +696,12 @@ pub struct CreateSubscribeRequest {
     pub title: Option<String>,
     /// 请求头（Cookie / Referer 等）。数组形式避免 map 的键顺序问题。
     pub headers: Vec<(String, String)>,
-    /// 检查间隔（秒）；缺省 1800，小于 60 按 60 算。
+    /// 检查间隔（秒）；缺省取设置页「订阅检查间隔」的配置（播放列表默认 3600 / 直播间 300），
+    /// 小于 60 按 60 算。
     pub interval_seconds: Option<i64>,
+    /// 仅直播间：录制任务的领取优先级（缺省 0，范围 -100..=100）；数值越大越优先拿到并发空位，
+    /// 播放列表订阅传非 0 会被拒绝。
+    pub priority: Option<i64>,
 }
 
 impl Default for SubscribeKind {

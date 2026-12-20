@@ -31,12 +31,14 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     // 防盗链头随任务落库：重启 / 重试后仍能带上，不再依赖进程内 map。
     let referer = row.referer.clone();
     let user_agent = row.user_agent.clone();
+    let cookie = row.cookie.clone();
     svc.set_state(&row.id, task::STATE_DOWNLOADING).await;
 
     match fetch_to_file(
         &row.url,
         referer.as_deref(),
         user_agent.as_deref(),
+        cookie.as_deref(),
         &task_dir.join(&out_name),
     )
     .await
@@ -55,6 +57,7 @@ async fn fetch_to_file(
     url: &str,
     referer: Option<&str>,
     user_agent: Option<&str>,
+    cookie: Option<&str>,
     dest: &std::path::Path,
 ) -> Result<PathBuf, String> {
     let client = reqwest::Client::builder()
@@ -80,6 +83,9 @@ async fn fetch_to_file(
         let mut request = client
             .get(&current)
             .header(reqwest::header::USER_AGENT, agent);
+        if let Some(cookie) = cookie.filter(|value| !value.trim().is_empty()) {
+            request = request.header(reqwest::header::COOKIE, cookie.trim());
+        }
         if let Some(referer) = referer.filter(|r| !r.trim().is_empty()) {
             request = request.header(reqwest::header::REFERER, referer);
         } else if current.to_ascii_lowercase().contains("bilivideo")

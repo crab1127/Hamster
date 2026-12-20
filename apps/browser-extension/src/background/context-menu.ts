@@ -2,18 +2,19 @@ import { fileNameOf, kindFromUrl } from "@/shared/media";
 import { t } from "@/i18n/core";
 import { MESSAGE } from "@/shared/messages";
 import type { ClipExtractReply, RecentItem } from "@/shared/messages";
-import { createClip, createCollect, createLink, createText, importUrl } from "./api";
+import { createClip, createCollect, createLink, createText } from "./api";
 import { pushRecent, recentKey } from "./recent";
 import { captureFullPage, captureRegionShot, type ShotKind } from "./screenshot";
+import { trackTask } from "./task-watch";
 
 /**
  * 右键「收藏到 MediaForge」（迭代 20 批次 5 / D-071）。
  *
  * 入口分工（与侧栏一致，只是省掉打开面板这一步）：
- * - 图片 → `POST /api/import/url`（单张，同步）
+ * - 图片 → `POST /api/collect/tasks`（`direct` 任务，异步下载入库）
  * - 视频 / 音频 → `POST /api/collect/tasks`（交给 yt-dlp）
  * - 网页 → **剪藏**（`/api/assets/clips`）：正文 markdown + 图片本地化，迭代 24
- * - 网页 → **截图**（`/api/assets/screenshots`）：整页拼接 / 区域框选，迭代 25
+ * - 网页 → **截图**（`/api/collect/tasks` `screenshot` 任务）：整页拼接 / 区域框选，迭代 25
  *
  * 视频元素的 `srcUrl` 常常是 `blob:`（播放器自己拼的流），所以视频右键一律用
  * **页面地址**建采集任务，而不是那个没用的 blob 地址（迭代 20 §2）。
@@ -77,11 +78,23 @@ function item(
 }
 
 async function saveImage(url: string, referer?: string): Promise<void> {
-  const reply = await importUrl({ url, referer, file_name: fileNameOf(url) });
+  // 右键单张图片也走任务：建 direct 任务带 cookie / referer，和服务 worker
+  // 补全原站请求头，避免防盗链图片失败；任务中心能看到进度与失败原因。
+  const reply = await createCollect(
+    {
+      kind: "direct",
+      selection: {
+        url,
+        referer,
+        file_name: fileNameOf(url),
+        file_type: "image",
+      },
+    },
+    url,
+  );
   if (reply.ok) {
-    await pushRecent(
-      item("image", url, reply.data.deduped ? "deduped" : "done", reply.data.asset_id),
-    );
+    await pushRecent(item("image", url, "collecting", reply.data.id));
+    await trackTask(reply.data.id, recentKey(url, "image"));
     await bumpBadge(false);
   } else {
     await pushRecent(item("image", url, "error", `${reply.code}: ${reply.message}`));
@@ -93,6 +106,7 @@ async function collectPage(url: string, kind: RecentItem["kind"], title?: string
   const reply = await createCollect({ kind: "ytdlp", selection: { url, title } });
   if (reply.ok) {
     await pushRecent(item(kind, url, "collecting", reply.data.id));
+    await trackTask(reply.data.id, recentKey(url, kind));
     await bumpBadge(false);
   } else {
     await pushRecent(item(kind, url, "error", `${reply.code}: ${reply.message}`));
@@ -253,20 +267,15 @@ async function saveShot(
     return;
   }
 
-  const parts = [
-    outcome.frames > 1
-      ? t("recent.framesJoined", { count: outcome.frames })
-      : t("recent.savedToLibrary"),
-  ];
+  const parts = [t("recent.shotQueued", { id: outcome.taskId })];
+  if (outcome.frames > 1) {
+    parts.push(t("recent.framesJoined", { count: outcome.frames }));
+  }
   if (outcome.truncated) {
     parts.push(t("recent.pageTooLong"));
   }
-  await pushRecent(
-    entry(
-      outcome.deduped ? "deduped" : "done",
-      outcome.deduped ? t("recent.shotExists") : parts.join(" · "),
-    ),
-  );
+  await pushRecent(entry("collecting", parts.join(" · ")));
+  await trackTask(outcome.taskId, key);
   await bumpBadge(false);
 }
 

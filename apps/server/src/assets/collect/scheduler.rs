@@ -12,18 +12,48 @@ use hdm_resolver::{LiveStatus, ResolverContext, ResolverRequest, RESOLVER_YTDLP}
 use model_runtime::ToolId;
 use time::OffsetDateTime;
 
+use crate::db::Db;
 use crate::error::ApiError;
 
 use super::{watch, CollectService};
 
 /// 调度器轮询间隔：即使没有到期的目标，也每 30 秒醒一次看有没有新订阅。
 pub const TICK_INTERVAL: Duration = Duration::from_secs(30);
-/// 默认检查间隔（新增播放列表订阅未指定时用）：30 分钟。
-pub const DEFAULT_INTERVAL_SECS: i64 = 1800;
-/// 直播间默认检查间隔：5 分钟。开播延迟最多几分钟，比列表监听更频繁。
+/// 设置页「播放列表订阅默认检查间隔」的 key（秒）。
+/// 默认值镜像 `settings_api::DEFINITIONS`，两处必须同步。
+pub const PLAYLIST_INTERVAL_SETTING: &str = "collect.playlist_interval_seconds";
+/// 设置页「直播间默认检查间隔」的 key（秒）。
+/// 默认值镜像 `settings_api::DEFINITIONS`，两处必须同步。
+pub const LIVE_INTERVAL_SETTING: &str = "collect.live_interval_seconds";
+/// 播放列表订阅默认检查间隔兜底值（设置缺失 / 非法时用）：60 分钟。
+pub const DEFAULT_INTERVAL_SECS: i64 = 3600;
+/// 直播间默认检查间隔兜底值：5 分钟。开播延迟最多几分钟，比列表监听更频繁。
 pub const DEFAULT_LIVE_INTERVAL_SECS: i64 = 300;
 /// 退避上限：6 小时。
 const MAX_BACKOFF_SECS: i64 = 6 * 3600;
+
+/// 新增订阅未显式指定间隔时的默认值：优先读设置页配置，缺失 / 非法时回落常量。
+///
+/// 每次创建订阅时现读，设置页改完立即作用于下一个新订阅；已有订阅保留各自的
+/// `interval_seconds`（可能被用户单独改过），不会被追溯覆盖。
+pub async fn default_interval_seconds(db: &Db, live: bool) -> i64 {
+    let (key, fallback) = if live {
+        (LIVE_INTERVAL_SETTING, DEFAULT_LIVE_INTERVAL_SECS)
+    } else {
+        (PLAYLIST_INTERVAL_SETTING, DEFAULT_INTERVAL_SECS)
+    };
+    let configured: Option<String> =
+        sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(db.pool())
+            .await
+            .ok()
+            .flatten();
+    configured
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|seconds| *seconds >= 60)
+        .unwrap_or(fallback)
+}
 
 /// 计算下一次检查的等待秒数。
 ///
@@ -154,6 +184,7 @@ impl CollectService {
                 duration_ms: None,
                 thumbnail_url: None,
                 provider: None,
+                is_live: false,
                 options: hdm_api_contract::TaskOptions {
                     library_id: Some(target.library_id.clone()),
                     file_name: None,
@@ -161,6 +192,7 @@ impl CollectService {
                     extension: None,
                     referer: None,
                     user_agent: None,
+                    cookie: None,
                 },
             };
             match self
@@ -168,6 +200,8 @@ impl CollectService {
                 .await
             {
                 Ok(dto) => {
+                    // 绑定来源订阅：队列领取按 watch_targets.priority 排序，订阅任务必须带 watch_target_id。
+                    let _ = watch::link_task(&self.global, &dto.id, target_id, &entry.entry_key).await;
                     let _ = watch::mark_entry(&self.global, &entry.id, watch::ENTRY_QUEUED, Some(&dto.id)).await;
                     queued += 1;
                 }
@@ -250,6 +284,8 @@ impl CollectService {
                         duration_ms: None,
                         thumbnail_url: None,
                         provider: None,
+                        // 字段由本函数自己绑定场次与任务，不再触发「建任务自动登记直播间」。
+                        is_live: false,
                         options: hdm_api_contract::TaskOptions {
                             library_id: Some(target.library_id.clone()),
                             file_name: None,
@@ -257,6 +293,7 @@ impl CollectService {
                             extension: None,
                             referer: None,
                             user_agent: None,
+                            cookie: None,
                         },
                     };
                     match self
@@ -382,5 +419,40 @@ mod tests {
         let parsed = parse_headers(Some(r#"[["Cookie","a=b"],["Referer","https://x"]]"#));
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].0, "Cookie");
+    }
+
+    #[tokio::test]
+    async fn default_interval_reads_settings_and_falls_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect_global(&dir.path().join("global.db"))
+            .await
+            .expect("global connect");
+        // 未配置时用兜底常量（与设置页默认值一致）。
+        assert_eq!(default_interval_seconds(&db, false).await, DEFAULT_INTERVAL_SECS);
+        assert_eq!(default_interval_seconds(&db, true).await, DEFAULT_LIVE_INTERVAL_SECS);
+
+        for (key, value) in [
+            (PLAYLIST_INTERVAL_SETTING, "7200"),
+            (LIVE_INTERVAL_SETTING, "600"),
+        ] {
+            sqlx::query(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, '2026-01-01T00:00:00Z')",
+            )
+            .bind(key)
+            .bind(value)
+            .execute(db.pool())
+            .await
+            .expect("insert setting");
+        }
+        assert_eq!(default_interval_seconds(&db, false).await, 7200);
+        assert_eq!(default_interval_seconds(&db, true).await, 600);
+
+        // 低于 60 秒的脏值回落兜底常量。
+        sqlx::query("UPDATE app_settings SET value = '10' WHERE key = ?")
+            .bind(LIVE_INTERVAL_SETTING)
+            .execute(db.pool())
+            .await
+            .expect("update setting");
+        assert_eq!(default_interval_seconds(&db, true).await, DEFAULT_LIVE_INTERVAL_SECS);
     }
 }

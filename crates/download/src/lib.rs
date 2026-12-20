@@ -12,11 +12,16 @@
 pub mod aria2;
 pub mod classify;
 pub mod config;
+pub mod cookies;
 pub mod engine;
 pub mod filename;
 pub mod ytdlp;
 
 pub use aria2::{build_args as aria2_build_args, Aria2Mode, Aria2Request};
+pub use cookies::{
+    cookie_header_value, cookie_scope_domain, host_of, netscape_cookie_file, same_cookie_scope,
+    TempCookieFile,
+};
 pub use classify::{
     canonical_extension, classify, classify_content_type, extension_from_content_type,
     is_image_ext, looks_like_direct_file, looks_like_image, looks_like_magnet, looks_like_stream,
@@ -28,10 +33,10 @@ pub use filename::{
     filename_hint, sanitize_filename, url_basename, url_extension, YTDLP_OUTPUT_TEMPLATE,
 };
 pub use ytdlp::{
-    clamp_limit, download_args, flat_playlist_args, parse_done_line, parse_error_line,
-    parse_probe_json, parse_progress_line, parse_search_json, probe_args, search_args,
-    search_target,
-    subtitle_fetch_args, validate_format_id, validate_url, ProbeFormat, ProbeInfo, ProgressLine,
-    Provider, Quality, SearchHit, BROWSER_USER_AGENT, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT,
-    SUBTITLE_FORMAT, SUBTITLE_LANGS,
+    clamp_limit, download_args, download_args_with_headers, flat_playlist_args,
+    flat_playlist_args_with_cookie, parse_done_line, parse_error_line, parse_probe_json,
+    parse_progress_line, parse_search_json, probe_args, probe_args_with_cookie, search_args,
+    search_target, subtitle_fetch_args, validate_format_id, validate_url, ProbeFormat, ProbeInfo,
+    ProgressLine, Provider, Quality, SearchHit, BROWSER_USER_AGENT, DEFAULT_SEARCH_LIMIT,
+    MAX_SEARCH_LIMIT, SUBTITLE_FORMAT, SUBTITLE_LANGS,
 };

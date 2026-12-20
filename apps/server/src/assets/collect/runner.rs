@@ -14,7 +14,7 @@ use tokio::{
     sync::OwnedSemaphorePermit,
 };
 
-use super::{aria2_runner, gallery, task, CollectService};
+use super::{aria2_runner, gallery, screenshot_runner, task, CollectService};
 
 /// 拿一个已 `preparing` 的任务跑到底。返回时保证状态已落库、许可已释放。
 pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSemaphorePermit) {
@@ -28,6 +28,10 @@ pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSem
     }
     if row.engine == task::ENGINE_GALLERYDL {
         gallery::run(svc, row, permit).await;
+        return;
+    }
+    if row.engine == task::ENGINE_SCREENSHOT {
+        screenshot_runner::run(svc, row, permit).await;
         return;
     }
 
@@ -77,7 +81,21 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     let subtitle_dir = subtitle_dir.exists().then_some(subtitle_dir);
 
     let custom_template = super::task::ytdlp_output_template(row);
-    let args = model_runtime::download_args(
+    // 原站 Cookie 走按域限定的临时文件（`--cookies`）：不拼进 `--add-header`，
+    // 避免随重定向带到第三方 CDN，也不出现在进程命令行里。
+    let cookie_file = download::TempCookieFile::create(&row.url, row.cookie.as_deref());
+    // 其余原站请求头（Referer）继续透传，防盗链依赖它。
+    let extra_headers: Vec<(String, String)> = [("Referer", row.referer.as_deref())]
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let value = value?.trim();
+            if value.is_empty() || value.contains('\r') || value.contains('\n') {
+                return None;
+            }
+            Some((name.to_string(), value.to_string()))
+        })
+        .collect();
+    let args = download::download_args_with_headers(
         &row.url,
         quality,
         &download_dir,
@@ -86,6 +104,8 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         // probe 选定的格式（D-079）：续传 / 重试都沿用，不能被降回 best。
         row.format_id.as_deref(),
         custom_template.as_deref(),
+        &extra_headers,
+        cookie_file.path(),
     );
 
     // debug 级别留一份完整参数：出问题时能直接照着复现，不用猜
