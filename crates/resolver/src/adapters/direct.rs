@@ -10,7 +10,10 @@ use hdm_api_contract::{DirectContent, MediaType};
 
 use crate::{
     error::ResolverError,
-    types::{ProbeResult, QualityOption, ResolverCapabilities, ResolverContext, ResolverRequest, RESOLVER_DIRECT},
+    types::{
+        ProbeResult, QualityOption, ResolverCapabilities, ResolverContext, ResolverRequest,
+        RESOLVER_DIRECT,
+    },
     MediaResolver,
 };
 
@@ -49,8 +52,7 @@ impl MediaResolver for DirectResolver {
         if raw.is_empty() {
             return Err(ResolverError::InvalidRequest("缺少链接 url".to_string()));
         }
-        let url = download::validate_url(raw)
-            .map_err(ResolverError::InvalidRequest)?;
+        let url = download::validate_url(raw).map_err(ResolverError::InvalidRequest)?;
 
         let remote = request.remote.clone().unwrap_or_default();
         let content_type = remote.content_type.as_deref();
@@ -170,7 +172,10 @@ mod tests {
             content_type: Some("video/mp4".to_string()),
             content_length: Some(4096),
         });
-        let result = resolver.probe(&ResolverContext::default(), &req).await.unwrap();
+        let result = resolver
+            .probe(&ResolverContext::default(), &req)
+            .await
+            .unwrap();
         assert_eq!(result.resolver_id, RESOLVER_DIRECT);
         assert_eq!(result.media_type, MediaType::Video);
         match result.payload {
@@ -190,7 +195,10 @@ mod tests {
             content_type: Some("text/html".to_string()),
             ..Default::default()
         });
-        let error = resolver.probe(&ResolverContext::default(), &req).await.unwrap_err();
+        let error = resolver
+            .probe(&ResolverContext::default(), &req)
+            .await
+            .unwrap_err();
         assert!(error.is_not_applicable());
     }
 
@@ -198,7 +206,10 @@ mod tests {
     async fn stream_is_unsupported() {
         let resolver = DirectResolver;
         let req = request("https://cdn.example.com/live/index.m3u8");
-        let error = resolver.probe(&ResolverContext::default(), &req).await.unwrap_err();
+        let error = resolver
+            .probe(&ResolverContext::default(), &req)
+            .await
+            .unwrap_err();
         assert!(matches!(
             error,
             ResolverError::Unsupported { feature: "stream" }
@@ -209,7 +220,10 @@ mod tests {
     async fn falls_back_to_url_extension() {
         let resolver = DirectResolver;
         let req = request("https://cdn.example.com/doc/file.PDF?x=1");
-        let result = resolver.probe(&ResolverContext::default(), &req).await.unwrap();
+        let result = resolver
+            .probe(&ResolverContext::default(), &req)
+            .await
+            .unwrap();
         assert_eq!(result.media_type, MediaType::Unknown);
         match result.payload {
             crate::types::ResolverPayload::Direct(content) => {

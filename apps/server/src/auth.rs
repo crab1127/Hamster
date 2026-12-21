@@ -41,11 +41,7 @@ async fn auth_status(State(state): State<AppState>, request: Request) -> Json<Au
 }
 
 /// 挂在最外层附近：静态资源与健康检查放行，其余 `/api/**` 在启用口令时校验。
-pub async fn require_auth(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
+pub async fn require_auth(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if request.method() == Method::OPTIONS {
         return next.run(request).await;
     }

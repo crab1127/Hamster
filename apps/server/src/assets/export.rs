@@ -247,7 +247,9 @@ fn unique_dest(dir: &Path, file_name: &str) -> PathBuf {
         .map(|stem| stem.to_string_lossy().to_string())
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| "asset".to_string());
-    let ext = path.extension().map(|ext| ext.to_string_lossy().to_string());
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_string());
 
     let mut index = 1u32;
     loop {
@@ -262,7 +264,11 @@ fn unique_dest(dir: &Path, file_name: &str) -> PathBuf {
         index += 1;
         if index > 100_000 {
             // 病态目录（同名文件过多）：退回原文件名 + 时间戳，保证还能写出去。
-            return dir.join(format!("{stem}-{}.{}", std::process::id(), ext.as_deref().unwrap_or("bin")));
+            return dir.join(format!(
+                "{stem}-{}.{}",
+                std::process::id(),
+                ext.as_deref().unwrap_or("bin")
+            ));
         }
     }
 }

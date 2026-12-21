@@ -50,9 +50,8 @@ fn parse_content(raw: &str) -> Result<BoardContent, ApiError> {
     if raw.trim().is_empty() {
         return Ok(BoardContent::default());
     }
-    serde_json::from_str(raw).map_err(|err| {
-        ApiError::Internal(anyhow::anyhow!("画布 content JSON 损坏: {err}"))
-    })
+    serde_json::from_str(raw)
+        .map_err(|err| ApiError::Internal(anyhow::anyhow!("画布 content JSON 损坏: {err}")))
 }
 
 fn serialize_content(content: &BoardContent) -> Result<String, ApiError> {
@@ -152,10 +151,7 @@ async fn load_asset_map(
     Ok(map)
 }
 
-async fn hydrate_nodes(
-    db: &Db,
-    content: &BoardContent,
-) -> Result<Vec<BoardNodeDTO>, ApiError> {
+async fn hydrate_nodes(db: &Db, content: &BoardContent) -> Result<Vec<BoardNodeDTO>, ApiError> {
     let asset_ids: Vec<String> = content
         .nodes
         .iter()
@@ -191,11 +187,10 @@ async fn hydrate_nodes(
 
 /// 列表：摘要 + 节点数；最近更新的排前面。
 pub async fn list_boards(db: &Db) -> anyhow::Result<Vec<BoardDTO>> {
-    let rows = sqlx::query_as::<_, BoardRow>(&format!(
-        "{BOARD_SELECT} ORDER BY updated_at DESC, id"
-    ))
-    .fetch_all(db.pool())
-    .await?;
+    let rows =
+        sqlx::query_as::<_, BoardRow>(&format!("{BOARD_SELECT} ORDER BY updated_at DESC, id"))
+            .fetch_all(db.pool())
+            .await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let content = parse_content(&row.content).unwrap_or_default();
@@ -215,8 +210,7 @@ pub async fn get_board_detail(db: &Db, id: &str) -> Result<BoardDetailDTO, ApiEr
     let (row, content) = get_board(db, id).await?;
     let nodes = hydrate_nodes(db, &content).await?;
     // 悬空连线（端点节点已因素材软删被过滤）一并丢掉，避免前端画到空气里。
-    let visible: std::collections::HashSet<&str> =
-        nodes.iter().map(|n| n.id.as_str()).collect();
+    let visible: std::collections::HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
     let edges = content
         .edges
         .iter()

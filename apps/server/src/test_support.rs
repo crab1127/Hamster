@@ -8,11 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 
 use crate::{
-    assets::events::SseEvent,
-    config::ServerConfig,
-    db::Db,
-    library,
-    library_ctx::LibraryRegistry,
+    assets::events::SseEvent, config::ServerConfig, db::Db, library, library_ctx::LibraryRegistry,
 };
 
 /// 临时目录下的一对库：`library` 跑 library migration，`global` 跑 global migration。
@@ -66,7 +62,8 @@ pub async fn dual_db() -> DualDb {
 }
 
 /// 双库 + 已打开该库的 [`LibraryRegistry`]（给 AnalysisWorker / CollectService 用）。
-pub async fn dual_db_with_registry() -> (DualDb, Arc<LibraryRegistry>, broadcast::Sender<SseEvent>) {
+pub async fn dual_db_with_registry() -> (DualDb, Arc<LibraryRegistry>, broadcast::Sender<SseEvent>)
+{
     let fx = dual_db().await;
     let (events, _) = broadcast::channel(256);
     let registry = Arc::new(LibraryRegistry::new(
@@ -74,9 +71,6 @@ pub async fn dual_db_with_registry() -> (DualDb, Arc<LibraryRegistry>, broadcast
         Arc::clone(&fx.app_config),
         events.clone(),
     ));
-    registry
-        .open(&fx.library_root, Some("test"))
-        .await
-        .unwrap();
+    registry.open(&fx.library_root, Some("test")).await.unwrap();
     (fx, registry, events)
 }

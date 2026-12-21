@@ -170,6 +170,8 @@ const PATHS = {
     `${PREFIX}/collect/subscriptions/${encodeURIComponent(id)}/check`,
   collectSubscriptionSessions: (id: string) =>
     `${PREFIX}/collect/subscriptions/${encodeURIComponent(id)}/sessions`,
+  collectSubscriptionRecord: (id: string) =>
+    `${PREFIX}/collect/subscriptions/${encodeURIComponent(id)}/record`,
   scan: `${PREFIX}/assets/scan`,
   scanStatus: (scanId: string) =>
     `${PREFIX}/assets/scan/${encodeURIComponent(scanId)}/status`,
@@ -550,6 +552,12 @@ export const subscriptionsApi = {
   /** 直播间历史场次（含当前活跃）。 */
   sessions: (id: string) =>
     apiFetch<LiveSessionDTO[]>(PATHS.collectSubscriptionSessions(id)),
+
+  /** 清掉本场停录标记，并按当前开播状态新建录制任务。 */
+  record: (id: string) =>
+    apiFetch<SubscribeTargetDTO>(PATHS.collectSubscriptionRecord(id), {
+      method: "POST",
+    }),
 };
 
 /**

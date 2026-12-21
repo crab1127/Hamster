@@ -51,16 +51,14 @@ fn path_of(url: &str) -> String {
 }
 
 fn has_ext(path: &str, extensions: &[&str]) -> bool {
-    extensions.iter().any(|ext| {
-        path.ends_with(&format!(".{ext}")) || path.contains(&format!(".{ext}@"))
-    })
+    extensions
+        .iter()
+        .any(|ext| path.ends_with(&format!(".{ext}")) || path.contains(&format!(".{ext}@")))
 }
 
 fn is_bilibili_cdn(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    lower.contains("bilivideo.com")
-        || lower.contains("upos-")
-        || lower.contains("mirror.bili")
+    lower.contains("bilivideo.com") || lower.contains("upos-") || lower.contains("mirror.bili")
 }
 
 fn is_http_url(raw: &str) -> bool {
@@ -394,8 +392,12 @@ mod tests {
 
     #[test]
     fn legacy_helpers() {
-        assert!(looks_like_direct_file("https://cdn.example.com/a/file.PDF?x=1"));
-        assert!(!looks_like_direct_file("https://www.bilibili.com/video/BV1xx"));
+        assert!(looks_like_direct_file(
+            "https://cdn.example.com/a/file.PDF?x=1"
+        ));
+        assert!(!looks_like_direct_file(
+            "https://www.bilibili.com/video/BV1xx"
+        ));
         assert!(looks_like_image("https://a.com/pic/cover.jpg@672w"));
     }
 
@@ -421,8 +423,14 @@ mod tests {
             classify_content_type(Some("image/jpeg")),
             ResponseKind::Image
         );
-        assert_eq!(classify_content_type(Some("audio/mpeg")), ResponseKind::Audio);
-        assert_eq!(classify_content_type(Some("video/mp4")), ResponseKind::Video);
+        assert_eq!(
+            classify_content_type(Some("audio/mpeg")),
+            ResponseKind::Audio
+        );
+        assert_eq!(
+            classify_content_type(Some("video/mp4")),
+            ResponseKind::Video
+        );
         // 防盗链 HTML 页面即使 URL 以 .jpg 结尾也应走页面解析
         assert_eq!(
             classify_content_type(Some("text/html; charset=utf-8")),

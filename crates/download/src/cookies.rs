@@ -114,7 +114,11 @@ pub fn netscape_cookie_file(host: &str, cookie_header: &str) -> Option<String> {
     if pairs.is_empty() {
         return None;
     }
-    let include_sub = if domain.starts_with('.') { "TRUE" } else { "FALSE" };
+    let include_sub = if domain.starts_with('.') {
+        "TRUE"
+    } else {
+        "FALSE"
+    };
     let mut out = String::from("# Netscape HTTP Cookie File\n");
     for (name, value) in pairs {
         out.push_str(&format!(
@@ -167,7 +171,10 @@ pub struct TempCookieFile {
 impl TempCookieFile {
     /// `cookie_header` 为 `None` / 空 / 解析不出 host 时返回空壳（不写文件）。
     pub fn create(url: &str, cookie_header: Option<&str>) -> Self {
-        let Some(cookie) = cookie_header.map(str::trim).filter(|value| !value.is_empty()) else {
+        let Some(cookie) = cookie_header
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
             return Self { path: None };
         };
         let Some(host) = host_of(url) else {
@@ -203,10 +210,19 @@ mod tests {
 
     #[test]
     fn host_extraction_handles_ports_and_ipv6() {
-        assert_eq!(host_of("https://www.bilibili.com/video/BV1?a=1").as_deref(), Some("www.bilibili.com"));
-        assert_eq!(host_of("http://127.0.0.1:8080/x").as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            host_of("https://www.bilibili.com/video/BV1?a=1").as_deref(),
+            Some("www.bilibili.com")
+        );
+        assert_eq!(
+            host_of("http://127.0.0.1:8080/x").as_deref(),
+            Some("127.0.0.1")
+        );
         assert_eq!(host_of("http://[::1]:8080/x").as_deref(), Some("[::1]"));
-        assert_eq!(host_of("http://user:pw@Example.COM:81/").as_deref(), Some("example.com"));
+        assert_eq!(
+            host_of("http://user:pw@Example.COM:81/").as_deref(),
+            Some("example.com")
+        );
         assert!(host_of("not a url").is_none());
     }
 
@@ -224,14 +240,21 @@ mod tests {
 
     #[test]
     fn same_scope_compares_registrable_domains() {
-        assert!(same_cookie_scope("https://www.bilibili.com/a", "https://api.bilibili.com/b"));
-        assert!(!same_cookie_scope("https://www.bilibili.com/a", "https://cdn.bilivideo.com/b"));
+        assert!(same_cookie_scope(
+            "https://www.bilibili.com/a",
+            "https://api.bilibili.com/b"
+        ));
+        assert!(!same_cookie_scope(
+            "https://www.bilibili.com/a",
+            "https://cdn.bilivideo.com/b"
+        ));
         assert!(!same_cookie_scope("not a url", "https://a.com"));
     }
 
     #[test]
     fn cookie_header_parsing_skips_garbage() {
-        let pairs = parse_cookie_header("SESSDATA=abc==; bili_jct=xyz ; ; broken; bad\tname=1; =empty");
+        let pairs =
+            parse_cookie_header("SESSDATA=abc==; bili_jct=xyz ; ; broken; bad\tname=1; =empty");
         assert_eq!(
             pairs,
             vec![
@@ -243,11 +266,18 @@ mod tests {
 
     #[test]
     fn netscape_file_contains_domain_scoped_lines() {
-        let content = netscape_cookie_file("www.bilibili.com", "SESSDATA=abc; bili_jct=xyz").unwrap();
+        let content =
+            netscape_cookie_file("www.bilibili.com", "SESSDATA=abc; bili_jct=xyz").unwrap();
         let mut lines = content.lines();
         assert_eq!(lines.next(), Some("# Netscape HTTP Cookie File"));
-        assert_eq!(lines.next(), Some(".bilibili.com\tTRUE\t/\tFALSE\t0\tSESSDATA\tabc"));
-        assert_eq!(lines.next(), Some(".bilibili.com\tTRUE\t/\tFALSE\t0\tbili_jct\txyz"));
+        assert_eq!(
+            lines.next(),
+            Some(".bilibili.com\tTRUE\t/\tFALSE\t0\tSESSDATA\tabc")
+        );
+        assert_eq!(
+            lines.next(),
+            Some(".bilibili.com\tTRUE\t/\tFALSE\t0\tbili_jct\txyz")
+        );
         assert!(netscape_cookie_file("www.bilibili.com", "   ").is_none());
     }
 
@@ -271,8 +301,14 @@ mod tests {
 
     #[test]
     fn temp_cookie_file_skips_missing_inputs() {
-        assert!(TempCookieFile::create("https://example.com/a", None).path().is_none());
-        assert!(TempCookieFile::create("https://example.com/a", Some("  ")).path().is_none());
-        assert!(TempCookieFile::create("not-a-url", Some("a=1")).path().is_none());
+        assert!(TempCookieFile::create("https://example.com/a", None)
+            .path()
+            .is_none());
+        assert!(TempCookieFile::create("https://example.com/a", Some("  "))
+            .path()
+            .is_none());
+        assert!(TempCookieFile::create("not-a-url", Some("a=1"))
+            .path()
+            .is_none());
     }
 }

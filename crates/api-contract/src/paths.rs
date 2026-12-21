@@ -86,8 +86,9 @@ pub const COLLECT_SUBSCRIPTIONS_PATH: &str = "/api/collect/subscriptions";
 /// 单个订阅：启停 / 删除 / 立即检查（action 在 query 里，如 `?action=check`）。
 pub const COLLECT_SUBSCRIPTION_BY_ID_PATH: &str = "/api/collect/subscriptions/{id}";
 /// 单个订阅的直播间场次历史（Step 5）；播放列表订阅返回空数组。
-pub const COLLECT_SUBSCRIPTION_SESSIONS_PATH: &str =
-    "/api/collect/subscriptions/{id}/sessions";
+pub const COLLECT_SUBSCRIPTION_SESSIONS_PATH: &str = "/api/collect/subscriptions/{id}/sessions";
+/// 直播间手动开始录制：清掉本场停录标记，并按当前开播状态新建任务。
+pub const COLLECT_SUBSCRIPTION_RECORD_PATH: &str = "/api/collect/subscriptions/{id}/record";
 /// 列表/创建仍走 collect；单条控制（pause/resume/cancel/delete）统一走 `/api/tasks/{id}/…`。
 
 // ============ 远程 URL 导入（迭代 20） ============

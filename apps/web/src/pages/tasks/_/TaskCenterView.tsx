@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Square,
   Search,
   Trash2,
   Wrench,
@@ -31,6 +32,13 @@ import {
 import type { TaskItemDTO, TaskSource } from "@/api/types"
 import { describeError } from "@/lib/errors"
 import { formatBytes, formatDuration } from "@/lib/format"
+import {
+  formatRecordingDuration,
+  isLiveRecording,
+  isLiveTask,
+  liveDurationMs,
+  useSecondTicker,
+} from "@/lib/liveTaskDisplay"
 import { openPath, revealPath } from "@/lib/desktop"
 import { useTaskActions, useTasks } from "./useTasks"
 
@@ -54,14 +62,17 @@ function phaseLabel(item: TaskItemDTO): string {
   const percent =
     typeof item.progress === "number" ? Math.round(item.progress * 100) : null
   const show = percent !== null && percent > 0
+  const live = isLiveTask(item)
   switch (item.phase) {
     case "queued":
       return translate("排队中")
     case "preparing":
       return translate("准备中")
     case "downloading":
+      if (live) return translate("录制中")
       return show ? translate("下载中 {{p0}}%", { p0: percent }) : translate("下载中")
     case "paused":
+      if (live) return translate("已暂停")
       return show ? translate("已暂停 {{p0}}%", { p0: percent }) : translate("已暂停")
     case "verifying":
       return translate("校验中")
@@ -113,6 +124,8 @@ function engineName(item: TaskItemDTO): string | undefined {
       return translate("图集")
     case "ytdlp":
       return "yt-dlp"
+    case "ffmpeg":
+      return translate("直播")
     case null:
     case undefined:
       return item.engine ?? undefined
@@ -121,7 +134,36 @@ function engineName(item: TaskItemDTO): string | undefined {
   }
 }
 
-function metaLine(item: TaskItemDTO): string {
+function metaLine(
+  item: TaskItemDTO,
+  now: number,
+  dataUpdatedAt?: number
+): string {
+  if (isLiveTask(item)) {
+    const parts: string[] = [translate("直播")]
+    if (item.subtitle) parts.push(item.subtitle)
+    const duration = liveDurationMs({
+      durationMs: item.duration_ms,
+      startedAt: item.started_at,
+      recording: isLiveRecording(item),
+      now,
+      dataUpdatedAt,
+    })
+    if (duration != null || isLiveRecording(item)) {
+      parts.push(formatRecordingDuration(duration))
+    } else {
+      const done = formatDuration(item.duration_ms ?? undefined)
+      if (done) parts.push(done)
+    }
+    if ((item.bytes_downloaded ?? 0) > 0) {
+      parts.push(formatBytes(item.bytes_downloaded ?? 0))
+    }
+    if (item.phase === "downloading" && item.speed_bps) {
+      parts.push(`${formatBytes(item.speed_bps)}/s`)
+    }
+    return parts.filter(Boolean).join(" · ") || "—"
+  }
+
   const parts: string[] = []
   const engine = engineName(item)
   if (engine) parts.push(engine)
@@ -148,6 +190,7 @@ function metaLine(item: TaskItemDTO): string {
 }
 
 function showProgress(item: TaskItemDTO): boolean {
+  if (isLiveTask(item)) return false
   return (
     item.state === "running" ||
     item.phase === "paused" ||
@@ -237,6 +280,8 @@ function TaskRow({
   item,
   selected,
   busy,
+  now,
+  dataUpdatedAt,
   onToggle,
   onPause,
   onResume,
@@ -250,6 +295,8 @@ function TaskRow({
   item: TaskItemDTO
   selected: boolean
   busy: boolean
+  now: number
+  dataUpdatedAt?: number
   onToggle: () => void
   onPause: () => void
   onResume: () => void
@@ -261,7 +308,8 @@ function TaskRow({
   onCopy: (text: string) => void
 }) {
   const Icon = SOURCE_ICON[item.source] ?? Download
-  const kind = SOURCE_LABEL[item.source] ?? item.source
+  const live = isLiveTask(item)
+  const kind = live ? translate("直播") : (SOURCE_LABEL[item.source] ?? item.source)
   const percent =
     typeof item.progress === "number"
       ? Math.min(100, Math.max(0, Math.round(item.progress * 100)))
@@ -303,14 +351,19 @@ function TaskRow({
                 <Icon className="size-5 text-muted-foreground" aria-hidden />
               </span>
             )}
-            {item.state === "running" && (
+            {item.state === "running" && live && isLiveRecording(item) ? (
+              <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-black/55 py-0.5 text-[9px] font-semibold tracking-wide text-white">
+                <span className="size-1.5 animate-pulse rounded-full bg-red-500" />
+                REC
+              </span>
+            ) : item.state === "running" ? (
               <span className="absolute inset-0 flex items-center justify-center bg-black/35">
                 <Loader2
                   className="size-4 animate-spin text-white"
                   aria-hidden
                 />
               </span>
-            )}
+            ) : null}
           </button>
 
           <div className="min-w-0 flex-1">
@@ -334,7 +387,7 @@ function TaskRow({
             </div>
 
             <p className="mt-1 truncate text-[12px] text-muted-foreground">
-              {metaLine(item)}
+              {metaLine(item, now, dataUpdatedAt)}
             </p>
 
             {showProgress(item) && (
@@ -368,8 +421,12 @@ function TaskRow({
                 disabled={busy}
                 onClick={onPause}
               >
-                <Pause className="size-3.5" aria-hidden />
-                {" "}{translate("暂停")}{" "}</Button>
+                {live ? (
+                  <Square className="size-3.5" aria-hidden />
+                ) : (
+                  <Pause className="size-3.5" aria-hidden />
+                )}
+                {" "}{live ? translate("停止") : translate("暂停")}{" "}</Button>
             )}
             {item.retryable && (
               <Button
@@ -379,14 +436,16 @@ function TaskRow({
                 disabled={busy}
                 onClick={onResume}
               >
-                {item.phase === "failed" || item.state === "failed" ? (
+                {item.phase === "failed" || item.state === "failed" || live ? (
                   <RotateCcw className="size-3.5" aria-hidden />
                 ) : (
                   <Play className="size-3.5" aria-hidden />
                 )}
-                {item.phase === "failed" || item.state === "failed"
-                  ? translate("重试")
-                  : translate("继续")}
+                {live
+                  ? translate("重新开始")
+                  : item.phase === "failed" || item.state === "failed"
+                    ? translate("重试")
+                    : translate("继续")}
               </Button>
             )}
             {item.state === "completed" && item.asset_id && (
@@ -430,17 +489,25 @@ function TaskRow({
       <ContextMenuContent className="w-48">
         {item.pausable && (
           <ContextMenuItem disabled={busy} onClick={onPause}>
-            <Pause className="size-3.5" aria-hidden />
-            {" "}{translate("暂停")}{" "}</ContextMenuItem>
+            {live ? (
+              <Square className="size-3.5" aria-hidden />
+            ) : (
+              <Pause className="size-3.5" aria-hidden />
+            )}
+            {" "}{live ? translate("停止") : translate("暂停")}{" "}</ContextMenuItem>
         )}
         {item.retryable && (
           <ContextMenuItem disabled={busy} onClick={onResume}>
-            {item.state === "failed" ? (
+            {item.state === "failed" || live ? (
               <RotateCcw className="size-3.5" aria-hidden />
             ) : (
               <Play className="size-3.5" aria-hidden />
             )}
-            {item.state === "failed" ? translate("重试") : translate("继续")}
+            {live
+              ? translate("重新开始")
+              : item.state === "failed"
+                ? translate("重试")
+                : translate("继续")}
           </ContextMenuItem>
         )}
         {item.cancelable && (
@@ -501,6 +568,8 @@ export function TaskCenterView() {
   const data = query.data
   const items = data?.items ?? []
   const q = search.trim().toLowerCase()
+  const liveRecording = items.some((item) => isLiveRecording(item))
+  const now = useSecondTicker(liveRecording)
 
   const filtered = useMemo(() => {
     const list = items.filter((item) => matchesFilter(item, status, source, q))
@@ -880,18 +949,30 @@ export function TaskCenterView() {
                   item={item}
                   selected={selected.has(itemKey(item))}
                   busy={actions.busy}
+                  now={now}
+                  dataUpdatedAt={query.dataUpdatedAt}
                   onToggle={() => toggle(item)}
                   onPause={() => actions.pause.mutate({ id: item.id })}
                   onResume={() => actions.resume.mutate({ id: item.id })}
                   onCancel={() => {
-                    const heavy = (item.progress ?? 0) > 0.1
-                    if (
-                      heavy &&
-                      !window.confirm(
-                        translate("取消「{{p0}}」？已下载进度将保留以便继续。", { p0: item.title })
-                      )
-                    ) {
-                      return
+                    if (isLiveTask(item)) {
+                      if (
+                        !window.confirm(
+                          translate("取消「{{p0}}」？已录内容将被丢弃。", { p0: item.title })
+                        )
+                      ) {
+                        return
+                      }
+                    } else {
+                      const heavy = (item.progress ?? 0) > 0.1
+                      if (
+                        heavy &&
+                        !window.confirm(
+                          translate("取消「{{p0}}」？已下载进度将保留以便继续。", { p0: item.title })
+                        )
+                      ) {
+                        return
+                      }
                     }
                     actions.cancel.mutate({ id: item.id })
                   }}

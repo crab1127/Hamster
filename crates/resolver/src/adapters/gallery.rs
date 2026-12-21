@@ -79,7 +79,11 @@ impl MediaResolver for GalleryResolver {
             return Err(ResolverError::upstream(describe_failure(&stderr)));
         }
 
-        Ok(to_probe_result(&url, &items, started.elapsed().as_millis() as u64))
+        Ok(to_probe_result(
+            &url,
+            &items,
+            started.elapsed().as_millis() as u64,
+        ))
     }
 }
 

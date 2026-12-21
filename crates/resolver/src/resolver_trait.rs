@@ -4,7 +4,10 @@ use async_trait::async_trait;
 
 use crate::{
     error::ResolverError,
-    types::{LiveStatus, PlaylistEntry, ProbeResult, ResolverCapabilities, ResolverContext, ResolverRequest},
+    types::{
+        LiveStatus, PlaylistEntry, ProbeResult, ResolverCapabilities, ResolverContext,
+        ResolverRequest,
+    },
 };
 
 /// 一个 Resolver 负责理解一类来源，并把它翻译成统一的 `ProbeResult`。

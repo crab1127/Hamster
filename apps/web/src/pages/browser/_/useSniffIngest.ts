@@ -31,11 +31,13 @@ async function ingest(req: SniffIngestRequest): Promise<{ ok: boolean; message: 
       message:
         req.request.kind === "ytdlp"
           ? translate("已加入 yt-dlp 下载")
-          : req.request.kind === "gallery_dl"
-            ? translate("已加入图集下载")
-            : req.request.kind === "screenshot"
-              ? translate("截图已加入任务")
-              : translate("已加入下载队列"),
+          : req.request.kind === "live"
+            ? translate("已加入直播录制")
+            : req.request.kind === "gallery_dl"
+              ? translate("已加入图集下载")
+              : req.request.kind === "screenshot"
+                ? translate("截图已加入任务")
+                : translate("已加入下载队列"),
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -15,7 +15,11 @@ pub static GLOBAL: Migrator = sqlx::migrate!("./migrations/global");
 /// 库库 schema：跟着库目录走的东西。
 pub static LIBRARY: Migrator = sqlx::migrate!("./migrations/library");
 
-pub async fn run(pool: &SqlitePool, migrator: &'static Migrator, label: &str) -> anyhow::Result<()> {
+pub async fn run(
+    pool: &SqlitePool,
+    migrator: &'static Migrator,
+    label: &str,
+) -> anyhow::Result<()> {
     migrator
         .run(pool)
         .await

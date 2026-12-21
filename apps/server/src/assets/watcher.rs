@@ -209,7 +209,8 @@ impl WatchService {
 
         // 规则按监控根编译：与目录扫描同一套语义（相对每个根）。
         // 规则改动会在下次 restart / 重启后生效，与 watch_roots 变更保持一致。
-        let roots_for_filter: Vec<PathBuf> = roots.iter().map(|spec| PathBuf::from(&spec.path)).collect();
+        let roots_for_filter: Vec<PathBuf> =
+            roots.iter().map(|spec| PathBuf::from(&spec.path)).collect();
         let filter = Arc::new(self.filter.compile(&roots_for_filter));
 
         let stop = CancellationToken::new();
@@ -317,8 +318,17 @@ async fn run_consumer(
         }
 
         for (path, attempts) in debouncer.take_due(Instant::now()) {
-            if let Some(next_attempt) =
-                handle_path(&db, &global, &library_id, &config, &events, &filter, &path, attempts).await
+            if let Some(next_attempt) = handle_path(
+                &db,
+                &global,
+                &library_id,
+                &config,
+                &events,
+                &filter,
+                &path,
+                attempts,
+            )
+            .await
             {
                 debouncer.retry(path, Instant::now(), next_attempt);
             }
@@ -517,9 +527,7 @@ pub async fn list_subfolders(
                     continue;
                 }
                 if segment == ".." {
-                    return Err(ApiError::InvalidRequest(
-                        "相对路径不能包含 ..".to_string(),
-                    ));
+                    return Err(ApiError::InvalidRequest("相对路径不能包含 ..".to_string()));
                 }
                 joined.push(segment);
             }
@@ -987,8 +995,17 @@ mod tests {
 
         // 磁盘上删掉，模拟 watcher 收到的删除事件。
         std::fs::remove_file(&file).unwrap();
-        let outcome =
-            handle_path(&fx.db, &fx.global, &fx.library_id, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
+        let outcome = handle_path(
+            &fx.db,
+            &fx.global,
+            &fx.library_id,
+            &fx.config,
+            &fx.events,
+            &CompiledFilter::empty(),
+            &file,
+            0,
+        )
+        .await;
         assert!(outcome.is_none());
 
         let deleted_at: Option<String> =
@@ -1016,8 +1033,17 @@ mod tests {
     async fn duplicate_remove_event_is_noop() {
         let fx = fixture().await;
         let file = fx.dir.path().join("never-inserted.png");
-        let outcome =
-            handle_path(&fx.db, &fx.global, &fx.library_id, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
+        let outcome = handle_path(
+            &fx.db,
+            &fx.global,
+            &fx.library_id,
+            &fx.config,
+            &fx.events,
+            &CompiledFilter::empty(),
+            &file,
+            0,
+        )
+        .await;
         assert!(outcome.is_none());
         assert_eq!(count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await, 0);
     }
@@ -1029,8 +1055,17 @@ mod tests {
         std::fs::create_dir_all(fx.config.thumbnails_dir()).unwrap();
         std::fs::write(&file, b"png").unwrap();
 
-        let outcome =
-            handle_path(&fx.db, &fx.global, &fx.library_id, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
+        let outcome = handle_path(
+            &fx.db,
+            &fx.global,
+            &fx.library_id,
+            &fx.config,
+            &fx.events,
+            &CompiledFilter::empty(),
+            &file,
+            0,
+        )
+        .await;
         assert!(outcome.is_none());
         assert_eq!(
             count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await,
@@ -1046,8 +1081,17 @@ mod tests {
         let file = fx.dir.path().join("fresh.png");
         std::fs::write(&file, b"png-bytes").unwrap();
 
-        let outcome =
-            handle_path(&fx.db, &fx.global, &fx.library_id, &fx.config, &fx.events, &CompiledFilter::empty(), &file, 0).await;
+        let outcome = handle_path(
+            &fx.db,
+            &fx.global,
+            &fx.library_id,
+            &fx.config,
+            &fx.events,
+            &CompiledFilter::empty(),
+            &file,
+            0,
+        )
+        .await;
         assert!(outcome.is_none());
         assert_eq!(
             count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await,

@@ -5,7 +5,7 @@
 //! 分流摘要：
 //! - 图片 / 小文件 / 无 aria2 → HTTP
 //! - 大文件直链 → aria2（可带 Referer）
-//! - 页面链接 → yt-dlp（落盘用标题）
+//! - 页面链接 → yt-dlp（下载用 id，完成后改成过滤后的标题）
 //! - HLS/分片 → 拒绝直下
 //! - torrent/magnet → 配置预留，默认关闭
 
@@ -15,22 +15,28 @@ pub mod config;
 pub mod cookies;
 pub mod engine;
 pub mod filename;
+pub mod live;
 pub mod ytdlp;
 
 pub use aria2::{build_args as aria2_build_args, Aria2Mode, Aria2Request};
-pub use cookies::{
-    cookie_header_value, cookie_scope_domain, host_of, netscape_cookie_file, same_cookie_scope,
-    TempCookieFile,
-};
 pub use classify::{
     canonical_extension, classify, classify_content_type, extension_from_content_type,
     is_image_ext, looks_like_direct_file, looks_like_image, looks_like_magnet, looks_like_stream,
     looks_like_torrent, stable_url_key, ResponseKind, SourceKind,
 };
 pub use config::{DownloadConfig, DEFAULT_SMALL_FILE_THRESHOLD_BYTES};
+pub use cookies::{
+    cookie_header_value, cookie_scope_domain, host_of, netscape_cookie_file, same_cookie_scope,
+    TempCookieFile,
+};
 pub use engine::{choose_engine, ChooseError, Engine};
 pub use filename::{
-    filename_hint, sanitize_filename, url_basename, url_extension, YTDLP_OUTPUT_TEMPLATE,
+    display_media_filename, filename_hint, sanitize_filename, url_basename, url_extension,
+    YTDLP_OUTPUT_TEMPLATE,
+};
+pub use live::{
+    container_for, parse_progress_bytes, parse_progress_duration_ms, pick_format, record_args,
+    remux_mp4_args, LiveContainer, RecordRequest, MIN_RECORD_BYTES,
 };
 pub use ytdlp::{
     clamp_limit, download_args, download_args_with_headers, flat_playlist_args,

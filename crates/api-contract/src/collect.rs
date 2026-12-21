@@ -205,12 +205,14 @@ pub enum CollectKind {
     Playlist,
     /// 截图：前端截好 PNG（base64）后建任务，服务端落盘并入库为截图素材。
     Screenshot,
+    /// 直播录制：解析带回的拉流地址交给 ffmpeg 拷流。
+    Live,
     /// 自定义扩展类型（预留）。
     Custom,
 }
 
 impl CollectKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Direct,
         Self::Ytdlp,
         Self::GalleryDl,
@@ -219,6 +221,7 @@ impl CollectKind {
         Self::Stream,
         Self::Playlist,
         Self::Screenshot,
+        Self::Live,
         Self::Custom,
     ];
 
@@ -232,6 +235,7 @@ impl CollectKind {
             Self::Stream => "stream",
             Self::Playlist => "playlist",
             Self::Screenshot => "screenshot",
+            Self::Live => "live",
             Self::Custom => "custom",
         }
     }
@@ -246,22 +250,26 @@ impl CollectKind {
             Self::Stream => "流媒体",
             Self::Playlist => "播放列表",
             Self::Screenshot => "截图",
+            Self::Live => "直播",
             Self::Custom => "自定义",
         }
     }
 
     pub fn parse_loose(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == trimmed)
+        Self::ALL.into_iter().find(|kind| kind.as_str() == trimmed)
     }
 
     /// 本期已实现、能真正建任务的类型。
     pub const fn is_supported(self) -> bool {
         matches!(
             self,
-            Self::Direct | Self::Ytdlp | Self::GalleryDl | Self::Torrent | Self::Screenshot
+            Self::Direct
+                | Self::Ytdlp
+                | Self::GalleryDl
+                | Self::Torrent
+                | Self::Screenshot
+                | Self::Live
         )
     }
 }
@@ -318,6 +326,7 @@ pub struct DirectContent {
 pub struct ProbeFormatDTO {
     pub format_id: String,
     /// 真正传给下载接口的值：纯视频轨会被拼成 `137+ba`，前端原样透传即可。
+    /// 直播轨音画合一，selector 就是 `format_id`。
     pub selector: String,
     pub ext: Option<String>,
     pub height: Option<i64>,
@@ -328,7 +337,20 @@ pub struct ProbeFormatDTO {
     pub filesize: Option<i64>,
     pub protocol: Option<String>,
     /// 展示用标签，服务端拼好（`1080p · mp4 · 42.1 MB`），前端不必再拼一次。
+    /// 直播优先用站点档名 `format_note`。
     pub label: String,
+    /// yt-dlp 给的拉流地址。直播建任务时原样带回，点播可忽略。
+    #[serde(default)]
+    pub url: Option<String>,
+    /// 站点档名，例如 B 站直播的「超清」。
+    #[serde(default)]
+    pub format_note: Option<String>,
+    /// `none` 表示没有独立音轨文件；直播 FLV 仍可能内含声音。
+    #[serde(default)]
+    pub audio_ext: Option<String>,
+    /// 拉这条流需要的请求头（Referer / UA 等）。
+    #[serde(default)]
+    pub http_headers: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// 站点页（yt-dlp）解析结果。
@@ -485,6 +507,35 @@ pub struct YtdlpSelection {
     pub options: TaskOptions,
 }
 
+/// 直播录制任务：解析页把选中轨的拉流参数原样带过来，开录时不再二次解析。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveSelection {
+    /// 直播间页面地址，用于去重、监听和界面展示。
+    pub url: String,
+    /// probe 返回的拉流地址（FLV 或 m3u8）。
+    pub stream_url: String,
+    /// `https` / `m3u8` 等，决定 ffmpeg 输入与封装。
+    #[serde(default)]
+    pub protocol: Option<String>,
+    /// `flv` / `fmp4` 等。
+    #[serde(default)]
+    pub ext: Option<String>,
+    #[serde(default)]
+    pub format_id: Option<String>,
+    #[serde(default)]
+    pub format_note: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub uploader: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(flatten)]
+    pub options: TaskOptions,
+}
+
 /// 图集任务的选择信息（整集下载）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GalleryDlSelection {
@@ -534,6 +585,7 @@ pub enum CreateTaskRequest {
     GalleryDl(GalleryDlSelection),
     Torrent(TorrentSelection),
     Screenshot(ScreenshotSelection),
+    Live(LiveSelection),
 }
 
 impl CreateTaskRequest {
@@ -544,6 +596,7 @@ impl CreateTaskRequest {
             Self::GalleryDl(_) => CollectKind::GalleryDl,
             Self::Torrent(_) => CollectKind::Torrent,
             Self::Screenshot(_) => CollectKind::Screenshot,
+            Self::Live(_) => CollectKind::Live,
         }
     }
 
@@ -554,6 +607,7 @@ impl CreateTaskRequest {
             Self::GalleryDl(sel) => &sel.options,
             Self::Torrent(sel) => &sel.options,
             Self::Screenshot(sel) => &sel.options,
+            Self::Live(sel) => &sel.options,
         }
     }
 }
@@ -563,7 +617,7 @@ pub struct DownloadTaskDTO {
     pub id: String,
     /// 目标库 id。
     pub library_id: String,
-    /// 任务类型：`direct` / `ytdlp` / `gallery_dl` / `torrent` / `screenshot`。
+    /// 任务类型：`direct` / `ytdlp` / `gallery_dl` / `torrent` / `screenshot` / `live`。
     pub kind: String,
     /// `search`（从结果里点下载）或 `url`（粘贴链接）。
     pub source: String,
@@ -606,6 +660,9 @@ pub struct DownloadTaskDTO {
     pub asset_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// 任务被领取开始执行的时间；直播录制用它做时长回退。
+    #[serde(default)]
+    pub started_at: Option<String>,
     pub finished_at: Option<String>,
 }
 
@@ -653,9 +710,18 @@ pub struct SubscribeTargetDTO {
     pub total_entries: i64,
     pub queued_entries: i64,
     pub failed_entries: i64,
-    /// 直播间：当前是否有正在录制的活跃场次。
+    /// 直播间：最近一次检查确认正在开播。
     #[serde(default)]
     pub is_live: bool,
+    /// 直播间：当前绑定任务仍在排队或录制。
+    #[serde(default)]
+    pub is_recording: bool,
+    /// 直播间：用户对本场主动停止或取消，调度器不会自动续录。
+    #[serde(default)]
+    pub user_stopped: bool,
+    /// 直播间：当前活跃场次绑定的任务 id。
+    #[serde(default)]
+    pub current_task_id: Option<String>,
     /// 直播间：当前活跃场次 id。
     #[serde(default)]
     pub current_session_id: Option<String>,
@@ -673,6 +739,12 @@ pub struct LiveSessionDTO {
     pub session_key: String,
     pub status: String,
     pub task_id: Option<String>,
+    /// 绑定任务的当前状态；任务已删除时为空。
+    #[serde(default)]
+    pub task_state: Option<String>,
+    /// 用户对本场主动停止或取消。
+    #[serde(default)]
+    pub user_stopped: bool,
     pub title: Option<String>,
     pub started_at: String,
     pub ended_at: Option<String>,

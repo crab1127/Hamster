@@ -97,7 +97,10 @@ pub(crate) async fn import_with(
 
     let dir = config.imports_dir().join(month_dir());
     tokio::fs::create_dir_all(&dir).await.map_err(|error| {
-        ApiError::Internal(anyhow::anyhow!("创建导入目录失败 {}: {error}", dir.display()))
+        ApiError::Internal(anyhow::anyhow!(
+            "创建导入目录失败 {}: {error}",
+            dir.display()
+        ))
     })?;
 
     let (path, fast_hash) = save_file(
@@ -155,7 +158,8 @@ fn parse_target(raw: &str) -> Result<Url, ApiError> {
         return Err(ApiError::InvalidUrl("url 过长".to_string()));
     }
 
-    let mut url = Url::parse(trimmed).map_err(|_| ApiError::InvalidUrl("url 解析失败".to_string()))?;
+    let mut url =
+        Url::parse(trimmed).map_err(|_| ApiError::InvalidUrl("url 解析失败".to_string()))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(ApiError::InvalidUrl(format!(
             "只支持 http/https，收到 {}",
@@ -345,9 +349,9 @@ async fn fetch(
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| ApiError::FetchFailed("重定向缺少 Location".to_string()))?;
-            let next = current.join(location).map_err(|_| {
-                ApiError::FetchFailed(format!("重定向地址非法: {location}"))
-            })?;
+            let next = current
+                .join(location)
+                .map_err(|_| ApiError::FetchFailed(format!("重定向地址非法: {location}")))?;
             if !matches!(next.scheme(), "http" | "https") {
                 return Err(ApiError::InvalidUrl("重定向到非 http(s) 地址".to_string()));
             }
@@ -503,7 +507,9 @@ fn sniff_svg(bytes: &[u8]) -> Option<&'static str> {
     }
     let tail = bytes.get(i..)?;
     let head_len = tail.len().min(1024);
-    let head = std::str::from_utf8(&tail[..head_len]).ok()?.to_ascii_lowercase();
+    let head = std::str::from_utf8(&tail[..head_len])
+        .ok()?
+        .to_ascii_lowercase();
     // 普通 HTML 错误页不当 SVG。
     if (head.contains("<!doctype html") || head.contains("<html")) && !head.contains("<svg") {
         return None;
@@ -601,7 +607,8 @@ fn sanitize_stem(raw: &str) -> String {
         if index >= MAX_STEM_CHARS {
             break;
         }
-        let safe = !ch.is_control() && !matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
+        let safe =
+            !ch.is_control() && !matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
         out.push(if safe { ch } else { '_' });
     }
     out.trim().trim_end_matches(['.', ' ']).to_string()
@@ -627,7 +634,8 @@ fn percent_decode(raw: &str) -> String {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) = (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+            if let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
             {
                 out.push(high * 16 + low);
                 index += 3;
@@ -657,7 +665,14 @@ pub(crate) struct Resolved {
 }
 
 /// 素材行：`(id, file_name, mime_type, file_size, width, height)`。
-type AssetRow = (String, String, Option<String>, Option<i64>, Option<i32>, Option<i32>);
+type AssetRow = (
+    String,
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<i32>,
+    Option<i32>,
+);
 
 async fn find_by_source_url(
     db: &Db,
@@ -699,13 +714,12 @@ pub(crate) async fn resolve_asset(
 ) -> Result<Resolved, ApiError> {
     let normalized = utils::path::normalize_for_db(path);
 
-    let by_path: Option<(String,)> = sqlx::query_as(
-        "SELECT id FROM assets WHERE file_path = ? AND deleted_at IS NULL",
-    )
-    .bind(&normalized)
-    .fetch_optional(db.pool())
-    .await
-    .map_err(|error| ApiError::Internal(error.into()))?;
+    let by_path: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM assets WHERE file_path = ? AND deleted_at IS NULL")
+            .bind(&normalized)
+            .fetch_optional(db.pool())
+            .await
+            .map_err(|error| ApiError::Internal(error.into()))?;
 
     if let Some((asset_id,)) = by_path {
         return Ok(Resolved {
@@ -722,13 +736,12 @@ pub(crate) async fn resolve_asset(
         )));
     }
 
-    let existing: Option<(String,)> = sqlx::query_as(
-        "SELECT id FROM assets WHERE fast_hash = ? AND deleted_at IS NULL LIMIT 1",
-    )
-    .bind(fast_hash)
-    .fetch_optional(db.pool())
-    .await
-    .map_err(|error| ApiError::Internal(error.into()))?;
+    let existing: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM assets WHERE fast_hash = ? AND deleted_at IS NULL LIMIT 1")
+            .bind(fast_hash)
+            .fetch_optional(db.pool())
+            .await
+            .map_err(|error| ApiError::Internal(error.into()))?;
 
     let (asset_id,) = existing
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("导入后找不到素材记录: {fast_hash}")))?;
@@ -809,7 +822,8 @@ async fn persist_dimensions(db: &Db, asset_id: &str, path: &Path) -> Result<(), 
     .map_err(|error: anyhow::Error| ApiError::Internal(error))
 }
 
-async fn load_row(db: &Db, asset_id: &str) -> Result<Option<AssetRow>, ApiError> {    sqlx::query_as(
+async fn load_row(db: &Db, asset_id: &str) -> Result<Option<AssetRow>, ApiError> {
+    sqlx::query_as(
         "SELECT id, file_name, mime_type, file_size, width, height
            FROM assets
           WHERE id = ? AND deleted_at IS NULL",
@@ -951,14 +965,21 @@ mod tests {
         assert_eq!(sanitize_stem("..."), "");
         // 过长的主干会被截断，不会撑爆路径。
         let long = "x".repeat(200);
-        assert_eq!(sanitize_stem(&format!("{long}.jpg")).chars().count(), MAX_STEM_CHARS);
+        assert_eq!(
+            sanitize_stem(&format!("{long}.jpg")).chars().count(),
+            MAX_STEM_CHARS
+        );
     }
 
     #[test]
     fn rejects_injected_request_headers() {
         assert!(safe_header(Some(" a=1; b=2 "), 100).is_some());
         assert!(safe_header(Some("a=1\r\nX-Evil: yes"), 100).is_none());
-        assert!(safe_header(Some("x".repeat(MAX_COOKIE_CHARS + 1).as_str()), MAX_COOKIE_CHARS).is_none());
+        assert!(safe_header(
+            Some("x".repeat(MAX_COOKIE_CHARS + 1).as_str()),
+            MAX_COOKIE_CHARS
+        )
+        .is_none());
         assert!(safe_header(None, 100).is_none());
     }
 
@@ -993,8 +1014,10 @@ mod tests {
         assert_eq!(detect_image(&ico).unwrap(), "ico");
 
         assert_eq!(
-            detect_image(b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
-                .unwrap(),
+            detect_image(
+                b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+            )
+            .unwrap(),
             "svg"
         );
     }
@@ -1034,9 +1057,16 @@ mod tests {
             ..Default::default()
         };
 
-        let first = import_with(&db, &global, &library_id, &config, request.clone(), NetPolicy::ALLOW_LOCAL)
-            .await
-            .expect("首次导入");
+        let first = import_with(
+            &db,
+            &global,
+            &library_id,
+            &config,
+            request.clone(),
+            NetPolicy::ALLOW_LOCAL,
+        )
+        .await
+        .expect("首次导入");
         assert!(!first.deduped);
         assert!(
             first.file_name.ends_with("-cats.png"),
@@ -1057,9 +1087,16 @@ mod tests {
         assert_eq!(platform.as_deref(), Some("bilibili.com"));
 
         // 同一地址再导入一次：不发请求、不新增，直接回已有 id。
-        let second = import_with(&db, &global, &library_id, &config, request, NetPolicy::ALLOW_LOCAL)
-            .await
-            .expect("重复导入");
+        let second = import_with(
+            &db,
+            &global,
+            &library_id,
+            &config,
+            request,
+            NetPolicy::ALLOW_LOCAL,
+        )
+        .await
+        .expect("重复导入");
         assert!(second.deduped);
         assert_eq!(second.asset_id, first.asset_id);
         assert_eq!(asset_count(&db).await, 1);
@@ -1091,14 +1128,21 @@ mod tests {
             .await
             .unwrap();
         let path = Path::new(&file_path);
-        assert!(path.starts_with(config.assets_dir()), "导入图应落在 assets 独占目录下");
+        assert!(
+            path.starts_with(config.assets_dir()),
+            "导入图应落在 assets 独占目录下"
+        );
         assert_eq!(
-            path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            path.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
             Some(first.asset_id.as_str()),
             "父目录名应等于素材 id"
         );
         let imports_dir = config.imports_dir().join(month_dir());
-        let files = std::fs::read_dir(&imports_dir).map(|d| d.count()).unwrap_or(0);
+        let files = std::fs::read_dir(&imports_dir)
+            .map(|d| d.count())
+            .unwrap_or(0);
         assert_eq!(files, 0, "归位后 imports 目录不该留副本");
 
         let _ = stop.send(());
@@ -1171,7 +1215,10 @@ mod tests {
         )
         .await
         .expect_err("无 referer 应被防盗链拦下");
-        assert!(matches!(denied, ApiError::FetchFailed(_)), "实际: {denied:?}");
+        assert!(
+            matches!(denied, ApiError::FetchFailed(_)),
+            "实际: {denied:?}"
+        );
         assert_eq!(asset_count(&db).await, 1);
 
         let _ = stop.send(());
@@ -1242,7 +1289,10 @@ mod tests {
         .await
         .expect_err("HTML 应被拒");
 
-        assert!(matches!(error, ApiError::UnsupportedType), "实际: {error:?}");
+        assert!(
+            matches!(error, ApiError::UnsupportedType),
+            "实际: {error:?}"
+        );
         assert_eq!(asset_count(&db).await, 0);
         let _ = stop.send(());
     }

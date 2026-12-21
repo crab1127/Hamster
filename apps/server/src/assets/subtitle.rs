@@ -68,7 +68,11 @@ pub fn parse_timestamp(raw: &str) -> Option<i64> {
     }
     let parts: Vec<&str> = normalized.split(':').collect();
     let (hours, minutes, seconds) = match parts.as_slice() {
-        [h, m, s] => (h.trim().parse::<i64>().ok()?, m.trim().parse::<i64>().ok()?, *s),
+        [h, m, s] => (
+            h.trim().parse::<i64>().ok()?,
+            m.trim().parse::<i64>().ok()?,
+            *s,
+        ),
         [m, s] => (0, m.trim().parse::<i64>().ok()?, *s),
         _ => return None,
     };
@@ -821,9 +825,7 @@ pub async fn search_with_asset_filter(
     let asset_id = request.asset_id.as_deref();
     // trigram 对 < 3 字符的词恒不命中：只要有一个词太短，整条 MATCH 就空，
     // 所以「全部词都够长」才走 trigram，否则整句退回 LIKE（D-066）。
-    let use_trigram = terms
-        .iter()
-        .all(|term| char_len(term) >= TRIGRAM_MIN_CHARS);
+    let use_trigram = terms.iter().all(|term| char_len(term) >= TRIGRAM_MIN_CHARS);
 
     let hits = if use_trigram {
         query_trigram(pool, &terms, asset_id, asset_filter, limit, offset).await?
@@ -844,7 +846,8 @@ pub async fn search_with_asset_filter(
     })
 }
 
-const HIT_SELECT: &str = "SELECT s.id AS segment_id, s.asset_id, s.lang, s.start_ms, s.end_ms, s.text,
+const HIT_SELECT: &str =
+    "SELECT s.id AS segment_id, s.asset_id, s.lang, s.start_ms, s.end_ms, s.text,
        a.file_name, a.extension, a.mime_type,
        (a.thumbnail_path IS NOT NULL AND a.thumbnail_path <> '') AS has_thumbnail
 FROM subtitle_segments s
@@ -1202,9 +1205,7 @@ async fn cues_with_ids(
     asset_id: &str,
     lang: &str,
 ) -> Result<Vec<HitRow>, sqlx::Error> {
-    let sql = format!(
-        "{HIT_SELECT} WHERE s.asset_id = ? AND s.lang = ? ORDER BY s.start_ms ASC"
-    );
+    let sql = format!("{HIT_SELECT} WHERE s.asset_id = ? AND s.lang = ? ORDER BY s.start_ms ASC");
     let rows = sqlx::query(&sql)
         .bind(asset_id)
         .bind(lang)
@@ -1286,7 +1287,12 @@ pub async fn search_semantic_with_asset_filter(
                     .as_ref()
                     .is_none_or(|allowed| allowed.contains(&window.asset_id))
         })
-        .map(|(index, window)| (index, model_runtime::cosine_similarity(query_vec, &window.embedding)))
+        .map(|(index, window)| {
+            (
+                index,
+                model_runtime::cosine_similarity(query_vec, &window.embedding),
+            )
+        })
         .filter(|(_, score)| *score >= SEMANTIC_MIN_SCORE)
         .collect();
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -1426,7 +1432,10 @@ mod tests {
         let windows = build_windows(&cues);
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].start_ms, 0);
-        assert_eq!(windows[0].end_ms, 2000, "end_ms 取出现过的最小值以上的最大值");
+        assert_eq!(
+            windows[0].end_ms, 2000,
+            "end_ms 取出现过的最小值以上的最大值"
+        );
         assert_eq!(windows[0].text, "开场 重叠且结束时间倒退");
     }
 
@@ -1616,14 +1625,16 @@ mod tests {
 
     #[test]
     fn understands_regional_lang_codes() {
-        assert_eq!(rank_of("en-US"), LANG_PRIORITY.iter().position(|c| *c == "en"));
+        assert_eq!(
+            rank_of("en-US"),
+            LANG_PRIORITY.iter().position(|c| *c == "en")
+        );
         assert_eq!(
             rank_of("zh-TW"),
             LANG_PRIORITY.iter().position(|c| *c == "zh")
         );
         assert_eq!(rank_of("ko"), None);
     }
-
 
     // ---------------- DB 级（trigram / LIKE / 幂等 / 软删） ----------------
 
@@ -1806,8 +1817,16 @@ mod tests {
         let response = search(&fx.db, request("时间点跳转")).await.unwrap();
         assert_eq!(response.items.len(), 1);
         let hit = &response.items[0];
-        assert!(hit.context_before.as_deref().unwrap_or("").contains("今天我们来聊"));
-        assert!(hit.context_after.as_deref().unwrap_or("").contains("最后一句"));
+        assert!(hit
+            .context_before
+            .as_deref()
+            .unwrap_or("")
+            .contains("今天我们来聊"));
+        assert!(hit
+            .context_after
+            .as_deref()
+            .unwrap_or("")
+            .contains("最后一句"));
     }
 
     #[tokio::test]
@@ -1817,11 +1836,12 @@ mod tests {
         ingest_sample(&fx, &asset).await;
         ingest_sample(&fx, &asset).await;
 
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subtitle_segments WHERE asset_id = ?")
-            .bind(&asset)
-            .fetch_one(fx.db.pool())
-            .await
-            .unwrap();
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM subtitle_segments WHERE asset_id = ?")
+                .bind(&asset)
+                .fetch_one(fx.db.pool())
+                .await
+                .unwrap();
         assert_eq!(count, 3, "重跑 ingest 不能产生重复片段");
 
         let fts_count: i64 =
@@ -1845,7 +1865,10 @@ mod tests {
         assert_eq!(tracks[0].source, SOURCE_DOWNLOADED);
         assert_eq!(tracks[0].segment_count, 3);
 
-        let segments = get_segments(&fx.db, &asset, "zh-Hans").await.unwrap().unwrap();
+        let segments = get_segments(&fx.db, &asset, "zh-Hans")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(segments.segments.len(), 3);
         assert_eq!(segments.segments[0].start_ms, 1000);
         assert_eq!(segments.segments[0].end_ms, 4000);
@@ -1858,7 +1881,10 @@ mod tests {
         let fx = fixture().await;
         let asset = insert_asset(&fx.db, "clip.mp4").await;
         ingest_sample(&fx, &asset).await;
-        assert_eq!(search(&fx.db, request("时间点跳转")).await.unwrap().total, 1);
+        assert_eq!(
+            search(&fx.db, request("时间点跳转")).await.unwrap().total,
+            1
+        );
 
         sqlx::query("UPDATE assets SET deleted_at = ? WHERE id = ?")
             .bind(now_rfc3339())

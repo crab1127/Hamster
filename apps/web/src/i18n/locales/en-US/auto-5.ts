@@ -29,6 +29,10 @@ const part: ResourceNode = {
   "检查完成": "Check complete",
   "检查失败": "Check failed",
   "直播间正在直播，已开始录制": "Live room is streaming; recording started",
+  "直播间正在录制": "Live room is recording",
+  "直播间正在直播": "Live room is streaming",
+  "已停录": "Recording stopped",
+  "待录制": "Waiting to record",
   "启用订阅": "Enable subscription",
   "删除订阅": "Delete subscription",
   "确认删除": "Confirm delete",
@@ -56,6 +60,19 @@ const part: ResourceNode = {
   "粘贴播放列表链接添加订阅，有新内容会自动下载":
     "Paste a playlist URL to subscribe; new items download automatically",
   "解析到直播间「{{p0}}」": "Resolved live room \"{{p0}}\"",
+  "解析到直播间「{{p0}}」，确认画质后开始录制":
+    "Resolved live room \"{{p0}}\". Confirm quality, then start recording.",
+  "这条直播格式没有拉流地址，请重新解析后再录制":
+    "This live format has no stream URL. Resolve again before recording.",
+  "开始录制": "Start recording",
+  "开始录制中…": "Starting recording…",
+  "已开始录制": "Recording started",
+  "开始录制失败": "Failed to start recording",
+  "重新开始": "Restart",
+  "重新开始录制": "Restart recording",
+  "已加入直播录制": "Added to live recording",
+  "直链/种子走 aria2 · 图集走 gallery-dl · 直播走 ffmpeg 录制；单视频建议优先用浏览器嗅探直链":
+    "Direct links/torrents use aria2 · galleries use gallery-dl · live uses ffmpeg recording; for single videos, prefer a browser-sniffed direct link",
   // 设置页：订阅检查间隔
   "订阅检查间隔": "Subscription check intervals",
   "添加订阅未单独填写间隔时使用的默认值（分钟）。修改只影响之后新增的订阅，已有订阅保留各自间隔。":
@@ -83,6 +100,10 @@ const part: ResourceNode = {
     "Priority must be an integer between {{p0}} and {{p1}}",
   "优先级已更新": "Priority updated",
   "优先级更新失败": "Failed to update priority",
+  "停止": "Stop",
+  "停止录制": "Stop recording",
+  "取消「{{p0}}」？已录内容将被丢弃。":
+    "Cancel \"{{p0}}\"? Recorded footage will be discarded.",
 };
 
 export default part;

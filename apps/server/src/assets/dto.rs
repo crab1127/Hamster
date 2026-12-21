@@ -31,11 +31,7 @@ impl Pagination {
 ///
 /// `tags` 由调用方批量查好后传入（禁止在这里逐条查库），
 /// `has_thumbnail` 以 `thumbnails` 表是否有行为准。
-pub fn asset_dto(
-    row: &AssetRow,
-    tags: Vec<TagDTO>,
-    has_thumbnail: bool,
-) -> AssetDTO {
+pub fn asset_dto(row: &AssetRow, tags: Vec<TagDTO>, has_thumbnail: bool) -> AssetDTO {
     AssetDTO {
         id: row.id.clone(),
         kind: AssetKind::from_db(&row.asset_kind),

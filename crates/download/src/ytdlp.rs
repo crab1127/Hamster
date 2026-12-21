@@ -305,7 +305,12 @@ pub fn clamp_limit(raw: Option<u32>) -> u32 {
 
 /// 拼 yt-dlp 的搜索伪 URL，例如 `bilisearch8:猫`。
 pub fn search_target(provider: Provider, keyword: &str, limit: u32) -> String {
-    format!("{}{}:{}", provider.search_scheme(), clamp_limit(Some(limit)), keyword.trim())
+    format!(
+        "{}{}:{}",
+        provider.search_scheme(),
+        clamp_limit(Some(limit)),
+        keyword.trim()
+    )
 }
 
 /// 搜索参数。
@@ -333,10 +338,10 @@ pub fn search_args(provider: Provider, keyword: &str, limit: u32) -> Vec<String>
 
 /// 下载参数。
 ///
-/// `output_dir` 由调用方决定；输出模板默认标题优先（见
-/// [`crate::filename::YTDLP_OUTPUT_TEMPLATE`]）；`output_template` 只在用户显式
-/// 指定文件名时传入，必须是**不含目录**的相对文件名模板（如 `我的视频.%(ext)s`），
-/// 避免 `../` 把文件写到下载目录之外。
+/// `output_dir` 由调用方决定；输出模板默认只用 id（见
+/// [`crate::filename::YTDLP_OUTPUT_TEMPLATE`]）；`output_template` 只在调用方
+/// 显式传入时覆盖，必须是**不含目录**的相对文件名模板，避免 `../` 把文件写到
+/// 下载目录之外。
 pub fn download_args(
     url: &str,
     quality: Quality,
@@ -398,6 +403,9 @@ pub fn download_args_with_headers(
         "3".to_string(),
         // B 站标题常带 `:?*|` 等，Windows 开文件会 Errno 22
         "--windows-filenames".to_string(),
+        // 中文 Windows 管道默认 GBK；强制 UTF-8，进度行才能被服务端按行读完
+        "--encoding".to_string(),
+        "utf-8".to_string(),
         // 进度靠模板输出，必须逐行刷新
         "--newline".to_string(),
         "--progress".to_string(),
@@ -469,6 +477,8 @@ pub fn subtitle_fetch_args(
         "--no-playlist".to_string(),
         "--no-update".to_string(),
         "--no-warnings".to_string(),
+        "--encoding".to_string(),
+        "utf-8".to_string(),
         "--add-header".to_string(),
         format!("User-Agent:{BROWSER_USER_AGENT}"),
     ];
@@ -607,10 +617,19 @@ pub struct ProbeFormat {
     pub acodec: Option<String>,
     pub filesize: Option<i64>,
     pub protocol: Option<String>,
+    /// yt-dlp 解析出的拉流地址。直播录制直接用它。
+    pub url: Option<String>,
+    /// 站点档名，例如「超清」。
+    pub format_note: Option<String>,
+    /// `none` 表示没有独立音轨文件。
+    pub audio_ext: Option<String>,
+    /// 拉流请求头。
+    pub http_headers: Vec<(String, String)>,
 }
 
 fn codec_present(raw: Option<&str>) -> bool {
-    raw.map(|value| !value.is_empty() && value != "none").unwrap_or(false)
+    raw.map(|value| !value.is_empty() && value != "none")
+        .unwrap_or(false)
 }
 
 impl ProbeFormat {
@@ -628,7 +647,12 @@ impl ProbeFormat {
     /// 拼选择器的职责放在这一层，前端只做透传——否则「要不要拼音轨」这个判断
     /// 会在服务端与扩展各写一遍，早晚漂移。
     pub fn selector(&self) -> String {
-        if self.is_video_only() {
+        self.selector_for(false)
+    }
+
+    /// 直播轨音画合一，不能按点播规则补 `+ba`。
+    pub fn selector_for(&self, live: bool) -> String {
+        if !live && self.is_video_only() {
             format!("{}+ba", self.format_id)
         } else {
             self.format_id.clone()
@@ -637,6 +661,14 @@ impl ProbeFormat {
 
     /// 列表里给人看的标签：`1080p60 · mp4 · 42.1 MB`。
     pub fn label(&self) -> String {
+        self.label_for(false)
+    }
+
+    /// 直播用站点档名，再补 `ext` / `vcodec` 区分同名档。
+    pub fn label_for(&self, live: bool) -> String {
+        if live {
+            return self.live_label();
+        }
         let mut parts: Vec<String> = Vec::new();
         match (self.height, self.fps) {
             (Some(height), Some(fps)) if fps >= 50.0 => {
@@ -654,6 +686,29 @@ impl ProbeFormat {
         }
         if self.is_video_only() {
             parts.push("+音轨".to_string());
+        }
+        parts.join(" · ")
+    }
+
+    fn live_label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let note = self
+            .format_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(self.format_id.as_str());
+        parts.push(note.to_string());
+        if let Some(ext) = self.ext.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            parts.push(ext.to_string());
+        }
+        if let Some(codec) = self
+            .vcodec
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && *v != "none" && *v != "unknown")
+        {
+            parts.push(codec.to_string());
         }
         parts.join(" · ")
     }
@@ -825,12 +880,7 @@ fn parse_probe_format(value: &serde_json::Value) -> Option<ProbeFormat> {
     if format_id.is_empty() {
         return None;
     }
-    let text = |key: &str| {
-        value
-            .get(key)
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    };
+    let text = |key: &str| value.get(key).and_then(|v| v.as_str()).map(str::to_string);
     Some(ProbeFormat {
         format_id: format_id.to_string(),
         ext: text("ext"),
@@ -844,11 +894,31 @@ fn parse_probe_format(value: &serde_json::Value) -> Option<ProbeFormat> {
             .and_then(|v| v.as_i64())
             .or_else(|| value.get("filesize_approx").and_then(|v| v.as_i64())),
         protocol: text("protocol"),
+        url: text("url").filter(|value| !value.trim().is_empty()),
+        format_note: text("format_note").filter(|value| !value.trim().is_empty()),
+        audio_ext: text("audio_ext"),
+        http_headers: parse_http_headers(value.get("http_headers")),
     })
 }
 
+fn parse_http_headers(value: Option<&serde_json::Value>) -> Vec<(String, String)> {
+    let Some(map) = value.and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(name, raw)| {
+            let value = raw.as_str()?.trim();
+            if name.trim().is_empty() || value.is_empty() {
+                return None;
+            }
+            Some((name.trim().to_string(), value.to_string()))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ProgressLine {    /// `downloading` / `finished` / `error`
+pub struct ProgressLine {
+    /// `downloading` / `finished` / `error`
     pub status: String,
     pub file: Option<String>,
     pub downloaded: Option<u64>,
@@ -884,7 +954,10 @@ pub fn parse_progress_line(line: &str) -> Option<ProgressLine> {
     let downloaded = parse_number(parts.next().unwrap_or(""));
     let total = parse_number(parts.next().unwrap_or(""));
     let total_estimate = parse_number(parts.next().unwrap_or(""));
-    let file = parts.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let file = parts
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     Some(ProgressLine {
         status,
@@ -941,8 +1014,14 @@ mod tests {
     #[test]
     fn search_target_clamps_limit() {
         assert_eq!(search_target(Provider::Bilibili, "猫", 0), "bilisearch8:猫");
-        assert_eq!(search_target(Provider::Bilibili, " 猫 ", 3), "bilisearch3:猫");
-        assert_eq!(search_target(Provider::Youtube, "cat", 999), "ytsearch20:cat");
+        assert_eq!(
+            search_target(Provider::Bilibili, " 猫 ", 3),
+            "bilisearch3:猫"
+        );
+        assert_eq!(
+            search_target(Provider::Youtube, "cat", 999),
+            "ytsearch20:cat"
+        );
         assert_eq!(clamp_limit(None), DEFAULT_SEARCH_LIMIT);
         assert_eq!(clamp_limit(Some(5)), 5);
         assert_eq!(clamp_limit(Some(1000)), MAX_SEARCH_LIMIT);
@@ -951,10 +1030,13 @@ mod tests {
     #[test]
     fn search_args_carry_anti_bot_headers_and_no_flat_playlist() {
         let args = search_args(Provider::Bilibili, "猫", 3);
-        assert!(!args.iter().any(|a| a == "--flat-playlist"), "flat 模式没有标题");
-        assert!(args
-            .windows(2)
-            .any(|w| w[0] == "--add-header" && w[1].starts_with("Referer:https://www.bilibili.com")));
+        assert!(
+            !args.iter().any(|a| a == "--flat-playlist"),
+            "flat 模式没有标题"
+        );
+        assert!(args.windows(2).any(
+            |w| w[0] == "--add-header" && w[1].starts_with("Referer:https://www.bilibili.com")
+        ));
         assert!(args
             .windows(2)
             .any(|w| w[0] == "--add-header" && w[1].starts_with("User-Agent:Mozilla")));
@@ -972,21 +1054,36 @@ mod tests {
             "https://space.bilibili.com/123/channel/seriesdetail?sid=1",
             &[
                 ("Cookie".to_string(), "SESSDATA=x".to_string()),
-                ("Referer".to_string(), "https://space.bilibili.com/".to_string()),
+                (
+                    "Referer".to_string(),
+                    "https://space.bilibili.com/".to_string(),
+                ),
             ],
             Some(cookie_file),
         );
         assert!(args.iter().any(|a| a == "--flat-playlist"));
         assert!(args.iter().any(|a| a == "--dump-json"));
         assert!(!args.iter().any(|a| a == "--dump-single-json"));
-        assert!(!args.iter().any(|a| a == "--no-playlist"), "订阅要枚举整表，不能 no-playlist");
         assert!(
-            args.windows(2).any(|w| w[0] == "--cookies" && w[1] == "C:/tmp/cookies.txt"),
+            !args.iter().any(|a| a == "--no-playlist"),
+            "订阅要枚举整表，不能 no-playlist"
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--cookies" && w[1] == "C:/tmp/cookies.txt"),
             "Cookie 走按域限定的文件，不走 --add-header"
         );
-        assert!(!args.iter().any(|a| a.starts_with("Cookie:")), "Cookie 不能进命令行参数");
-        assert!(args.windows(2).any(|w| w[0] == "--add-header" && w[1] == "Referer:https://space.bilibili.com/"));
-        assert_eq!(args.last().unwrap(), "https://space.bilibili.com/123/channel/seriesdetail?sid=1");
+        assert!(
+            !args.iter().any(|a| a.starts_with("Cookie:")),
+            "Cookie 不能进命令行参数"
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--add-header" && w[1] == "Referer:https://space.bilibili.com/"));
+        assert_eq!(
+            args.last().unwrap(),
+            "https://space.bilibili.com/123/channel/seriesdetail?sid=1"
+        );
     }
 
     #[test]
@@ -1001,7 +1098,9 @@ mod tests {
             None,
             None,
         );
-        assert!(video.windows(2).any(|w| w[0] == "-f" && w[1].contains("height<=720")));
+        assert!(video
+            .windows(2)
+            .any(|w| w[0] == "-f" && w[1].contains("height<=720")));
         assert!(video
             .windows(2)
             .any(|w| w[0] == "--merge-output-format" && w[1] == "mp4"));
@@ -1016,12 +1115,19 @@ mod tests {
             video.iter().any(|a| a == "--windows-filenames"),
             "Windows 标题落盘必须洗文件名"
         );
+        assert!(
+            video
+                .windows(2)
+                .any(|w| w[0] == "--encoding" && w[1] == "utf-8"),
+            "管道输出必须是 UTF-8，否则中文路径会把读行打断"
+        );
+        assert_eq!(crate::filename::YTDLP_OUTPUT_TEMPLATE, "%(id)s.%(ext)s");
         assert!(video
             .windows(2)
             .any(|w| w[0] == "-P" && w[1] == "home:C:/tmp/dl"));
-        assert!(video.windows(2).any(|w| {
-            w[0] == "-o" && w[1] == crate::filename::YTDLP_OUTPUT_TEMPLATE
-        }));
+        assert!(video
+            .windows(2)
+            .any(|w| { w[0] == "-o" && w[1] == crate::filename::YTDLP_OUTPUT_TEMPLATE }));
         assert!(
             video
                 .windows(2)
@@ -1035,9 +1141,19 @@ mod tests {
             "需要 after_video 完成行兜底"
         );
 
-        let audio = download_args("https://example.com/x", Quality::Audio, dir, None, None, None, None);
+        let audio = download_args(
+            "https://example.com/x",
+            Quality::Audio,
+            dir,
+            None,
+            None,
+            None,
+            None,
+        );
         assert!(audio.iter().any(|a| a == "--extract-audio"));
-        assert!(audio.windows(2).any(|w| w[0] == "--audio-format" && w[1] == "mp3"));
+        assert!(audio
+            .windows(2)
+            .any(|w| w[0] == "--audio-format" && w[1] == "mp3"));
         assert!(!audio.iter().any(|a| a == "--merge-output-format"));
         assert!(!audio.iter().any(|a| a == "--ffmpeg-location"));
         // 非 B 站链接不带 Referer
@@ -1074,9 +1190,9 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|w| w[0] == "-P" && w[1] == "home:C:/tmp/dl"));
-        assert!(args.windows(2).any(|w| {
-            w[0] == "-o" && w[1] == crate::filename::YTDLP_OUTPUT_TEMPLATE
-        }));
+        assert!(args
+            .windows(2)
+            .any(|w| { w[0] == "-o" && w[1] == crate::filename::YTDLP_OUTPUT_TEMPLATE }));
     }
 
     #[test]
@@ -1226,12 +1342,14 @@ mod tests {
         let args = probe_args("https://www.bilibili.com/video/BV1", &[]);
         assert!(args.iter().any(|a| a == "--dump-single-json"));
         assert!(args.iter().any(|a| a == "--skip-download"));
-        assert!(args.windows(2).any(|w| w[0] == "--socket-timeout" && w[1] == "30"));
-        // 解析不该打印进度行（那是下载才有的）
-        assert!(!args.iter().any(|a| a == "--progress"));
         assert!(args
             .windows(2)
-            .any(|w| w[0] == "--add-header" && w[1].starts_with("Referer:https://www.bilibili.com")));
+            .any(|w| w[0] == "--socket-timeout" && w[1] == "30"));
+        // 解析不该打印进度行（那是下载才有的）
+        assert!(!args.iter().any(|a| a == "--progress"));
+        assert!(args.windows(2).any(
+            |w| w[0] == "--add-header" && w[1].starts_with("Referer:https://www.bilibili.com")
+        ));
         assert_eq!(args.last().unwrap(), "https://www.bilibili.com/video/BV1");
 
         let with_cookie = probe_args_with_cookie(
@@ -1242,7 +1360,10 @@ mod tests {
         assert!(with_cookie
             .windows(2)
             .any(|w| w[0] == "--cookies" && w[1] == "C:/tmp/cookies.txt"));
-        assert!(!with_cookie.iter().any(|a| a.starts_with("Cookie:")), "Cookie 不能进命令行参数");
+        assert!(
+            !with_cookie.iter().any(|a| a.starts_with("Cookie:")),
+            "Cookie 不能进命令行参数"
+        );
         // 非 B 站不带 Referer，只带 UA 与 Cookie 文件
         assert_eq!(
             with_cookie.iter().filter(|a| *a == "--add-header").count(),
@@ -1285,17 +1406,45 @@ mod tests {
         assert!(live.is_live);
         assert!(!live.is_playlist);
 
-        let upcoming = parse_probe_json(
-            r#"{"id":"room-2","title":"soon","live_status":"is_upcoming"}"#,
-        )
-        .expect("should parse");
+        let upcoming =
+            parse_probe_json(r#"{"id":"room-2","title":"soon","live_status":"is_upcoming"}"#)
+                .expect("should parse");
         assert!(upcoming.is_live);
 
-        let vod = parse_probe_json(
-            r#"{"id":"v-1","title":"vod","live_status":"not_live"}"#,
-        )
-        .expect("should parse");
+        let vod = parse_probe_json(r#"{"id":"v-1","title":"vod","live_status":"not_live"}"#)
+            .expect("should parse");
         assert!(!vod.is_live);
+    }
+
+    #[test]
+    fn live_probe_keeps_stream_url_and_uses_format_note() {
+        let json = r#"{
+            "id":"12285059","title":"live","live_status":"is_live",
+            "formats":[{
+              "format_id":"ultra_high_res-0",
+              "url":"https://cdn.example.com/live.flv?expires=1",
+              "ext":"flv","vcodec":"hevc","audio_ext":"none",
+              "format_note":"超清","protocol":"https",
+              "http_headers":{"Referer":"https://live.bilibili.com/12285059"}
+            }]
+        }"#;
+        let info = parse_probe_json(json).expect("should parse live");
+        assert!(info.is_live);
+        assert_eq!(info.formats.len(), 1);
+        let format = &info.formats[0];
+        assert_eq!(
+            format.url.as_deref(),
+            Some("https://cdn.example.com/live.flv?expires=1")
+        );
+        assert_eq!(format.selector_for(true), "ultra_high_res-0");
+        assert_eq!(format.label_for(true), "超清 · flv · hevc");
+        assert_eq!(
+            format.http_headers,
+            vec![(
+                "Referer".to_string(),
+                "https://live.bilibili.com/12285059".to_string()
+            )]
+        );
     }
 
     #[test]
@@ -1346,7 +1495,10 @@ mod tests {
             None,
             &[
                 ("Cookie".to_string(), "SESSDATA=secret".to_string()),
-                ("Referer".to_string(), "https://example.com/page".to_string()),
+                (
+                    "Referer".to_string(),
+                    "https://example.com/page".to_string(),
+                ),
             ],
             Some(std::path::Path::new("C:/tmp/cookies.txt")),
         );
@@ -1356,7 +1508,10 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|w| w[0] == "--add-header" && w[1] == "Referer:https://example.com/page"));
-        assert!(!args.iter().any(|a| a.contains("SESSDATA")), "Cookie 不能出现在命令行");
+        assert!(
+            !args.iter().any(|a| a.contains("SESSDATA")),
+            "Cookie 不能出现在命令行"
+        );
     }
 
     #[test]

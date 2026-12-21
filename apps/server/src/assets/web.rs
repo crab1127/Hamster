@@ -49,8 +49,13 @@ pub(crate) fn host_of(url: &str) -> String {
 }
 
 fn normalize_title(raw: Option<&str>) -> Option<String> {
-    raw.map(|text| text.trim().chars().take(MAX_TITLE_CHARS).collect::<String>())
-        .filter(|text| !text.is_empty())
+    raw.map(|text| {
+        text.trim()
+            .chars()
+            .take(MAX_TITLE_CHARS)
+            .collect::<String>()
+    })
+    .filter(|text| !text.is_empty())
 }
 
 /// 正文第一段有字的行当标题：够长就截断加省略号（跳过开头的空行）。
@@ -72,7 +77,9 @@ fn first_line(content: &str) -> String {
 }
 
 async fn load_one(db: &Db, id: &str) -> Result<AssetDTO, ApiError> {
-    let row = db::get_asset(db, id).await?.ok_or(ApiError::AssetNotFound)?;
+    let row = db::get_asset(db, id)
+        .await?
+        .ok_or(ApiError::AssetNotFound)?;
     let mut items = dto::load_asset_dtos(db, std::slice::from_ref(&row)).await?;
     let mut asset = items.pop().ok_or(ApiError::AssetNotFound)?;
     asset.content = read_content(db, id).await?;
@@ -195,7 +202,8 @@ pub async fn create_text(
         None => None,
     };
     let host = url.as_deref().map(host_of).unwrap_or_default();
-    let file_name = normalize_title(request.title.as_deref()).unwrap_or_else(|| first_line(content));
+    let file_name =
+        normalize_title(request.title.as_deref()).unwrap_or_else(|| first_line(content));
 
     let content_owned = content.to_string();
     let url_for_write = url.clone();
@@ -303,9 +311,7 @@ pub async fn create_clip(
 
         match imported {
             Ok(ImportUrlResponse {
-                asset_id,
-                deduped,
-                ..
+                asset_id, deduped, ..
             }) => {
                 images_saved += 1;
                 if !deduped {
@@ -382,8 +388,7 @@ pub async fn create_clip(
 
             // 新下载的配图标成附件：同一事务里完成，别留「图片已经在列表里闪一下」的窗口。
             if !attachments_for_write.is_empty() {
-                let mut update =
-                    sqlx::QueryBuilder::new("UPDATE assets SET attachment_of = ");
+                let mut update = sqlx::QueryBuilder::new("UPDATE assets SET attachment_of = ");
                 update.push_bind(parent_id.clone());
                 update.push(" WHERE attachment_of IS NULL AND id IN (");
                 let mut separated = update.separated(", ");
@@ -446,7 +451,10 @@ mod tests {
             "https://example.com/a"
         );
         assert!(normalize_url("javascript:alert(1)").is_err());
-        assert_eq!(host_of("https://www.bilibili.com/video/BV1"), "bilibili.com");
+        assert_eq!(
+            host_of("https://www.bilibili.com/video/BV1"),
+            "bilibili.com"
+        );
         assert_eq!(normalize_title(Some("  ")), None);
         assert_eq!(first_line("\n\n  第一行\n第二行"), "第一行");
     }
@@ -503,11 +511,10 @@ mod tests {
 
         // 正文进 FTS，能被关键词搜到。
         // unicode61 把整串中文当一个 token，这里必须用完整串匹配（前缀检索靠查询侧加 `*`）。
-        let hits: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH '一段摘录'",
-        )
-        .fetch_one(db.pool())
-        .await?;
+        let hits: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH '一段摘录'")
+                .fetch_one(db.pool())
+                .await?;
         assert_eq!(hits, 1);
 
         assert!(create_text(&db, text(None, "   ")).await.is_err());
@@ -526,7 +533,8 @@ mod tests {
         };
 
         // 先只收藏链接。
-        let collected = create_link(&db, link("https://example.com/post/2", Some("原标题"))).await?;
+        let collected =
+            create_link(&db, link("https://example.com/post/2", Some("原标题"))).await?;
 
         // 再剪藏同一页：命中那条 link，正文补上去，不新建第二条。
         // 只收藏链接时没有正文，列表据此显示「链接」而不是「剪藏」。
@@ -539,7 +547,11 @@ mod tests {
             &global,
             library_id,
             &config,
-            clip("https://example.com/post/2", Some("新标题"), "# 正文\n\n第一段内容"),
+            clip(
+                "https://example.com/post/2",
+                Some("新标题"),
+                "# 正文\n\n第一段内容",
+            ),
         )
         .await?;
         assert!(created.deduped);
@@ -553,15 +565,22 @@ mod tests {
         assert_eq!(created.images_saved, 0);
 
         // 正文进 FTS（unicode61 中文整串一个 token，用完整串匹配）。
-        let hits: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH '第一段内容'")
-                .fetch_one(db.pool())
-                .await?;
+        let hits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH '第一段内容'",
+        )
+        .fetch_one(db.pool())
+        .await?;
         assert_eq!(hits, 1);
 
         // 不带标题再剪一次：标题保留，正文换成最新版本。
-        let again = create_clip(&db, &global, library_id, &config, clip("https://example.com/post/2", None, "改过的正文"))
-            .await?;
+        let again = create_clip(
+            &db,
+            &global,
+            library_id,
+            &config,
+            clip("https://example.com/post/2", None, "改过的正文"),
+        )
+        .await?;
         assert_eq!(again.asset.file_name, "新标题");
         assert_eq!(again.asset.content.as_deref(), Some("改过的正文"));
 
@@ -578,9 +597,15 @@ mod tests {
         assert_eq!(list.1, 1, "收藏 + 两次剪藏始终只有一条素材");
 
         // 空正文要拒掉，别把一条没有内容的链接当剪藏存进来。
-        assert!(create_clip(&db, &global, library_id, &config, clip("https://example.com/empty", None, "   "))
-            .await
-            .is_err());
+        assert!(create_clip(
+            &db,
+            &global,
+            library_id,
+            &config,
+            clip("https://example.com/empty", None, "   ")
+        )
+        .await
+        .is_err());
         Ok(())
     }
 

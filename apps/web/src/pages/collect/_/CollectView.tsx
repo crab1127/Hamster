@@ -6,6 +6,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Square,
   Search,
   Trash2,
   Upload,
@@ -14,6 +15,7 @@ import {
 import { Button } from "@hdm/ui/components/button";
 import { Progress } from "@hdm/ui/components/progress";
 import { collectApi, tasksApi } from "@/api/assets";
+import { defaultLiveSelector, isLiveProbe, liveTaskRequest } from "@/api/liveTask";
 import { useLibraries, useResolvedLibraryId } from "@/api/useCurrentLibrary";
 import type {
   CollectQuality,
@@ -27,6 +29,13 @@ import type {
 import { describeError } from "@/lib/errors";
 import { useCollectTaskEvents } from "@/live/useCollectTaskEvents";
 import { formatBytes, formatDuration } from "@/lib/format";
+import {
+  formatRecordingDuration,
+  isLiveRecording,
+  isLiveTask,
+  liveDurationMs,
+  useSecondTicker,
+} from "@/lib/liveTaskDisplay";
 import { Content } from "@/components/content";
 import { settingValue } from "@/pages/settings/defaults";
 import { useSettings } from "@/pages/settings/useSettings";
@@ -44,11 +53,20 @@ const TABS: { id: CollectTab; label: string }[] = [
 function stateLabel(task: DownloadTaskDTO): string {
   const percent = Math.round(task.progress * 100);
   const showPercent = percent > 0;
+  const live = isLiveTask(task);
   const map: Record<DownloadState, string> = {
     queued: translate("排队中"),
     preparing: translate("准备中"),
-    downloading: showPercent ? translate("下载中 {{p0}}%", { p0: percent }) : translate("下载中"),
-    paused: showPercent ? translate("已暂停 {{p0}}%", { p0: percent }) : translate("已暂停"),
+    downloading: live
+      ? translate("录制中")
+      : showPercent
+        ? translate("下载中 {{p0}}%", { p0: percent })
+        : translate("下载中"),
+    paused: live
+      ? translate("已暂停")
+      : showPercent
+        ? translate("已暂停 {{p0}}%", { p0: percent })
+        : translate("已暂停"),
     completed: translate("已完成"),
     failed: translate("失败"),
     cancelled: translate("已取消"),
@@ -80,13 +98,62 @@ function speedText(task: DownloadTaskDTO): string | undefined {
     return undefined;
   }
   const speed = `${formatBytes(task.speed_bps)}/s`;
-  if (!task.eta_seconds) {
+  if (isLiveTask(task) || !task.eta_seconds) {
     return speed;
   }
   const seconds = task.eta_seconds;
   const eta =
     seconds >= 60 ? translate("{{p0}} 分 {{p1}} 秒", { p0: Math.floor(seconds / 60), p1: seconds % 60 }) : translate("{{p0}} 秒", { p0: seconds });
   return translate("{{p0}} · 剩 {{p1}}", { p0: speed, p1: eta });
+}
+
+function collectMeta(
+  task: DownloadTaskDTO,
+  now: number,
+  dataUpdatedAt?: number,
+): string {
+  if (isLiveTask(task)) {
+    const duration = liveDurationMs({
+      durationMs: task.duration_ms,
+      startedAt: task.started_at,
+      recording: isLiveRecording(task),
+      now,
+      dataUpdatedAt,
+    });
+    return (
+      [
+        kindLabel(task),
+        task.uploader,
+        duration != null || isLiveRecording(task)
+          ? formatRecordingDuration(duration)
+          : formatDuration(task.duration_ms),
+        task.bytes_downloaded > 0 ? formatBytes(task.bytes_downloaded) : undefined,
+        speedText(task),
+      ]
+        .filter(Boolean)
+        .join(" · ") || "—"
+    );
+  }
+  return (
+    [
+      kindLabel(task),
+      task.file_name,
+      task.uploader,
+      task.engine === "gallerydl"
+        ? task.bytes_total > 0
+          ? translate("{{p0}}/{{p1}} 个", {
+              p0: task.bytes_downloaded,
+              p1: task.bytes_total,
+            })
+          : undefined
+        : task.bytes_total > 0
+          ? `${formatBytes(task.bytes_downloaded)} / ${formatBytes(task.bytes_total)}`
+          : undefined,
+      speedText(task),
+    ]
+      .filter(Boolean)
+      .join(" · ") || "—"
+  );
 }
 
 function kindLabel(task: DownloadTaskDTO): string {
@@ -99,6 +166,8 @@ function kindLabel(task: DownloadTaskDTO): string {
       return translate("种子");
     case "screenshot":
       return translate("截图");
+    case "live":
+      return translate("直播");
     default:
       return "yt-dlp";
   }
@@ -184,9 +253,27 @@ export function CollectView() {
   const tasksQuery = useQuery({
     queryKey: ["collect", "tasks"],
     queryFn: collectApi.tasks,
+    refetchInterval: (query) => {
+      const rows = query.state.data ?? [];
+      return rows.some((task) => isLiveRecording(task)) ? 2000 : false;
+    },
+    refetchIntervalInBackground: true,
   });
 
   const tasks = tasksQuery.data ?? [];
+  const liveRecording = tasks.some((task) => isLiveRecording(task));
+  const now = useSecondTicker(liveRecording);
+  const refetchTasks = tasksQuery.refetch;
+  useEffect(() => {
+    if (!liveRecording) {
+      return;
+    }
+    // SSE 每秒改缓存，React Query 的 refetchInterval 会被重置，直播体积/速度改走独立轮询。
+    const id = window.setInterval(() => {
+      void refetchTasks();
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [liveRecording, refetchTasks]);
 
   const loadedTaskIds = tasks
     .filter((task) => task.state === "completed" && task.asset_id)
@@ -226,12 +313,16 @@ export function CollectView() {
         break;
       }
       case "ytdlp": {
-        setSelector(defaultSelector(data.content.formats));
+        setSelector(
+          isLiveProbe(data.content)
+            ? defaultLiveSelector(data.content.formats)
+            : defaultSelector(data.content.formats),
+        );
         setFileType(
           data.content.media_type === "unknown" ? "" : data.content.media_type,
         );
-        if (data.content.is_live && !data.content.is_playlist) {
-          setHint(translate("解析到直播间「{{p0}}」", { p0: data.content.title }));
+        if (isLiveProbe(data.content)) {
+          setHint(translate("解析到直播间「{{p0}}」，确认画质后开始录制", { p0: data.content.title }));
           break;
         }
         const label = data.content.is_playlist
@@ -406,6 +497,15 @@ export function CollectView() {
         break;
       }
       case "ytdlp": {
+        if (isLiveProbe(probe.content)) {
+          const live = liveTaskRequest(probe.content, selector, options);
+          if (!live) {
+            setError(translate("这条直播格式没有拉流地址，请重新解析后再录制"));
+            return;
+          }
+          request = live;
+          break;
+        }
         request = {
           kind: "ytdlp",
           selection: {
@@ -418,7 +518,6 @@ export function CollectView() {
             provider: probe.content.provider ?? undefined,
             quality: defaultQuality,
             format_id: selector || undefined,
-            is_live: probe.content.is_live && !probe.content.is_playlist,
           },
         };
         break;
@@ -604,7 +703,7 @@ export function CollectView() {
                     : translate("连接服务端…")}
               </p>
               <p className="mt-1 text-center text-[11px] text-muted-foreground">
-                {translate("直链/种子走 aria2 · 图集走 gallery-dl · 播放列表/直播走 yt-dlp；单视频建议优先用浏览器嗅探直链")}
+                {translate("直链/种子走 aria2 · 图集走 gallery-dl · 直播走 ffmpeg 录制；单视频建议优先用浏览器嗅探直链")}
               </p>
             </div>
           ) : (
@@ -853,7 +952,11 @@ export function CollectView() {
                     data-testid="collect-probe-download"
                   >
                     <Download className="size-3.5" aria-hidden />
-                    {createMutation.isPending ? translate("提交中…") : translate("开始下载")}
+                    {createMutation.isPending
+                      ? translate("提交中…")
+                      : probe?.kind === "ytdlp" && isLiveProbe(probe.content)
+                        ? translate("开始录制")
+                        : translate("开始下载")}
                   </Button>
                   <Button
                     type="button"
@@ -914,23 +1017,9 @@ export function CollectView() {
                       </span>
                     </div>
                     <p className="truncate text-[11px] text-muted-foreground">
-                      {[
-                        kindLabel(task),
-                        task.file_name,
-                        task.uploader,
-                        task.engine === "gallerydl"
-                          ? task.bytes_total > 0
-                            ? translate("{{p0}}/{{p1}} 个", { p0: task.bytes_downloaded, p1: task.bytes_total })
-                            : undefined
-                          : task.bytes_total > 0
-                            ? `${formatBytes(task.bytes_downloaded)} / ${formatBytes(task.bytes_total)}`
-                            : undefined,
-                        speedText(task),
-                      ]
-                        .filter(Boolean)
-                        .join(" · ") || "—"}
+                      {collectMeta(task, now, tasksQuery.dataUpdatedAt)}
                     </p>
-                    {(isRunning(task) || task.state === "paused") && (
+                    {!isLiveTask(task) && (isRunning(task) || task.state === "paused") && (
                       <Progress
                         className="mt-1.5 h-1"
                         value={Math.round(task.progress * 100)}
@@ -960,12 +1049,16 @@ export function CollectView() {
                         size="sm"
                         variant="outline"
                         data-testid={`collect-task-${task.id}-pause`}
-                        aria-label={translate("暂停下载")}
+                        aria-label={isLiveTask(task) ? translate("停止录制") : translate("暂停下载")}
                         disabled={actionMutation.isPending}
                         onClick={() => actionMutation.mutate({ action: "pause", id: task.id })}
                       >
-                        <Pause className="size-3.5" aria-hidden />
-                        {" "}{translate("暂停")}{" "}</Button>
+                        {isLiveTask(task) ? (
+                          <Square className="size-3.5" aria-hidden />
+                        ) : (
+                          <Pause className="size-3.5" aria-hidden />
+                        )}
+                        {" "}{isLiveTask(task) ? translate("停止") : translate("暂停")}{" "}</Button>
                     )}
 
                     {(task.state === "paused" || task.state === "failed") && (
@@ -974,16 +1067,24 @@ export function CollectView() {
                         size="sm"
                         variant="outline"
                         data-testid={`collect-task-${task.id}-resume`}
-                        aria-label={translate("继续下载")}
+                        aria-label={
+                          isLiveTask(task)
+                            ? translate("重新开始录制")
+                            : translate("继续下载")
+                        }
                         disabled={actionMutation.isPending}
                         onClick={() => actionMutation.mutate({ action: "resume", id: task.id })}
                       >
-                        {task.state === "failed" ? (
+                        {task.state === "failed" || isLiveTask(task) ? (
                           <RotateCcw className="size-3.5" aria-hidden />
                         ) : (
                           <Play className="size-3.5" aria-hidden />
                         )}
-                        {task.state === "failed" ? translate("重试") : translate("继续")}
+                        {isLiveTask(task)
+                          ? translate("重新开始")
+                          : task.state === "failed"
+                            ? translate("重试")
+                            : translate("继续")}
                       </Button>
                     )}
 
@@ -1005,7 +1106,8 @@ export function CollectView() {
 
                     {(task.state === "completed" ||
                       task.state === "cancelled" ||
-                      task.state === "failed") && (
+                      task.state === "failed" ||
+                      (isLiveTask(task) && task.state === "paused")) && (
                       <Button
                         type="button"
                         size="sm"

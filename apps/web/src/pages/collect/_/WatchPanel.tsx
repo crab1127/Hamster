@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
   ChevronRight,
+  Circle,
   ListVideo,
   Plus,
   RefreshCw,
@@ -171,8 +172,10 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
   const checkMutation = useMutation({
     mutationFn: (id: string) => subscriptionsApi.check(id),
     onSuccess: async (target) => {
-      if (target.kind === "live" && target.is_live) {
-        toast.add({ title: translate("直播间正在直播，已开始录制"), type: "success" });
+      if (target.kind === "live" && target.is_recording) {
+        toast.add({ title: translate("直播间正在录制"), type: "success" });
+      } else if (target.kind === "live" && target.is_live) {
+        toast.add({ title: translate("直播间正在直播"), type: "success" });
       } else {
         toast.add({ title: translate("检查完成"), type: "success" });
       }
@@ -181,6 +184,25 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
     onError: (cause) =>
       toast.add({
         title: translate("检查失败"),
+        description: describeError(cause),
+        type: "error",
+      }),
+  });
+
+  const recordMutation = useMutation({
+    mutationFn: (id: string) => subscriptionsApi.record(id),
+    onSuccess: async (target) => {
+      toast.add({
+        title: target.is_recording
+          ? translate("已开始录制")
+          : translate("直播间正在直播"),
+        type: "success",
+      });
+      await refreshAll();
+    },
+    onError: (cause) =>
+      toast.add({
+        title: translate("开始录制失败"),
         description: describeError(cause),
         type: "error",
       }),
@@ -477,6 +499,7 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
                 key={target.id}
                 target={target}
                 checking={checkMutation.isPending && checkMutation.variables === target.id}
+                recording={recordMutation.isPending && recordMutation.variables === target.id}
                 toggling={toggleMutation.isPending && toggleMutation.variables?.id === target.id}
                 priorityBusy={
                   priorityMutation.isPending && priorityMutation.variables?.id === target.id
@@ -489,6 +512,7 @@ export function WatchPanel({ kind }: { kind: SubscribeKind }) {
                   priorityMutation.mutate({ id: target.id, priority: nextPriority })
                 }
                 onCheck={() => checkMutation.mutate(target.id)}
+                onRecord={() => recordMutation.mutate(target.id)}
                 onAskDelete={() => setConfirmingId(target.id)}
                 onCancelDelete={() => setConfirmingId(null)}
                 onConfirmDelete={() => deleteMutation.mutate(target.id)}
@@ -561,6 +585,7 @@ function PriorityInput({
 function SubscriptionItem({
   target,
   checking,
+  recording,
   toggling,
   priorityBusy,
   confirming,
@@ -569,6 +594,7 @@ function SubscriptionItem({
   onToggle,
   onChangePriority,
   onCheck,
+  onRecord,
   onAskDelete,
   onCancelDelete,
   onConfirmDelete,
@@ -576,6 +602,7 @@ function SubscriptionItem({
 }: {
   target: SubscribeTargetDTO;
   checking: boolean;
+  recording: boolean;
   toggling: boolean;
   priorityBusy: boolean;
   confirming: boolean;
@@ -584,6 +611,7 @@ function SubscriptionItem({
   onToggle: (enabled: boolean) => void;
   onChangePriority: (priority: number) => void;
   onCheck: () => void;
+  onRecord: () => void;
   onAskDelete: () => void;
   onCancelDelete: () => void;
   onConfirmDelete: () => void;
@@ -633,6 +661,23 @@ function SubscriptionItem({
               <span className="size-1.5 animate-pulse rounded-full bg-red-500" aria-hidden />
             )}
             {target.is_live ? translate("直播中") : translate("未开播")}
+          </span>
+        )}
+        {isLive && target.is_recording && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-red-500/10 px-1.5 py-px text-[10px] font-medium text-red-600"
+            data-testid={`subscribe-recording-state-${target.id}`}
+          >
+            <span className="size-1.5 animate-pulse rounded-full bg-red-500" aria-hidden />
+            {translate("录制中")}
+          </span>
+        )}
+        {isLive && target.is_live && !target.is_recording && target.current_session_id && (
+          <span
+            className="rounded-full bg-muted px-1.5 py-px text-[10px] text-muted-foreground"
+            data-testid={`subscribe-recording-state-${target.id}`}
+          >
+            {target.user_stopped ? translate("已停录") : translate("待录制")}
           </span>
         )}
         <span>{target.resolver_id}</span>
@@ -699,6 +744,20 @@ function SubscriptionItem({
           <RefreshCw className={`size-3 ${checking ? "animate-spin" : ""}`} aria-hidden />
           {checking ? translate("检查中…") : translate("立即检查")}
         </Button>
+        {isLive && target.is_live && !target.is_recording && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 rounded-full px-2 text-[11px]"
+            disabled={checking || recording || deleting}
+            onClick={onRecord}
+            data-testid={`subscribe-record-${target.id}`}
+          >
+            <Circle className={`size-3 ${recording ? "animate-pulse" : ""}`} aria-hidden />
+            {recording ? translate("开始录制中…") : translate("开始录制")}
+          </Button>
+        )}
         {isLive && (
           <Button
             type="button"
@@ -762,12 +821,26 @@ function SubscriptionItem({
   );
 }
 
-function sessionStatusLabel(session: LiveSessionDTO): string {
-  if (session.status === "recording") {
-    return translate("录制中");
+function sessionIsRecording(session: LiveSessionDTO): boolean {
+  if (session.status !== "recording" || session.user_stopped) {
+    return false;
   }
+  return (
+    session.task_state === "queued" ||
+    session.task_state === "preparing" ||
+    session.task_state === "downloading"
+  );
+}
+
+function sessionStatusLabel(session: LiveSessionDTO): string {
   if (session.status === "ended") {
     return translate("已结束");
+  }
+  if (sessionIsRecording(session)) {
+    return translate("录制中");
+  }
+  if (session.status === "recording") {
+    return session.user_stopped ? translate("已停录") : translate("待录制");
   }
   return session.status;
 }
@@ -803,7 +876,7 @@ function LiveSessions({ targetId }: { targetId: string }) {
               <div className="flex items-center gap-1.5">
                 <span
                   className={`shrink-0 rounded-full px-1.5 py-px text-[10px] ${
-                    session.status === "recording"
+                    sessionIsRecording(session)
                       ? "bg-red-500/10 font-medium text-red-600"
                       : "bg-muted text-muted-foreground"
                   }`}

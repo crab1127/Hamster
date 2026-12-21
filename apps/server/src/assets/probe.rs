@@ -7,11 +7,7 @@
 //! 注意：`ffmpeg -i` 不带输出时退出码是 **1**（`At least one output file must be
 //! specified`），这是正常现象，信息全在 stderr，不能当失败处理。
 
-use std::{
-    path::Path,
-    process::Stdio,
-    time::Duration,
-};
+use std::{path::Path, process::Stdio, time::Duration};
 
 use tokio::process::Command;
 
@@ -283,11 +279,7 @@ pub async fn probe(ffmpeg: &Path, source: &Path) -> Result<MediaProbe, String> {
 ///
 /// 用 `COALESCE(新值, 原值)` 而不是直接赋值：探测拿不到某项时（老容器缺 duration、
 /// 音频没有视频流）不能把已有值刷成 NULL。
-pub async fn persist(
-    db: &crate::db::Db,
-    asset_id: &str,
-    probe: &MediaProbe,
-) -> anyhow::Result<()> {
+pub async fn persist(db: &crate::db::Db, asset_id: &str, probe: &MediaProbe) -> anyhow::Result<()> {
     let asset_id = asset_id.to_string();
     let probe = probe.clone();
     let now = crate::utils::now_rfc3339();
@@ -390,7 +382,8 @@ At least one output file must be specified\n";
 
     #[test]
     fn fractional_frame_rate_is_parsed() {
-        let text = "  Stream #0:0: Video: h264, yuv420p, 1920x1080, 30000/1001 fps, 30000/1001 tbr\n";
+        let text =
+            "  Stream #0:0: Video: h264, yuv420p, 1920x1080, 30000/1001 fps, 30000/1001 tbr\n";
         let probe = parse_probe_output(text);
         assert!((probe.fps.unwrap() - 29.97).abs() < 0.01);
     }
@@ -399,7 +392,10 @@ At least one output file must be specified\n";
     fn timecode_edge_cases() {
         assert_eq!(parse_timecode("00:00:01.5"), Some(1500));
         assert_eq!(parse_timecode("00:00:01"), Some(1000));
-        assert_eq!(parse_timecode("01:02:03.04"), Some((3600 + 123) * 1000 + 40));
+        assert_eq!(
+            parse_timecode("01:02:03.04"),
+            Some((3600 + 123) * 1000 + 40)
+        );
         // 小时超过两位（直播录制）
         assert_eq!(parse_timecode("100:00:00.00"), Some(100 * 3600 * 1000));
         assert_eq!(parse_timecode("N/A"), None);

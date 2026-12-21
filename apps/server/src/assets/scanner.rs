@@ -18,9 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hdm_api_contract::{
-    NotificationKind, ScanMode, ScanRequest, ScanState, ScanStatusResponse,
-};
+use hdm_api_contract::{NotificationKind, ScanMode, ScanRequest, ScanState, ScanStatusResponse};
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -353,9 +351,7 @@ fn mirror_target(root: &Path, file: &Path) -> Option<(String, Vec<String>)> {
             relative
                 .components()
                 .filter_map(|component| match component {
-                    std::path::Component::Normal(part) => {
-                        Some(part.to_string_lossy().to_string())
-                    }
+                    std::path::Component::Normal(part) => Some(part.to_string_lossy().to_string()),
                     _ => None,
                 })
                 .collect()
@@ -669,7 +665,11 @@ struct Collected {
 ///
 /// `filter` 在**目录层就剪枝**，所以 `node_modules/` 这类规则能真正省掉整棵子树的
 /// 遍历，而不是逐个文件判定。
-fn collect_files(roots: &[PathBuf], cancel: &CancellationToken, filter: &CompiledFilter) -> Collected {
+fn collect_files(
+    roots: &[PathBuf],
+    cancel: &CancellationToken,
+    filter: &CompiledFilter,
+) -> Collected {
     let mut files = Vec::new();
     let mut filtered = 0u64;
     let mut skipped = 0u64;
@@ -839,7 +839,16 @@ pub async fn process_file_managed(
     path: &Path,
     source_path: Option<String>,
 ) -> anyhow::Result<ProcessOutcome> {
-    process_file_managed_in(db, global, library_id, &config.data_dir, path, source_path, None).await
+    process_file_managed_in(
+        db,
+        global,
+        library_id,
+        &config.data_dir,
+        path,
+        source_path,
+        None,
+    )
+    .await
 }
 
 /// 同上，但直接给库根而不是整个配置。
@@ -912,12 +921,11 @@ pub async fn ingest_managed(
     }
 
     let fast_hash = compute_fast_hash(source).await?;
-    let same: Option<(String,)> = sqlx::query_as(
-        "SELECT id FROM assets WHERE fast_hash = ? AND deleted_at IS NULL LIMIT 1",
-    )
-    .bind(&fast_hash)
-    .fetch_optional(db.pool())
-    .await?;
+    let same: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM assets WHERE fast_hash = ? AND deleted_at IS NULL LIMIT 1")
+            .bind(&fast_hash)
+            .fetch_optional(db.pool())
+            .await?;
     if same.is_some() {
         return Ok(ManagedIngest::plain(ProcessOutcome::Duplicate));
     }
@@ -955,7 +963,10 @@ pub async fn ingest_managed(
     {
         Ok(outcome) => {
             // 没真正插入（并发撞车/重复）：清掉刚建的独占目录，别留空壳。
-            if matches!(outcome, ProcessOutcome::Unchanged | ProcessOutcome::Duplicate | ProcessOutcome::Skipped) {
+            if matches!(
+                outcome,
+                ProcessOutcome::Unchanged | ProcessOutcome::Duplicate | ProcessOutcome::Skipped
+            ) {
                 let _ = tokio::fs::remove_dir_all(&directory).await;
             }
             let registered = matches!(outcome, ProcessOutcome::Inserted | ProcessOutcome::Updated);
@@ -1291,9 +1302,15 @@ async fn replace_content(
             match update {
                 Ok(_) => {
                     let paths = take_thumbnail_paths(&pool, &asset_id).await?;
-                    enqueue_default_jobs(&global, &library_id, &asset_id, facts.extension.as_deref(), &facts.now)
-                        .await
-                        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+                    enqueue_default_jobs(
+                        &global,
+                        &library_id,
+                        &asset_id,
+                        facts.extension.as_deref(),
+                        &facts.now,
+                    )
+                    .await
+                    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
                     // 文件名/路径可能变了，FTS 行要跟着重建。
                     search::reindex_asset_in(&pool, &asset_id).await?;
                     Ok((ProcessOutcome::Updated, paths))
@@ -1303,13 +1320,8 @@ async fn replace_content(
                         asset_id = %asset_id,
                         "内容更新后与新哈希冲突，按重复素材合并"
                     );
-                    let paths = merge_into_existing(
-                        &pool,
-                        &asset_id,
-                        &facts.fast_hash,
-                        &facts.now,
-                    )
-                    .await?;
+                    let paths =
+                        merge_into_existing(&pool, &asset_id, &facts.fast_hash, &facts.now).await?;
                     // 当前记录已软删，FTS 行必须摘掉。
                     search::remove_from_fts_in(&pool, &asset_id).await?;
                     Ok((ProcessOutcome::Merged, paths))
@@ -1350,7 +1362,13 @@ async fn move_file(db: &Db, asset_id: &str, facts: FileFacts) -> anyhow::Result<
     .await
 }
 
-async fn insert_new(db: &Db, global: &Db, library_id: &str, forced_id: Option<String>, facts: FileFacts) -> anyhow::Result<ProcessOutcome> {
+async fn insert_new(
+    db: &Db,
+    global: &Db,
+    library_id: &str,
+    forced_id: Option<String>,
+    facts: FileFacts,
+) -> anyhow::Result<ProcessOutcome> {
     let global = global.clone();
     let library_id = library_id.to_string();
     // 托管入库时目录名已用这个 id 建好，必须复用；其余入口现场生成。
@@ -1385,9 +1403,15 @@ async fn insert_new(db: &Db, global: &Db, library_id: &str, forced_id: Option<St
             return Ok(ProcessOutcome::Unchanged);
         }
 
-        enqueue_default_jobs(&global, &library_id, &id, facts.extension.as_deref(), &facts.now)
-            .await
-            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+        enqueue_default_jobs(
+            &global,
+            &library_id,
+            &id,
+            facts.extension.as_deref(),
+            &facts.now,
+        )
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
         // 新素材立即可搜：先建索引，再让 async 用主键继续。
         search::reindex_asset_in(&pool, &id).await?;
         Ok(ProcessOutcome::Inserted)
@@ -1527,8 +1551,11 @@ mod tests {
     /// 镜像落点：顶层夹取扫描根名，其余按相对目录逐段展开。
     #[test]
     fn mirror_target_maps_relative_directories() {
-        let (top, parts) =
-            mirror_target(Path::new("D:/照片/2024"), Path::new("D:/照片/2024/春/a.png")).unwrap();
+        let (top, parts) = mirror_target(
+            Path::new("D:/照片/2024"),
+            Path::new("D:/照片/2024/春/a.png"),
+        )
+        .unwrap();
         assert_eq!(top, "2024");
         assert_eq!(parts, vec!["春".to_string()]);
     }
@@ -1566,7 +1593,9 @@ mod tests {
         let first = dir.path().join("a.png");
         std::fs::write(&first, b"same-content").unwrap();
         assert_eq!(
-            process_file(&db, &fx.global, &fx.library_id, &first).await.unwrap(),
+            process_file(&db, &fx.global, &fx.library_id, &first)
+                .await
+                .unwrap(),
             ProcessOutcome::Inserted
         );
 
@@ -1575,7 +1604,9 @@ mod tests {
         let second = dir.path().join("b.png");
         std::fs::write(&second, b"same-content").unwrap();
         assert_eq!(
-            process_file(&db, &fx.global, &fx.library_id, &second).await.unwrap(),
+            process_file(&db, &fx.global, &fx.library_id, &second)
+                .await
+                .unwrap(),
             ProcessOutcome::Updated
         );
 
@@ -1593,13 +1624,17 @@ mod tests {
         let (db, dir) = (fx.db.clone(), fx.dir);
         let first = dir.path().join("a.png");
         std::fs::write(&first, b"same-content").unwrap();
-        process_file(&db, &fx.global, &fx.library_id, &first).await.unwrap();
+        process_file(&db, &fx.global, &fx.library_id, &first)
+            .await
+            .unwrap();
 
         // 副本：原文件还在，不能被当成“移动”。
         let copy = dir.path().join("a-copy.png");
         std::fs::write(&copy, b"same-content").unwrap();
         assert_eq!(
-            process_file(&db, &fx.global, &fx.library_id, &copy).await.unwrap(),
+            process_file(&db, &fx.global, &fx.library_id, &copy)
+                .await
+                .unwrap(),
             ProcessOutcome::Duplicate
         );
 
@@ -1621,7 +1656,9 @@ mod tests {
         let (db, dir) = (fx.db.clone(), fx.dir);
         let file = dir.path().join("c.png");
         std::fs::write(&file, b"v1").unwrap();
-        process_file(&db, &fx.global, &fx.library_id, &file).await.unwrap();
+        process_file(&db, &fx.global, &fx.library_id, &file)
+            .await
+            .unwrap();
 
         let old_hash: String = sqlx::query_scalar("SELECT fast_hash FROM assets LIMIT 1")
             .fetch_one(db.pool())
@@ -1634,7 +1671,9 @@ mod tests {
 
         std::fs::write(&file, b"v2-different").unwrap();
         assert_eq!(
-            process_file(&db, &fx.global, &fx.library_id, &file).await.unwrap(),
+            process_file(&db, &fx.global, &fx.library_id, &file)
+                .await
+                .unwrap(),
             ProcessOutcome::Updated
         );
 
@@ -1654,10 +1693,14 @@ mod tests {
         let (db, dir) = (fx.db.clone(), fx.dir);
         let file = dir.path().join("d.png");
         std::fs::write(&file, b"stable").unwrap();
-        process_file(&db, &fx.global, &fx.library_id, &file).await.unwrap();
+        process_file(&db, &fx.global, &fx.library_id, &file)
+            .await
+            .unwrap();
 
         assert_eq!(
-            process_file(&db, &fx.global, &fx.library_id, &file).await.unwrap(),
+            process_file(&db, &fx.global, &fx.library_id, &file)
+                .await
+                .unwrap(),
             ProcessOutcome::Unchanged
         );
         assert_eq!(asset_count(&db).await, 1);
@@ -1669,7 +1712,9 @@ mod tests {
         let (db, dir) = (fx.db.clone(), fx.dir);
         let file = dir.path().join("e.png");
         std::fs::write(&file, b"jobs").unwrap();
-        process_file(&db, &fx.global, &fx.library_id, &file).await.unwrap();
+        process_file(&db, &fx.global, &fx.library_id, &file)
+            .await
+            .unwrap();
 
         let types: Vec<(String,)> =
             sqlx::query_as("SELECT job_type FROM analysis_jobs ORDER BY job_type")
@@ -1694,7 +1739,9 @@ mod tests {
         let (db, dir) = (fx.db.clone(), fx.dir);
         let file = dir.path().join("clip.mp4");
         std::fs::write(&file, b"jobs").unwrap();
-        process_file(&db, &fx.global, &fx.library_id, &file).await.unwrap();
+        process_file(&db, &fx.global, &fx.library_id, &file)
+            .await
+            .unwrap();
 
         let color_jobs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM analysis_jobs WHERE job_type = 'color'")
@@ -1787,7 +1834,9 @@ mod tests {
         assert_eq!(collected.files.len(), 1, "单文件准入不再看扩展名");
 
         assert_eq!(
-            process_file(&db, &fx.global, &fx.library_id, &file).await.unwrap(),
+            process_file(&db, &fx.global, &fx.library_id, &file)
+                .await
+                .unwrap(),
             ProcessOutcome::Inserted
         );
 
@@ -1897,8 +1946,9 @@ mod tests {
             ..crate::config::ServerConfig::default()
         });
         let events = analysis::event_channel();
-        let notifications =
-            Arc::new(crate::assets::notifications::NotificationHub::new(events.clone()));
+        let notifications = Arc::new(crate::assets::notifications::NotificationHub::new(
+            events.clone(),
+        ));
         let scan_id = start_scan(
             &registry,
             db.clone(),

@@ -18,11 +18,7 @@ use std::{
 use tokio::sync::{broadcast, Mutex};
 
 use crate::{
-    assets::{
-        events::SseEvent,
-        scan_filter::ScanFilter,
-        watcher::WatchService,
-    },
+    assets::{events::SseEvent, scan_filter::ScanFilter, watcher::WatchService},
     config::ServerConfig,
     db::Db,
     library::{self, LibraryMeta},
@@ -123,11 +119,7 @@ enum DefaultCache {
 type OpenHook = Arc<dyn Fn(Arc<LibraryContext>) + Send + Sync>;
 
 impl LibraryRegistry {
-    pub fn new(
-        global: Db,
-        app: Arc<ServerConfig>,
-        events: broadcast::Sender<SseEvent>,
-    ) -> Self {
+    pub fn new(global: Db, app: Arc<ServerConfig>, events: broadcast::Sender<SseEvent>) -> Self {
         Self {
             global,
             app,
@@ -188,7 +180,8 @@ impl LibraryRegistry {
         // 原地索引的素材在库外，前缀不匹配，天然不动——这正是“真实文件夹忽略”的约定。
         let current_root = meta.root.clone();
         if !previous_root.is_empty() && previous_root != current_root {
-            match crate::assets::db::rebase_library_paths(&db, &previous_root, &current_root).await {
+            match crate::assets::db::rebase_library_paths(&db, &previous_root, &current_root).await
+            {
                 Ok(affected) => tracing::info!(
                     from = %previous_root,
                     to = %current_root,
@@ -305,7 +298,11 @@ impl LibraryRegistry {
         match self.resolve(&id).await {
             Ok(ctx) => Some(ctx),
             Err(error) => {
-                tracing::warn!(id, ?error, "默认库已失效（被移除或目录不可用），裸 /api 请求会 404");
+                tracing::warn!(
+                    id,
+                    ?error,
+                    "默认库已失效（被移除或目录不可用），裸 /api 请求会 404"
+                );
                 None
             }
         }
@@ -383,11 +380,7 @@ impl LibraryRegistry {
 
     /// 把一个库从常驻集合里移除（只关连接，不动磁盘）。
     pub async fn close(&self, id: &str) {
-        let ctx = self
-            .libs
-            .write()
-            .expect("库注册表锁被 poison")
-            .remove(id);
+        let ctx = self.libs.write().expect("库注册表锁被 poison").remove(id);
         if let Some(ctx) = ctx {
             ctx.watch.stop().await;
             ctx.db.pool().close().await;

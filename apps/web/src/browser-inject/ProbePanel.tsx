@@ -507,9 +507,13 @@ export function ProbePanel({
                                   ? translate("下载这个直链")
                                   : result.kind === "gallery_dl"
                                     ? translate("下载整组图集")
-                                    : entry.selector
-                                      ? translate("下载选中格式")
-                                      : translate("下载（默认画质）")}
+                                    : result.kind === "ytdlp" &&
+                                        result.content.is_live &&
+                                        !result.content.is_playlist
+                                      ? translate("开始录制")
+                                      : entry.selector
+                                        ? translate("下载选中格式")
+                                        : translate("下载（默认画质）")}
                         </button>
                         <button
                           type="button"

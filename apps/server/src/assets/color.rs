@@ -41,8 +41,9 @@ pub struct Hsv {
 
 /// 参与颜色提取的扩展名。视频/音频一律跳过，不靠解码失败来兜底。
 /// 抽色需要 `image` 能直接打开的位图；AVIF/HEIC/SVG 走缩略图回落，不在此列。
-pub const SUPPORTED_EXTENSIONS: [&str; 9] =
-    ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "ico"];
+pub const SUPPORTED_EXTENSIONS: [&str; 9] = [
+    "jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "ico",
+];
 
 /// 生成 SQL 的 `IN ('jpg','jpeg',...)` 片段。
 ///
@@ -206,10 +207,7 @@ fn expand_hex_prefix(raw: &str) -> Option<String> {
         return None;
     }
     let full = match digits.len() {
-        1 => format!(
-            "{0}{0}{0}{0}{0}{0}",
-            digits.chars().next()?
-        ),
+        1 => format!("{0}{0}{0}{0}{0}{0}", digits.chars().next()?),
         2 => format!("{digits}{digits}{digits}"),
         3 => digits
             .chars()
@@ -249,11 +247,7 @@ pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> Hsv {
         60.0 * (((rf - gf) / delta) + 4.0)
     };
     let h = if h < 0.0 { h + 360.0 } else { h };
-    let s = if max < f32::EPSILON {
-        0.0
-    } else {
-        delta / max
-    };
+    let s = if max < f32::EPSILON { 0.0 } else { delta / max };
     Hsv { h, s, v: max }
 }
 

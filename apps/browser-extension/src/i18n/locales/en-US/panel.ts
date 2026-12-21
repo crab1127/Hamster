@@ -200,6 +200,8 @@ const panel: ResourceNode = {
     downloadGallery: "Download whole gallery",
     downloadSelected: "Download selected format",
     downloadDefault: "Download (default quality)",
+    recordLive: "Start recording",
+    liveMissingStream: "This live format has no stream URL. Resolve again before recording.",
     reparseTitle:
       "Resolve again (server caches for 5 minutes; click for the latest formats)",
     reparseAria: "Resolve again",

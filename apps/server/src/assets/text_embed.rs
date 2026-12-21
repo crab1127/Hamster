@@ -94,16 +94,21 @@ pub async fn sync_after_description_change(
         if let Err(error) = delete_embeddings_for_asset(library, asset_id).await {
             tracing::warn!(asset_id, %error, "清空描述后删除文本向量失败");
         }
-        if let Err(error) =
-            cancel_pending_jobs(global, library_id, asset_id, JOB_EMBED_TEXT).await
+        if let Err(error) = cancel_pending_jobs(global, library_id, asset_id, JOB_EMBED_TEXT).await
         {
             tracing::warn!(asset_id, %error, "清空描述后撤回 embed_text 任务失败");
         }
         return;
     }
 
-    if let Err(error) =
-        enqueue_job(global, library_id, asset_id, JOB_EMBED_TEXT, EMBED_TEXT_PRIORITY).await
+    if let Err(error) = enqueue_job(
+        global,
+        library_id,
+        asset_id,
+        JOB_EMBED_TEXT,
+        EMBED_TEXT_PRIORITY,
+    )
+    .await
     {
         tracing::warn!(asset_id, %error, "描述变更后入队 embed_text 失败");
     }
@@ -132,7 +137,14 @@ pub async fn reenqueue_if_described(
         return false;
     }
 
-    match enqueue_job(global, library_id, asset_id, JOB_EMBED_TEXT, EMBED_TEXT_PRIORITY).await
+    match enqueue_job(
+        global,
+        library_id,
+        asset_id,
+        JOB_EMBED_TEXT,
+        EMBED_TEXT_PRIORITY,
+    )
+    .await
     {
         Ok(()) => true,
         Err(error) => {

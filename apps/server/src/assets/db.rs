@@ -69,10 +69,7 @@ fn placeholders(count: usize) -> String {
         .join(",")
 }
 
-pub async fn list_assets(
-    db: &Db,
-    params: AssetListParams,
-) -> anyhow::Result<(Vec<AssetRow>, i64)> {
+pub async fn list_assets(db: &Db, params: AssetListParams) -> anyhow::Result<(Vec<AssetRow>, i64)> {
     let filter = format!(" WHERE {VISIBLE_FILTER}");
 
     let count_sql = format!("SELECT COUNT(*) FROM assets a{filter}");
@@ -127,15 +124,12 @@ pub async fn load_tags_for_assets(
     }
 
     for (asset_id, id, name, color) in query.fetch_all(db.pool()).await? {
-        result
-            .entry(asset_id)
-            .or_default()
-            .push(TagDTO {
-                id,
-                name,
-                color,
-                asset_count: 0,
-            });
+        result.entry(asset_id).or_default().push(TagDTO {
+            id,
+            name,
+            color,
+            asset_count: 0,
+        });
     }
     Ok(result)
 }
@@ -174,16 +168,16 @@ pub async fn thumbnail_row(
     .fetch_optional(db.pool())
     .await?;
 
-    Ok(row.map(
-        |(asset_id, width, height, file_path)| ThumbnailRow {
+    Ok(
+        row.map(|(asset_id, width, height, file_path)| ThumbnailRow {
             asset_id,
             size_type: "large".to_string(),
             width: width.unwrap_or(0) as i32,
             height: height.unwrap_or(0) as i32,
             format: "webp".to_string(),
             file_path,
-        },
-    ))
+        }),
+    )
 }
 
 /// `platform_source` 归一化：trim 后为空 = 清空（`Some(None)`），超长报 400。
@@ -334,14 +328,12 @@ pub async fn update_asset(db: &Db, id: &str, request: UpdateAssetRequest) -> Res
 
             match description {
                 Some(Some(value)) => {
-                    sqlx::query(
-                        "UPDATE assets SET description = ?, updated_at = ? WHERE id = ?",
-                    )
-                    .bind(value)
-                    .bind(&now)
-                    .bind(&asset_id)
-                    .execute(&pool)
-                    .await?;
+                    sqlx::query("UPDATE assets SET description = ?, updated_at = ? WHERE id = ?")
+                        .bind(value)
+                        .bind(&now)
+                        .bind(&asset_id)
+                        .execute(&pool)
+                        .await?;
                 }
                 Some(None) => {
                     sqlx::query(
@@ -468,7 +460,8 @@ pub async fn soft_delete_by_path(
     };
 
     let thumbnail_paths = soft_delete_row(db, &asset_id).await?;
-    let _ = crate::assets::analysis::delete_active_jobs_for_asset(global, library_id, &asset_id).await;
+    let _ =
+        crate::assets::analysis::delete_active_jobs_for_asset(global, library_id, &asset_id).await;
     remove_files(&thumbnail_paths).await;
     Ok(Some(asset_id))
 }
@@ -479,11 +472,7 @@ pub async fn soft_delete_by_path(
 /// `reference` 素材在库外，前缀不匹配 → 天然不动，正好符合“真实文件夹忽略”的约定。
 ///
 /// 前缀比较带结尾分隔符，避免 `D:\\lib` 误伤 `D:\\lib2`。
-pub async fn rebase_library_paths(
-    db: &Db,
-    old_root: &str,
-    new_root: &str,
-) -> anyhow::Result<u64> {
+pub async fn rebase_library_paths(db: &Db, old_root: &str, new_root: &str) -> anyhow::Result<u64> {
     let sep = std::path::MAIN_SEPARATOR;
     let old_prefix = format!("{}{sep}", old_root.trim_end_matches(['/', '\\']));
     let new_prefix = format!("{}{sep}", new_root.trim_end_matches(['/', '\\']));

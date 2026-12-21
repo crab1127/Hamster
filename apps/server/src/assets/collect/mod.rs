@@ -11,6 +11,7 @@
 pub mod aria2_runner;
 pub mod gallery;
 pub mod http_runner;
+pub mod live_runner;
 pub mod probe;
 pub mod runner;
 pub mod scheduler;
@@ -21,10 +22,7 @@ pub mod torrent;
 pub mod watch;
 
 use std::{
-    collections::{
-        hash_map::DefaultHasher,
-        HashMap, HashSet,
-    },
+    collections::{hash_map::DefaultHasher, HashMap, HashSet},
     hash::{Hash, Hasher},
     path::{Path as FsPath, PathBuf},
     sync::{
@@ -47,13 +45,13 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use hdm_api_contract::{
     CaptureKind, CollectKind, CollectProvider, CollectQuality, CollectSearchItemDTO,
-    CollectSearchResponseDTO, CollectStatusDTO, CollectTaskEventPayload, CreateTaskRequest,
-    DirectContent, DirectSelection, CreateSubscribeRequest, DownloadStateDto, DownloadTaskDTO,
-    GalleryDlSelection, LiveSessionDTO, ProbeRequest, ProbeResponseDTO, ScreenshotSelection,
-    SubscribeKind, SubscribeTargetDTO, TorrentSelection, YtdlpContent, YtdlpSelection, COLLECT_PATH,
-    COLLECT_PROBE_PATH, COLLECT_PROBE_TORRENT_PATH, COLLECT_SEARCH_PATH,
-    COLLECT_SUBSCRIPTIONS_PATH, COLLECT_SUBSCRIPTION_BY_ID_PATH,
-    COLLECT_SUBSCRIPTION_SESSIONS_PATH, COLLECT_TASKS_PATH,
+    CollectSearchResponseDTO, CollectStatusDTO, CollectTaskEventPayload, CreateSubscribeRequest,
+    CreateTaskRequest, DirectContent, DirectSelection, DownloadStateDto, DownloadTaskDTO,
+    GalleryDlSelection, LiveSelection, LiveSessionDTO, ProbeRequest, ProbeResponseDTO,
+    ScreenshotSelection, SubscribeKind, SubscribeTargetDTO, TorrentSelection, YtdlpContent,
+    YtdlpSelection, COLLECT_PATH, COLLECT_PROBE_PATH, COLLECT_PROBE_TORRENT_PATH,
+    COLLECT_SEARCH_PATH, COLLECT_SUBSCRIPTIONS_PATH, COLLECT_SUBSCRIPTION_BY_ID_PATH,
+    COLLECT_SUBSCRIPTION_RECORD_PATH, COLLECT_SUBSCRIPTION_SESSIONS_PATH, COLLECT_TASKS_PATH,
 };
 use hdm_resolver::{
     ResolverContext, ResolverError, ResolverFailure, ResolverRegistry, ResolverRequest,
@@ -63,9 +61,7 @@ use model_runtime::{ProgressLine, Provider, Quality, SearchHit, ToolId, ToolMana
 use serde::Deserialize;
 use tokio::sync::{broadcast, Semaphore};
 
-use crate::{
-    assets::events::SseEvent, db::Db, error::ApiError, utils::now_rfc3339, AppState,
-};
+use crate::{assets::events::SseEvent, db::Db, error::ApiError, utils::now_rfc3339, AppState};
 
 use super::{scanner, subtitle};
 
@@ -111,6 +107,8 @@ struct Live {
     last_at: Option<Instant>,
     /// 上次推 SSE 的时间：进度事件按任务节流，终态事件不节流。
     last_event_at: Option<Instant>,
+    /// 直播已录时长（毫秒），来自 ffmpeg `out_time`。
+    duration_ms: Option<i64>,
 }
 
 impl Live {
@@ -352,11 +350,7 @@ impl CollectService {
     /// 下载期间字幕先落这里：yt-dlp 用 video id 命名，拿到 `asset_id` 前定不了终名。
     ///
     /// 与缩略图的 `.tmp` 同理，失败/取消时整目录删掉即可，不会污染终态目录。
-    pub fn subtitle_staging_dir_for(
-        &self,
-        lib: &crate::LibraryContext,
-        task_id: &str,
-    ) -> PathBuf {
+    pub fn subtitle_staging_dir_for(&self, lib: &crate::LibraryContext, task_id: &str) -> PathBuf {
         self.subtitles_dir_for(lib).join("tmp").join(task_id)
     }
 
@@ -416,6 +410,9 @@ impl CollectService {
             }
             // 恢复出来的 paused 不进队列，等用户点继续；但队列里可能还有 queued
             svc.pump();
+            // 直播暂停不能沿用过期拉流地址：未停录的中断任务重新解析后再开一段。
+            svc.restart_interrupted_live_tasks().await;
+            svc.pump();
             // 订阅调度：重启后从 watch_targets 的持久化状态续跑，无需额外恢复。
             svc.start_watch_scheduler();
             let mut ticker = tokio::time::interval(PROGRESS_FLUSH_INTERVAL);
@@ -431,11 +428,7 @@ impl CollectService {
     pub fn kill_all_tracked_processes(&self) {
         let pids: Vec<u32> = {
             let guard = self.inner.lock().expect("collect inner poisoned");
-            guard
-                .control
-                .values()
-                .filter_map(|c| c.pid())
-                .collect()
+            guard.control.values().filter_map(|c| c.pid()).collect()
         };
         for pid in pids {
             tracing::warn!(pid, "回收卡住的下载进程");
@@ -483,10 +476,7 @@ impl CollectService {
             .task_lib
             .entry(task_id.to_string())
             .or_insert_with(|| library_id.to_string());
-        let live = guard
-            .live
-            .entry(task_id.to_string())
-            .or_default();
+        let live = guard.live.entry(task_id.to_string()).or_default();
         live.high_water = live.high_water.max(progress.clamp(0.0, 0.99));
     }
 
@@ -523,13 +513,41 @@ impl CollectService {
         self.events.clone()
     }
 
+    /// 直播录制进度：字节来自 `total_size`，时长来自 `out_time`。
+    pub fn on_live_progress(
+        &self,
+        task_id: &str,
+        downloaded: Option<u64>,
+        duration_ms: Option<u64>,
+        file: &str,
+    ) {
+        if let Some(duration) = duration_ms.filter(|value| *value > 0) {
+            let mut guard = self.inner.lock().expect("collect inner poisoned");
+            let live = guard.live.entry(task_id.to_string()).or_default();
+            let next = duration as i64;
+            if live.duration_ms.is_none_or(|current| next > current) {
+                live.duration_ms = Some(next);
+                guard.dirty.insert(task_id.to_string());
+            }
+        }
+        if let Some(bytes) = downloaded {
+            self.on_progress(
+                task_id,
+                &ProgressLine {
+                    status: "downloading".to_string(),
+                    file: Some(file.to_string()),
+                    downloaded: Some(bytes),
+                    total: None,
+                    total_estimate: None,
+                },
+            );
+        }
+    }
+
     /// 吃一行 `--progress-template` 输出。
     pub fn on_progress(&self, task_id: &str, line: &ProgressLine) {
         let mut guard = self.inner.lock().expect("collect inner poisoned");
-        let live = guard
-            .live
-            .entry(task_id.to_string())
-            .or_default();
+        let live = guard.live.entry(task_id.to_string()).or_default();
 
         if let Some(file) = &line.file {
             if let Some(downloaded) = line.downloaded {
@@ -587,43 +605,65 @@ impl CollectService {
 
     /// 把脏任务批量落库。
     pub async fn flush(&self) {
-        let updates: Vec<(String, f64, i64, i64)> = {
+        let (updates, durations): (Vec<(String, f64, i64, i64)>, Vec<(String, i64)>) = {
             let mut guard = self.inner.lock().expect("collect inner poisoned");
             if guard.dirty.is_empty() {
                 return;
             }
             let ids: Vec<String> = guard.dirty.drain().collect();
-            ids.into_iter()
-                .filter_map(|id| {
-                    guard.live.get(&id).map(|live| {
-                        let (done, total) = live.bytes();
-                        (
-                            id,
-                            live.high_water as f64,
-                            done as i64,
-                            total as i64,
-                        )
-                    })
-                })
-                .collect()
+            let mut updates = Vec::new();
+            let mut durations = Vec::new();
+            for id in ids {
+                let Some(live) = guard.live.get(&id) else {
+                    continue;
+                };
+                let (done, total) = live.bytes();
+                updates.push((
+                    id.clone(),
+                    live.high_water as f64,
+                    done as i64,
+                    total as i64,
+                ));
+                if let Some(duration_ms) = live.duration_ms {
+                    durations.push((id, duration_ms));
+                }
+            }
+            (updates, durations)
         };
         if let Err(error) = task::save_progress(&self.global, updates).await {
             tracing::warn!(error = %format!("{error:#}"), "下载进度落库失败");
+        }
+        if let Err(error) = task::save_durations(&self.global, durations).await {
+            tracing::warn!(error = %format!("{error:#}"), "直播已录时长落库失败");
         }
     }
 
     /// 暂停 / 取消前先把当前进度落库，避免界面回退到上次快照。
     async fn flush_one(&self, task_id: &str) {
-        let update = {
+        let (update, duration) = {
             let mut guard = self.inner.lock().expect("collect inner poisoned");
             guard.dirty.remove(task_id);
-            guard.live.get(task_id).map(|live| {
-                let (done, total) = live.bytes();
-                (task_id.to_string(), live.high_water as f64, done as i64, total as i64)
-            })
+            match guard.live.get(task_id) {
+                Some(live) => {
+                    let (done, total) = live.bytes();
+                    (
+                        Some((
+                            task_id.to_string(),
+                            live.high_water as f64,
+                            done as i64,
+                            total as i64,
+                        )),
+                        live.duration_ms.map(|duration_ms| (task_id.to_string(), duration_ms)),
+                    )
+                }
+                None => (None, None),
+            }
         };
         if let Some(update) = update {
             let _ = task::save_progress(&self.global, vec![update]).await;
+        }
+        if let Some(duration) = duration {
+            let _ = task::save_durations(&self.global, vec![duration]).await;
         }
     }
 
@@ -688,7 +728,11 @@ impl CollectService {
             tracing::warn!(error = %format!("{error:#}"), "写入下载失败状态出错");
         }
         self.ensure_task_lib(task_id).await;
-        self.emit_task(task_id, DownloadStateDto::Failed, self.cached_progress(task_id));
+        self.emit_task(
+            task_id,
+            DownloadStateDto::Failed,
+            self.cached_progress(task_id),
+        );
         // 失败也清字幕暂存：半截字幕没有用，留着只会攒空目录
         remove_dir_quiet(&self.subtitle_staging_dir(task_id)).await;
         self.drop_control(task_id);
@@ -714,7 +758,9 @@ impl CollectService {
         let path = PathBuf::from(file_path);
         // 归位：下载产物从 downloads/{task_id}/ 搬到独占 assets/{id}/原名，
         // 缩略图同目录。判重时归位目录自动清理。
-        let settled = scanner::ingest_staged(&lib.db, &self.global, &row.library_id, &lib.config, &path).await;
+        let settled =
+            scanner::ingest_staged(&lib.db, &self.global, &row.library_id, &lib.config, &path)
+                .await;
 
         match settled {
             Ok(settled) => {
@@ -776,12 +822,16 @@ impl CollectService {
         let mut ok = 0usize;
         for path in files {
             // 每个图集文件都归位到独占 assets/{id}/ 目录。
-            match scanner::ingest_staged(&lib.db, &self.global, &row.library_id, &lib.config, path).await {
+            match scanner::ingest_staged(&lib.db, &self.global, &row.library_id, &lib.config, path)
+                .await
+            {
                 Ok(settled) => {
                     ok += 1;
                     if first_asset.is_none() {
                         // 用归位后的路径定位素材，回填来源 / 任务挂第一条。
-                        if let Some(asset_id) = find_asset_id_by_path(&lib.db, &settled.file_path).await {
+                        if let Some(asset_id) =
+                            find_asset_id_by_path(&lib.db, &settled.file_path).await
+                        {
                             self.backfill_source(task_id, &asset_id).await;
                             first_asset = Some(asset_id);
                             first_path = Some(settled.file_path);
@@ -935,6 +985,7 @@ impl CollectService {
             || row.engine == task::ENGINE_HTTP
             || row.engine == task::ENGINE_GALLERYDL
             || row.engine == task::ENGINE_SCREENSHOT
+            || row.engine == task::ENGINE_FFMPEG
         {
             // 已入库的文件路径就在任务目录里，删目录等于删素材；只有未入库时才清。
             if row.asset_id.is_none() && row.state != task::STATE_COMPLETED {
@@ -1043,7 +1094,11 @@ impl CollectService {
                     return Ok(CollectSearchResponseDTO {
                         provider: provider.as_str().to_string(),
                         keyword: keyword.to_string(),
-                        items: entry.items.iter().map(|hit| map_hit(hit, provider)).collect(),
+                        items: entry
+                            .items
+                            .iter()
+                            .map(|hit| map_hit(hit, provider))
+                            .collect(),
                         cached: true,
                         elapsed_ms: 0,
                     });
@@ -1051,10 +1106,13 @@ impl CollectService {
             }
         }
 
-        let ytdlp = self.tools.executable(ToolId::YtDlp).ok_or_else(|| ApiError::ToolNotReady {
-            tool: "yt-dlp".to_string(),
-            hint: "去 设置 → 外部工具 下载安装".to_string(),
-        })?;
+        let ytdlp = self
+            .tools
+            .executable(ToolId::YtDlp)
+            .ok_or_else(|| ApiError::ToolNotReady {
+                tool: "yt-dlp".to_string(),
+                hint: "去 设置 → 外部工具 下载安装".to_string(),
+            })?;
 
         let started = Instant::now();
         let items = search::run(&ytdlp, engine, keyword, limit)
@@ -1065,7 +1123,9 @@ impl CollectService {
         {
             let mut guard = self.inner.lock().expect("collect inner poisoned");
             // 缓存别无限长：顺手清掉过期的
-            guard.cache.retain(|_, entry| entry.at.elapsed() < SEARCH_CACHE_TTL);
+            guard
+                .cache
+                .retain(|_, entry| entry.at.elapsed() < SEARCH_CACHE_TTL);
             guard.cache.insert(
                 key,
                 CacheEntry {
@@ -1127,7 +1187,10 @@ impl CollectService {
         });
 
         // yt-dlp 解析缓存：只对「页面型」链接生效，直链已由上面的缓存提前返回。
-        if self.tools.executable(ToolId::YtDlp).is_some() && !looks_like_direct_response(&url, remote.as_ref()) {
+        if self.tools.executable(ToolId::YtDlp).is_some()
+            && !looks_like_direct_response(&url, remote.as_ref())
+            && !is_live_page_url(&url)
+        {
             if let Some(hit) = self.cached_probe(&url) {
                 return Ok(ProbeResponseDTO::Ytdlp(hit));
             }
@@ -1159,7 +1222,9 @@ impl CollectService {
             }
             hdm_resolver::ResolverPayload::Ytdlp(mut content) => {
                 content.elapsed_ms = elapsed_ms;
-                self.store_probe(url, content.clone());
+                if !content.is_live {
+                    self.store_probe(url, content.clone());
+                }
                 Ok(ProbeResponseDTO::Ytdlp(content))
             }
             hdm_resolver::ResolverPayload::Gallery(content) => {
@@ -1281,34 +1346,28 @@ impl CollectService {
 
         let result = match request {
             CreateTaskRequest::Direct(selection) => {
-                self.create_direct(
-                    &library_id, selection, file_name, file_type, extension,
-                )
-                .await
+                self.create_direct(&library_id, selection, file_name, file_type, extension)
+                    .await
             }
             CreateTaskRequest::Ytdlp(selection) => {
-                self.create_ytdlp(
-                    &library_id, selection, file_name, file_type, extension,
-                )
-                .await
+                self.create_ytdlp(&library_id, selection, file_name, file_type, extension)
+                    .await
             }
             CreateTaskRequest::GalleryDl(selection) => {
-                self.create_gallery(
-                    &library_id, selection, file_name, file_type, extension,
-                )
-                .await
+                self.create_gallery(&library_id, selection, file_name, file_type, extension)
+                    .await
             }
             CreateTaskRequest::Torrent(selection) => {
-                self.create_torrent(
-                    &library_id, selection, file_name, file_type, extension,
-                )
-                .await
+                self.create_torrent(&library_id, selection, file_name, file_type, extension)
+                    .await
             }
             CreateTaskRequest::Screenshot(selection) => {
-                self.create_screenshot_task(
-                    &library_id, selection, file_name, file_type, extension,
-                )
-                .await
+                self.create_screenshot_task(&library_id, selection, file_name, file_type, extension)
+                    .await
+            }
+            CreateTaskRequest::Live(selection) => {
+                self.create_live(&library_id, selection, file_name, file_type, extension)
+                    .await
             }
         };
         if let Ok(dto) = &result {
@@ -1361,23 +1420,24 @@ impl CollectService {
         let extension = extension.or_else(|| download::extension_from_content_type(content_type));
         let aria2_ready = self.tools.executable(ToolId::Aria2).is_some();
         let cfg = download::DownloadConfig::default();
-        let engine: &'static str =
-            match download::choose_engine(download::SourceKind::DirectFile, content_length, aria2_ready, &cfg)
-            {
-                Ok(download::Engine::Http) => task::ENGINE_HTTP,
-                Ok(
-                    download::Engine::Aria2
-                    | download::Engine::Aria2Torrent
-                    | download::Engine::Aria2Magnet,
-                ) => task::ENGINE_ARIA2,
-                Ok(download::Engine::YtDlp) => task::ENGINE_YTDLP,
-                Ok(download::Engine::GalleryDl) => task::ENGINE_GALLERYDL,
-                Err(error) => return Err(ApiError::InvalidRequest(error.to_string())),
-            };
+        let engine: &'static str = match download::choose_engine(
+            download::SourceKind::DirectFile,
+            content_length,
+            aria2_ready,
+            &cfg,
+        ) {
+            Ok(download::Engine::Http) => task::ENGINE_HTTP,
+            Ok(
+                download::Engine::Aria2
+                | download::Engine::Aria2Torrent
+                | download::Engine::Aria2Magnet,
+            ) => task::ENGINE_ARIA2,
+            Ok(download::Engine::YtDlp) => task::ENGINE_YTDLP,
+            Ok(download::Engine::GalleryDl) => task::ENGINE_GALLERYDL,
+            Err(error) => return Err(ApiError::InvalidRequest(error.to_string())),
+        };
 
-        let title = file_name
-            .clone()
-            .or_else(|| download::url_basename(&url));
+        let title = file_name.clone().or_else(|| download::url_basename(&url));
         let id = uuid::Uuid::now_v7().to_string();
         let row = task::insert(
             &self.global,
@@ -1409,6 +1469,8 @@ impl CollectService {
                 source_path: None,
                 select_files: None,
                 shot_kind: None,
+                stream_url: None,
+                stream_protocol: None,
             },
         )
         .await
@@ -1435,6 +1497,23 @@ impl CollectService {
         {
             tracing::info!(task_id = %existing.id, %url_key, "复用进行中的同 URL 下载任务");
             return Ok(self.to_dto(existing));
+        }
+
+        // 旧客户端或整页采集仍可能用 ytdlp 提交直播间。这里补一次解析，改走 ffmpeg 录制。
+        if selection.is_live || is_live_page_url(&url) {
+            if let Some(dto) = self
+                .try_create_live_from_ytdlp(
+                    library_id,
+                    &url,
+                    &selection,
+                    file_name.clone(),
+                    file_type.clone(),
+                    extension.clone(),
+                )
+                .await?
+            {
+                return Ok(dto);
+            }
         }
 
         // probe 给的选择器（可能形如 `137+ba`）。它会被拼进 `yt-dlp -f`，必须先洗。
@@ -1496,6 +1575,8 @@ impl CollectService {
                 source_path: None,
                 select_files: None,
                 shot_kind: None,
+                stream_url: None,
+                stream_protocol: None,
             },
         )
         .await
@@ -1505,6 +1586,192 @@ impl CollectService {
             self.bind_live_task(&dto, format_id.as_deref()).await;
         }
         Ok(dto)
+    }
+
+    async fn create_live(
+        &self,
+        library_id: &str,
+        selection: LiveSelection,
+        file_name: Option<String>,
+        file_type: Option<String>,
+        extension: Option<String>,
+    ) -> Result<DownloadTaskDTO, ApiError> {
+        let page = model_runtime::validate_url(&selection.url).map_err(ApiError::InvalidRequest)?;
+        let page = canonicalize_collect_url(&page);
+        let page_target = crate::assets::import::ensure_public_url(&page).await?;
+        let page = canonicalize_collect_url(page_target.as_str());
+
+        let stream_url =
+            model_runtime::validate_url(&selection.stream_url).map_err(ApiError::InvalidRequest)?;
+        crate::assets::import::ensure_public_url(&stream_url).await?;
+
+        if self.tools.executable(ToolId::Ffmpeg).is_none() {
+            return Err(ApiError::ToolNotReady {
+                tool: "ffmpeg".to_string(),
+                hint: "直播录制需要 ffmpeg，去 设置 → 外部工具 安装".to_string(),
+            });
+        }
+
+        let url_key = download::stable_url_key(&page);
+        if let Some(existing) = task::find_active_by_key(&self.global, library_id, &url_key)
+            .await
+            .map_err(ApiError::Internal)?
+        {
+            tracing::info!(task_id = %existing.id, %url_key, "复用进行中的同直播间录制任务");
+            return Ok(self.to_dto(existing));
+        }
+
+        let format_id = selection
+            .format_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.split('+').next().unwrap_or(value))
+            .map(model_runtime::validate_format_id)
+            .transpose()
+            .map_err(ApiError::InvalidRequest)?;
+
+        let protocol = non_empty(selection.protocol.clone()).unwrap_or_else(|| {
+            if selection.ext.as_deref().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("fmp4") || ext.eq_ignore_ascii_case("m3u8")
+            }) {
+                "m3u8".to_string()
+            } else {
+                "https".to_string()
+            }
+        });
+        let ext = extension.or_else(|| non_empty(selection.ext.clone()));
+        let referer = non_empty(selection.options.referer.clone()).or_else(|| Some(page.clone()));
+        let provider = non_empty(selection.provider)
+            .or_else(|| infer_provider(&page).map(|value| value.as_str().to_string()));
+        let title = non_empty(selection.title).or_else(|| file_name.clone());
+        let id = uuid::Uuid::now_v7().to_string();
+        let row = task::insert(
+            &self.global,
+            task::NewTask {
+                id,
+                library_id: library_id.to_string(),
+                kind: CollectKind::Live.as_str().to_string(),
+                source: "url".to_string(),
+                provider,
+                video_id: None,
+                url: page,
+                url_key,
+                referer,
+                user_agent: non_empty(selection.options.user_agent),
+                cookie: non_empty(selection.options.cookie),
+                title,
+                uploader: non_empty(selection.uploader),
+                duration_ms: None,
+                thumbnail_url: non_empty(selection.thumbnail_url),
+                quality: CollectQuality::Best.as_str().to_string(),
+                format_id: format_id.clone(),
+                resolver_id: RESOLVER_YTDLP.to_string(),
+                quality_id: format_id.clone(),
+                resolver_options_json: None,
+                engine: task::ENGINE_FFMPEG.to_string(),
+                file_name,
+                file_type: file_type.or_else(|| Some("video".to_string())),
+                extension: ext,
+                source_path: None,
+                select_files: None,
+                shot_kind: None,
+                stream_url: Some(stream_url),
+                stream_protocol: Some(protocol),
+            },
+        )
+        .await
+        .map_err(ApiError::Internal)?;
+        let dto = self.to_dto(row);
+        self.bind_live_task(&dto, format_id.as_deref()).await;
+        Ok(dto)
+    }
+
+    /// 旧的 ytdlp 建任务若其实是直播，解析一次并改建成 live 任务。
+    /// 确认不是直播时返回 `None`，由调用方继续走点播下载。
+    async fn try_create_live_from_ytdlp(
+        &self,
+        library_id: &str,
+        url: &str,
+        selection: &YtdlpSelection,
+        file_name: Option<String>,
+        file_type: Option<String>,
+        extension: Option<String>,
+    ) -> Result<Option<DownloadTaskDTO>, ApiError> {
+        let ytdlp = self
+            .tools
+            .executable(ToolId::YtDlp)
+            .ok_or_else(|| ApiError::ToolNotReady {
+                tool: "yt-dlp".to_string(),
+                hint: "去 设置 → 外部工具 下载安装".to_string(),
+            })?;
+        let headers = probe_headers(&ProbeRequest {
+            url: url.to_string(),
+            referer: selection.options.referer.clone(),
+            cookie: selection.options.cookie.clone(),
+            user_agent: selection.options.user_agent.clone(),
+        });
+        let info = probe::run(&ytdlp, url, &headers)
+            .await
+            .map_err(ApiError::InvalidRequest)?;
+        if !info.is_live {
+            return Ok(None);
+        }
+        let format = download::pick_format(&info.formats, selection.format_id.as_deref())
+            .ok_or_else(|| {
+                ApiError::InvalidRequest(
+                    "直播间没有可录制的拉流地址，请重新解析后再录制".to_string(),
+                )
+            })?;
+        let stream_url = format
+            .url
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                ApiError::InvalidRequest(
+                    "直播间没有可录制的拉流地址，请重新解析后再录制".to_string(),
+                )
+            })?;
+        let referer = format
+            .http_headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
+            .map(|(_, value)| value.clone())
+            .or_else(|| non_empty(selection.options.referer.clone()))
+            .or_else(|| Some(url.to_string()));
+        let user_agent = format
+            .http_headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, value)| value.clone())
+            .or_else(|| non_empty(selection.options.user_agent.clone()));
+        let live = LiveSelection {
+            url: url.to_string(),
+            stream_url,
+            protocol: format.protocol.clone(),
+            ext: format.ext.clone(),
+            format_id: Some(format.format_id.clone()),
+            format_note: format.format_note.clone(),
+            title: non_empty(selection.title.clone())
+                .or_else(|| Some(info.title.clone()).filter(|title| !title.trim().is_empty())),
+            uploader: non_empty(selection.uploader.clone()).or(info.uploader.clone()),
+            thumbnail_url: non_empty(selection.thumbnail_url.clone())
+                .or(info.thumbnail_url.clone()),
+            provider: selection.provider.clone(),
+            options: hdm_api_contract::TaskOptions {
+                library_id: Some(library_id.to_string()),
+                file_name: file_name.clone(),
+                file_type: file_type.clone(),
+                extension: extension.clone().or(format.ext.clone()),
+                referer,
+                user_agent,
+                cookie: selection.options.cookie.clone(),
+            },
+        };
+        let dto = self
+            .create_live(library_id, live, file_name, file_type, extension)
+            .await?;
+        Ok(Some(dto))
     }
 
     /// 直播任务建好后：确保直播间监听存在，并把任务绑定到当前活跃场次。
@@ -1542,7 +1809,9 @@ impl CollectService {
                     Ok(row) => row,
                     Err(error) => {
                         // 并发建任务撞唯一键时回查已有订阅。
-                        match watch::find_target_by_key(&self.global, watch::KIND_LIVE, &url_key).await {
+                        match watch::find_target_by_key(&self.global, watch::KIND_LIVE, &url_key)
+                            .await
+                        {
                             Ok(Some(existing)) => existing,
                             _ => {
                                 tracing::warn!(task_id = %task.id, error = %format!("{error:#}"), "直播任务自动登记直播间失败");
@@ -1558,7 +1827,12 @@ impl CollectService {
             }
         };
 
-        let session = match watch::start_live_session(&self.global, &target.id, task.title.as_deref()).await
+        let session = match watch::start_live_session(
+            &self.global,
+            &target.id,
+            task.title.as_deref(),
+        )
+        .await
         {
             Ok((session, _inserted)) => session,
             Err(error) => {
@@ -1566,11 +1840,37 @@ impl CollectService {
                 return;
             }
         };
-        // 已有任务在跑（例如同一场已被调度器拉起）时不覆盖，避免丢任务关联。
-        if session.task_id.is_none() {
+        // 已有任务仍在进行时不覆盖。上一场任务已经结束时，改绑到这次新建的任务。
+        let bound_open = match session.task_id.as_deref() {
+            Some(task_id) if task_id != task.id => task::get(&self.global, task_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|row| watch::live_task_is_open(&row.state)),
+            _ => false,
+        };
+        if !bound_open {
             let _ = watch::attach_session_task(&self.global, &session.id, &task.id).await;
         }
         let _ = watch::link_task(&self.global, &task.id, &target.id, &session.session_key).await;
+    }
+
+    /// 用户停止或取消直播任务时，记下本场停录，避免仍开播时被调度器立刻拉起。
+    async fn mark_live_user_stopped(&self, row: &task::TaskRow) {
+        if row.kind != CollectKind::Live.as_str() {
+            return;
+        }
+        let session = match watch::get_active_session_by_task(&self.global, &row.id).await {
+            Ok(session) => session,
+            Err(error) => {
+                tracing::warn!(task_id = %row.id, error = %format!("{error:#}"), "查找直播场次失败");
+                return;
+            }
+        };
+        if let Some(session) = session {
+            let _ = watch::set_session_user_stopped(&self.global, &session.watch_target_id, true)
+                .await;
+        }
     }
 
     async fn create_gallery(
@@ -1634,6 +1934,8 @@ impl CollectService {
                 source_path: None,
                 select_files: None,
                 shot_kind: None,
+                stream_url: None,
+                stream_protocol: None,
             },
         )
         .await
@@ -1733,6 +2035,8 @@ impl CollectService {
                 source_path: Some(source_path),
                 select_files,
                 shot_kind: None,
+                stream_url: None,
+                stream_protocol: None,
             },
         )
         .await;
@@ -1778,7 +2082,9 @@ impl CollectService {
                 "创建截图任务目录失败: {error}"
             )));
         }
-        if let Err(error) = tokio::fs::write(task_dir.join(task::SCREENSHOT_SOURCE_NAME), &bytes).await {
+        if let Err(error) =
+            tokio::fs::write(task_dir.join(task::SCREENSHOT_SOURCE_NAME), &bytes).await
+        {
             remove_dir_quiet(&task_dir).await;
             return Err(ApiError::Internal(anyhow::anyhow!(
                 "写入截图文件失败: {error}"
@@ -1823,6 +2129,8 @@ impl CollectService {
                 source_path: Some(task::SCREENSHOT_SOURCE_NAME.to_string()),
                 select_files: None,
                 shot_kind: Some(kind.as_str().to_string()),
+                stream_url: None,
+                stream_protocol: None,
             },
         )
         .await;
@@ -1848,24 +2156,34 @@ impl CollectService {
             let guard = self.inner.lock().expect("collect inner poisoned");
             guard.live.get(&row.id).map(|live| {
                 let (done, total) = live.bytes();
-                (live.high_water, done, total, live.speed_bps)
+                (
+                    live.high_water,
+                    done,
+                    total,
+                    live.speed_bps,
+                    live.duration_ms,
+                )
             })
         };
 
-        let (progress, done, total, speed) = match live {
+        let (progress, done, total, speed, live_duration) = match live {
             // 刚 resume 还没收到第一行进度：进度条用内存的高水位，
             // 字节数先用 DB 里的值，避免出现「70% + 0 B / 0 B」这种自相矛盾
-            Some((progress, 0, 0, speed)) => (
+            Some((progress, 0, 0, speed, duration_ms)) => (
                 progress,
                 row.bytes_downloaded.max(0) as u64,
                 row.bytes_total.max(0) as u64,
                 speed,
+                duration_ms,
             ),
-            Some((progress, done, total, speed)) => (progress, done, total, speed),
+            Some((progress, done, total, speed, duration_ms)) => {
+                (progress, done, total, speed, duration_ms)
+            }
             None => (
                 row.progress as f32,
                 row.bytes_downloaded.max(0) as u64,
                 row.bytes_total.max(0) as u64,
+                None,
                 None,
             ),
         };
@@ -1873,7 +2191,9 @@ impl CollectService {
         let state = parse_state(&row.state);
         // 剩余时间只在真正下载且有总量时给，避免出现「还剩 0 秒」这种假信息
         let eta_seconds = match (speed, total, done) {
-            (Some(speed), total, done) if speed > 0 && total > done && state == DownloadStateDto::Downloading => {
+            (Some(speed), total, done)
+                if speed > 0 && total > done && state == DownloadStateDto::Downloading =>
+            {
                 Some((total - done) / speed)
             }
             _ => None,
@@ -1893,7 +2213,7 @@ impl CollectService {
             url: row.url,
             title: row.title,
             uploader: row.uploader,
-            duration_ms: row.duration_ms,
+            duration_ms: live_duration.or(row.duration_ms),
             thumbnail_url: row.thumbnail_url,
             quality: row.quality,
             resolver_id: Some(row.resolver_id),
@@ -1917,6 +2237,7 @@ impl CollectService {
             asset_id: row.asset_id,
             created_at: row.created_at,
             updated_at: row.updated_at,
+            started_at: row.started_at,
             finished_at: row.finished_at,
         }
     }
@@ -1933,9 +2254,13 @@ impl CollectService {
         let control = self.control(id).ok_or_else(|| {
             ApiError::DownloadTaskState("下载进程还没有起来，稍后再试".to_string())
         })?;
+        self.mark_live_user_stopped(&row).await;
         control.pause.store(true, Ordering::SeqCst);
-        if let Some(pid) = control.pid() {
-            kill_tree(pid);
+        // 直播录制由 runner 向 ffmpeg 写 `q` 优雅收尾，强杀容易留下打不开的半成品。
+        if row.engine != task::ENGINE_FFMPEG {
+            if let Some(pid) = control.pid() {
+                kill_tree(pid);
+            }
         }
         // runner 收到进程退出后会写 paused；这里先把进度落库，界面不回退
         self.flush_one(id).await;
@@ -1969,6 +2294,14 @@ impl CollectService {
                     });
                 }
             }
+            task::ENGINE_FFMPEG => {
+                if self.tools.executable(ToolId::Ffmpeg).is_none() {
+                    return Err(ApiError::ToolNotReady {
+                        tool: "ffmpeg".to_string(),
+                        hint: "直播录制需要 ffmpeg，去 设置 → 外部工具 安装".to_string(),
+                    });
+                }
+            }
             _ => {
                 if self.tools.executable(ToolId::YtDlp).is_none() {
                     return Err(ApiError::ToolNotReady {
@@ -1977,6 +2310,10 @@ impl CollectService {
                     });
                 }
             }
+        }
+        if row.kind == CollectKind::Live.as_str() || row.engine == task::ENGINE_FFMPEG {
+            self.restart_live_task(id).await?;
+            return Ok(());
         }
         let requeued = task::requeue(&self.global, id)
             .await
@@ -2000,6 +2337,7 @@ impl CollectService {
                 state
             )));
         }
+        self.mark_live_user_stopped(&row).await;
 
         if state.is_active() {
             if let Some(control) = self.control(id) {
@@ -2025,7 +2363,9 @@ impl CollectService {
 
     pub async fn remove(&self, id: &str) -> Result<(), ApiError> {
         let row = self.fetch(id).await?;
-        let removed = task::remove(&self.global, id).await.map_err(ApiError::Internal)?;
+        let removed = task::remove(&self.global, id)
+            .await
+            .map_err(ApiError::Internal)?;
         if !removed {
             return Err(ApiError::DownloadTaskState(
                 "正在下载的任务不能删除，请先取消".to_string(),
@@ -2033,6 +2373,27 @@ impl CollectService {
         }
         self.cleanup_partials(&row).await;
         self.drop_control(id);
+        if row.kind == CollectKind::Live.as_str() {
+            let bound = watch::get_active_session_by_task(&self.global, id)
+                .await
+                .ok()
+                .flatten();
+            let _ = watch::detach_session_task(&self.global, id).await;
+            if let Some(session) = bound {
+                if let Ok(Some(target)) =
+                    watch::get_target(&self.global, &session.watch_target_id).await
+                {
+                    if target.last_live_status.as_deref() == Some("live") {
+                        match self.start_live_recording(&target.id).await {
+                            Ok(_) => {}
+                            Err(error) => {
+                                tracing::warn!(task_id = %id, error = %format!("{error:#}"), "删除直播任务后重新开录失败");
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2134,7 +2495,10 @@ fn resolver_failures_to_api(
 
     // 流媒体分片：与 probe 入口的直拒文案保持一致。
     if failures.iter().any(|failure| {
-        matches!(&failure.error, ResolverError::Unsupported { feature: "stream" })
+        matches!(
+            &failure.error,
+            ResolverError::Unsupported { feature: "stream" }
+        )
     }) {
         return ApiError::InvalidRequest(
             "这是流媒体分片地址，请粘贴对应的页面链接再解析".to_string(),
@@ -2169,9 +2533,9 @@ fn resolver_failures_to_api(
 fn describe_resolver_error(error: &ResolverError) -> String {
     match error {
         ResolverError::ToolMissing { tool } => format!("未安装 {tool}"),
-        ResolverError::Timeout { secs } => format!(
-            "解析超时（{secs} 秒）：这个地址可能不是媒体页，或站点响应太慢"
-        ),
+        ResolverError::Timeout { secs } => {
+            format!("解析超时（{secs} 秒）：这个地址可能不是媒体页，或站点响应太慢")
+        }
         other => other.to_string(),
     }
 }
@@ -2179,10 +2543,9 @@ fn describe_resolver_error(error: &ResolverError) -> String {
 /// `now + duration` 的 RFC3339（UTC）。
 fn rfc3339_after(duration: Duration) -> String {
     use time::format_description::well_known::Rfc3339;
-    let target = time::OffsetDateTime::now_utc() + time::Duration::seconds(duration.as_secs() as i64);
-    target
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| now_rfc3339())
+    let target =
+        time::OffsetDateTime::now_utc() + time::Duration::seconds(duration.as_secs() as i64);
+    target.format(&Rfc3339).unwrap_or_else(|_| now_rfc3339())
 }
 
 fn to_engine(provider: CollectProvider) -> Provider {
@@ -2260,6 +2623,10 @@ fn canonicalize_collect_url(raw: &str) -> String {
     raw[..end].to_string()
 }
 
+fn is_live_page_url(url: &str) -> bool {
+    url.to_ascii_lowercase().contains("live.bilibili.com/")
+}
+
 /// 下载目录里以某前缀开头的文件（重启后清理半成品用）。
 
 async fn scan_by_prefix(dir: &FsPath, prefix: &str) -> Vec<String> {
@@ -2294,7 +2661,6 @@ async fn remove_dir_quiet(path: &FsPath) {
         }
     }
 }
-
 
 /// 杀掉整个进程树：yt-dlp 会拉 ffmpeg 做合并，只杀父进程会留孤儿。
 pub fn kill_tree(pid: u32) {
@@ -2385,6 +2751,10 @@ pub fn router() -> Router<AppState> {
             "/api/collect/subscriptions/{id}/check",
             post(check_subscription_now),
         )
+        .route(
+            COLLECT_SUBSCRIPTION_RECORD_PATH,
+            post(start_subscription_record),
+        )
 }
 
 async fn get_status(State(state): State<AppState>) -> Json<CollectStatusDTO> {
@@ -2395,9 +2765,8 @@ async fn do_search(
     State(state): State<AppState>,
     payload: Result<Query<SearchQuery>, QueryRejection>,
 ) -> Result<Json<CollectSearchResponseDTO>, ApiError> {
-    let Query(query) = payload.map_err(|rejection| {
-        ApiError::InvalidRequest(rejection.body_text())
-    })?;
+    let Query(query) =
+        payload.map_err(|rejection| ApiError::InvalidRequest(rejection.body_text()))?;
     let keyword = query
         .q
         .as_deref()
@@ -2443,11 +2812,21 @@ async fn do_probe_torrent(
 
 // ============ 订阅（Step 4） ============
 
-/// DTO 转换：播放列表看条目统计，直播间看活跃场次与历史场次数。
+/// 直播间列表上的派生状态：开播看最近一次检查，录制看绑定任务。
+struct LiveWatchView {
+    is_live: bool,
+    is_recording: bool,
+    user_stopped: bool,
+    current_session_id: Option<String>,
+    current_task_id: Option<String>,
+    session_count: i64,
+}
+
+/// DTO 转换：播放列表看条目统计，直播间看检查结果、录制任务与历史场次数。
 fn subscription_dto(
     row: watch::WatchTargetRow,
     counts: (i64, i64, i64),
-    live: (bool, Option<String>, i64),
+    live: LiveWatchView,
 ) -> SubscribeTargetDTO {
     let kind = if row.kind == watch::KIND_LIVE {
         SubscribeKind::Live
@@ -2470,9 +2849,12 @@ fn subscription_dto(
         total_entries: counts.0,
         queued_entries: counts.1,
         failed_entries: counts.2,
-        is_live: live.0,
-        current_session_id: live.1,
-        session_count: live.2,
+        is_live: live.is_live,
+        is_recording: live.is_recording,
+        user_stopped: live.user_stopped,
+        current_task_id: live.current_task_id,
+        current_session_id: live.current_session_id,
+        session_count: live.session_count,
         created_at: row.created_at,
     }
 }
@@ -2486,17 +2868,53 @@ async fn subscription_dto_for(
         .await
         .map_err(ApiError::Internal)?;
     let live = if row.kind == watch::KIND_LIVE {
-        let active = watch::get_active_session(&state.collect.db(), &row.id)
-            .await
-            .map_err(ApiError::Internal)?;
-        let total = watch::count_sessions(&state.collect.db(), &row.id)
-            .await
-            .map_err(ApiError::Internal)?;
-        (active.is_some(), active.map(|session| session.id), total)
+        live_watch_view(state, &row).await?
     } else {
-        (false, None, 0)
+        LiveWatchView {
+            is_live: false,
+            is_recording: false,
+            user_stopped: false,
+            current_session_id: None,
+            current_task_id: None,
+            session_count: 0,
+        }
     };
     Ok(subscription_dto(row, counts, live))
+}
+
+async fn live_watch_view(
+    state: &AppState,
+    row: &watch::WatchTargetRow,
+) -> Result<LiveWatchView, ApiError> {
+    let active = watch::get_active_session(&state.collect.db(), &row.id)
+        .await
+        .map_err(ApiError::Internal)?;
+    let total = watch::count_sessions(&state.collect.db(), &row.id)
+        .await
+        .map_err(ApiError::Internal)?;
+    let current_task_id = active.as_ref().and_then(|session| session.task_id.clone());
+    let task_state = match current_task_id.as_deref() {
+        Some(task_id) => task::get(&state.collect.db(), task_id)
+            .await
+            .map_err(ApiError::Internal)?
+            .map(|task| task.state),
+        None => None,
+    };
+    let user_stopped = active.as_ref().is_some_and(|session| session.user_stopped != 0);
+    let is_recording = active.as_ref().is_some_and(|session| {
+        session.user_stopped == 0
+            && task_state
+                .as_deref()
+                .is_some_and(watch::live_task_is_recording)
+    });
+    Ok(LiveWatchView {
+        is_live: row.last_live_status.as_deref() == Some("live"),
+        is_recording,
+        user_stopped,
+        current_session_id: active.map(|session| session.id),
+        current_task_id,
+        session_count: total,
+    })
 }
 
 async fn create_subscription(
@@ -2563,8 +2981,13 @@ async fn create_subscription(
     for (name, value) in &request.headers {
         let name = name.trim();
         let value = value.trim();
-        if name.is_empty() || value.is_empty() || name.contains('\r') || name.contains('\n')
-            || value.contains('\r') || value.contains('\n') || value.chars().count() > 4096
+        if name.is_empty()
+            || value.is_empty()
+            || name.contains('\r')
+            || name.contains('\n')
+            || value.contains('\r')
+            || value.contains('\n')
+            || value.chars().count() > 4096
         {
             continue;
         }
@@ -2594,10 +3017,7 @@ async fn create_subscription(
             quality_id: request.quality_id,
             format_id: request.format_id,
             headers_json,
-            interval_seconds: request
-                .interval_seconds
-                .unwrap_or(default_interval)
-                .max(60),
+            interval_seconds: request.interval_seconds.unwrap_or(default_interval).max(60),
             priority,
         },
     )
@@ -2642,8 +3062,14 @@ async fn create_subscription(
 
 async fn subscription_counts(state: &AppState, id: &str) -> anyhow::Result<(i64, i64, i64)> {
     let rows = watch::list_entries(&state.collect.db(), id).await?;
-    let queued = rows.iter().filter(|e| e.state == watch::ENTRY_QUEUED || e.state == watch::ENTRY_COMPLETED).count() as i64;
-    let failed = rows.iter().filter(|e| e.state == watch::ENTRY_FAILED).count() as i64;
+    let queued = rows
+        .iter()
+        .filter(|e| e.state == watch::ENTRY_QUEUED || e.state == watch::ENTRY_COMPLETED)
+        .count() as i64;
+    let failed = rows
+        .iter()
+        .filter(|e| e.state == watch::ENTRY_FAILED)
+        .count() as i64;
     Ok((rows.len() as i64, queued, failed))
 }
 
@@ -2688,9 +3114,12 @@ async fn update_subscription(
     Path(id): Path<String>,
     payload: Result<Query<UpdateSubscribeQuery>, QueryRejection>,
 ) -> Result<Json<SubscribeTargetDTO>, ApiError> {
-    let Query(query) = payload.map_err(|rejection| ApiError::InvalidRequest(rejection.body_text()))?;
+    let Query(query) =
+        payload.map_err(|rejection| ApiError::InvalidRequest(rejection.body_text()))?;
     if query.enabled.is_none() && query.priority.is_none() {
-        return Err(ApiError::InvalidRequest("缺少 enabled 或 priority 参数".to_string()));
+        return Err(ApiError::InvalidRequest(
+            "缺少 enabled 或 priority 参数".to_string(),
+        ));
     }
     let target = watch::get_target(&state.collect.db(), &id)
         .await
@@ -2773,6 +3202,44 @@ async fn check_subscription_now(
     subscription_dto_for(&state, row).await.map(Json)
 }
 
+/// `POST /api/collect/subscriptions/{id}/record`：用户主动开始或重新开始本场录制。
+async fn start_subscription_record(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SubscribeTargetDTO>, ApiError> {
+    let found = watch::get_target(&state.collect.db(), &id)
+        .await
+        .map_err(ApiError::Internal)?
+        .ok_or_else(|| ApiError::InvalidRequest("订阅不存在".to_string()))?;
+    if found.kind != watch::KIND_LIVE {
+        return Err(ApiError::InvalidRequest("该订阅不是直播间类型".to_string()));
+    }
+    let outcome = state
+        .collect
+        .start_live_recording(&id)
+        .await
+        .map_err(|error| ApiError::InvalidRequest(error.to_string()))?;
+    if outcome.status != hdm_resolver::LiveStatus::Live {
+        return Err(ApiError::InvalidRequest(
+            "直播间当前未开播，无法开始录制".to_string(),
+        ));
+    }
+    if outcome.started {
+        state.collect.pump();
+    }
+    let row = watch::get_target(&state.collect.db(), &id)
+        .await
+        .map_err(ApiError::Internal)?
+        .ok_or_else(|| ApiError::InvalidRequest("订阅不存在".to_string()))?;
+    let dto = subscription_dto_for(&state, row).await?;
+    if !dto.is_recording {
+        return Err(ApiError::InvalidRequest(
+            "直播间当前未能开始录制".to_string(),
+        ));
+    }
+    Ok(Json(dto))
+}
+
 /// `GET /api/collect/subscriptions/{id}/sessions`：直播间历史场次（含当前活跃）。
 async fn list_subscription_sessions(
     State(state): State<AppState>,
@@ -2785,21 +3252,37 @@ async fn list_subscription_sessions(
     let sessions = watch::list_sessions(&state.collect.db(), &row.id)
         .await
         .map_err(ApiError::Internal)?;
-    Ok(Json(sessions.into_iter().map(live_session_dto).collect()))
+    let mut items = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        items.push(live_session_dto(&state, session).await?);
+    }
+    Ok(Json(items))
 }
 
-fn live_session_dto(row: watch::LiveSessionRow) -> LiveSessionDTO {
-    LiveSessionDTO {
+async fn live_session_dto(
+    state: &AppState,
+    row: watch::LiveSessionRow,
+) -> Result<LiveSessionDTO, ApiError> {
+    let task_state = match row.task_id.as_deref() {
+        Some(task_id) => task::get(&state.collect.db(), task_id)
+            .await
+            .map_err(ApiError::Internal)?
+            .map(|task| task.state),
+        None => None,
+    };
+    Ok(LiveSessionDTO {
         id: row.id,
         watch_target_id: row.watch_target_id,
         session_key: row.session_key,
         status: row.status,
         task_id: row.task_id,
+        task_state,
+        user_stopped: row.user_stopped != 0,
         title: row.title,
         started_at: row.started_at,
         ended_at: row.ended_at,
         last_seen_live_at: row.last_seen_live_at,
-    }
+    })
 }
 
 /// 解截图 base64：兼容 `data:image/png;base64,` 前缀与换行空白；先按编码长度粗筛上限。
@@ -2979,13 +3462,25 @@ mod tests {
             content_type: Some("text/html".to_string()),
             ..Default::default()
         };
-        assert!(!looks_like_direct_response("https://a.com/page", Some(&html)));
+        assert!(!looks_like_direct_response(
+            "https://a.com/page",
+            Some(&html)
+        ));
         // HTML 页即使带视频后缀也不能当直链
-        assert!(!looks_like_direct_response("https://a.com/x.mp4", Some(&html)));
+        assert!(!looks_like_direct_response(
+            "https://a.com/x.mp4",
+            Some(&html)
+        ));
 
         let unknown = aria2_runner::RemoteProbe::default();
-        assert!(looks_like_direct_response("https://a.com/x.mp4", Some(&unknown)));
-        assert!(!looks_like_direct_response("https://a.com/watch?v=1", Some(&unknown)));
+        assert!(looks_like_direct_response(
+            "https://a.com/x.mp4",
+            Some(&unknown)
+        ));
+        assert!(!looks_like_direct_response(
+            "https://a.com/watch?v=1",
+            Some(&unknown)
+        ));
 
         let image = aria2_runner::RemoteProbe {
             content_type: Some("image/webp".to_string()),
@@ -3000,10 +3495,14 @@ mod tests {
         let lib_root = dir.join("lib");
         std::fs::create_dir_all(&app_dir).unwrap();
         std::fs::create_dir_all(&lib_root).unwrap();
-        let global = Db::connect_global(&app_dir.join("mediaforge.db")).await.unwrap();
+        let global = Db::connect_global(&app_dir.join("mediaforge.db"))
+            .await
+            .unwrap();
         let meta = crate::library::ensure_meta(&lib_root, Some("test")).unwrap();
         let root = crate::utils::path::normalize_for_db(&lib_root);
-        crate::library::register(&global, &meta, &root).await.unwrap();
+        crate::library::register(&global, &meta, &root)
+            .await
+            .unwrap();
         let app_config = Arc::new(crate::config::ServerConfig {
             app_dir: Some(app_dir.clone()),
             data_dir: app_dir.clone(),
@@ -3066,6 +3565,8 @@ mod tests {
             source_path: None,
             select_files: None,
             shot_kind: None,
+            stream_url: None,
+            stream_protocol: None,
         }
     }
 
@@ -3346,8 +3847,12 @@ mod tests {
 
         assert!(task::claim_next_queued(svc.db()).await.unwrap().is_none());
 
-        let first = task::insert(svc.db(), new_task(&svc, "https://x/1")).await.unwrap();
-        let second = task::insert(svc.db(), new_task(&svc, "https://x/2")).await.unwrap();
+        let first = task::insert(svc.db(), new_task(&svc, "https://x/1"))
+            .await
+            .unwrap();
+        let second = task::insert(svc.db(), new_task(&svc, "https://x/2"))
+            .await
+            .unwrap();
 
         let claimed = task::claim_next_queued(svc.db()).await.unwrap().unwrap();
         assert_eq!(claimed.id, first.id, "先创建的先跑");
@@ -3364,7 +3869,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(dir.path()).await;
 
-        let row = task::insert(svc.db(), new_task(&svc, "https://x/1")).await.unwrap();
+        let row = task::insert(svc.db(), new_task(&svc, "https://x/1"))
+            .await
+            .unwrap();
         task::set_state(svc.db(), &row.id, task::STATE_DOWNLOADING, false)
             .await
             .unwrap();
@@ -3387,7 +3894,9 @@ mod tests {
         let downloads = svc.download_dir_for(&library_ctx(&svc));
         std::fs::create_dir_all(&downloads).unwrap();
 
-        let row = task::insert(svc.db(), new_task(&svc, "https://x/1")).await.unwrap();
+        let row = task::insert(svc.db(), new_task(&svc, "https://x/1"))
+            .await
+            .unwrap();
         task::set_state(svc.db(), &row.id, task::STATE_PAUSED, false)
             .await
             .unwrap();
@@ -3447,6 +3956,8 @@ mod tests {
             source_path: None,
             select_files: None,
             shot_kind: None,
+            stream_url: None,
+            stream_protocol: None,
             state: "downloading".into(),
             progress: 0.5,
             bytes_downloaded: 50,
@@ -3627,7 +4138,9 @@ mod tests {
         assert_eq!(svc.sem.available_permits(), MAX_CONCURRENT);
         let mut repaid = 0;
         while svc.consume_debt() {
-            let permit = Arc::clone(&svc.sem).try_acquire_owned().expect("应有可用许可");
+            let permit = Arc::clone(&svc.sem)
+                .try_acquire_owned()
+                .expect("应有可用许可");
             permit.forget();
             repaid += 1;
         }
@@ -3647,7 +4160,9 @@ mod tests {
         let svc = service(dir.path()).await;
         let url = "https://live.bilibili.com/12345";
 
-        let first = task::insert(&svc.global, new_task(&svc, url)).await.unwrap();
+        let first = task::insert(&svc.global, new_task(&svc, url))
+            .await
+            .unwrap();
         svc.bind_live_task(&svc.to_dto(first.clone()), None).await;
 
         let targets = watch::list_targets(&svc.global, Some(watch::KIND_LIVE))
@@ -3662,7 +4177,9 @@ mod tests {
         assert_eq!(session.task_id.as_deref(), Some(first.id.as_str()));
 
         // 第二个任务复用同一订阅，且不覆盖已有场次的 task_id。
-        let second = task::insert(&svc.global, new_task(&svc, url)).await.unwrap();
+        let second = task::insert(&svc.global, new_task(&svc, url))
+            .await
+            .unwrap();
         svc.bind_live_task(&svc.to_dto(second), None).await;
 
         assert_eq!(
@@ -3679,5 +4196,19 @@ mod tests {
             .unwrap();
         assert_eq!(still.id, session.id);
         assert_eq!(still.task_id.as_deref(), Some(first.id.as_str()));
+
+        // 上一场任务结束后，新任务改绑到同一活跃场次。
+        task::set_state(&svc.global, &first.id, task::STATE_COMPLETED, true)
+            .await
+            .unwrap();
+        let third = task::insert(&svc.global, new_task(&svc, url))
+            .await
+            .unwrap();
+        svc.bind_live_task(&svc.to_dto(third.clone()), None).await;
+        let rebound = watch::get_active_session(&svc.global, &targets[0].id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebound.task_id.as_deref(), Some(third.id.as_str()));
     }
 }

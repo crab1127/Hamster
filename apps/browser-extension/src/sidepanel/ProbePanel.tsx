@@ -109,10 +109,53 @@ function isAudioOnly(format: ProbeFormat): boolean {
   return codec === "" || codec === "none";
 }
 
-/** 默认选最高画质；纯音频排在后面，用户要的话自己点。 */
+function headerValue(
+  headers: Record<string, string> | null | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  const want = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === want) {
+      const trimmed = value.trim();
+      return trimmed === "" ? undefined : trimmed;
+    }
+  }
+  return undefined;
+}
+
+function isLiveProbe(result: ProbeResponse): boolean {
+  return result.kind === "ytdlp" && Boolean(result.content.is_live && !result.content.is_playlist);
+}
+
+/** 直播默认优先最后一条 FLV，再退回最后一条带拉流地址的格式。 */
+function defaultLiveSelector(formats: ProbeFormat[]): string {
+  const reversed = [...formats].reverse();
+  return (
+    reversed.find((format) => format.ext === "flv" && format.url)?.selector ??
+    reversed.find((format) => format.url)?.selector ??
+    formats[0]?.selector ??
+    ""
+  );
+}
+
+function findLiveFormat(formats: ProbeFormat[], selector: string): ProbeFormat | undefined {
+  const wanted = selector.split("+")[0] ?? selector;
+  return (
+    formats.find((format) => format.selector === selector) ??
+    formats.find((format) => format.format_id === wanted)
+  );
+}
+
+/** 默认选最高画质；纯音频排在后面，用户要的话自己点。直播优先 FLV。 */
 function bestSelector(result: ProbeResponse): string {
   if (result.kind !== "ytdlp") {
     return "";
+  }
+  if (isLiveProbe(result)) {
+    return defaultLiveSelector(result.content.formats);
   }
   return sortFormats(result.content.formats)[0]?.selector ?? "";
 }
@@ -177,6 +220,31 @@ function probeTaskRequest(
     }
     case "ytdlp": {
       const content = result.content;
+      if (content.is_live && !content.is_playlist) {
+        const format = findLiveFormat(content.formats, selector);
+        const streamUrl = format?.url?.trim();
+        if (!format || !streamUrl) {
+          return null;
+        }
+        const page = content.canonical_url || content.url;
+        return {
+          kind: "live",
+          selection: {
+            url: page,
+            stream_url: streamUrl,
+            protocol: format.protocol ?? undefined,
+            ext: format.ext ?? undefined,
+            format_id: format.format_id,
+            format_note: format.format_note ?? undefined,
+            title: content.title || undefined,
+            uploader: content.uploader ?? undefined,
+            thumbnail_url: content.thumbnail_url ?? undefined,
+            provider: content.provider ?? undefined,
+            referer: referer || headerValue(format.http_headers, "Referer") || page,
+            user_agent: headerValue(format.http_headers, "User-Agent"),
+          },
+        };
+      }
       return {
         kind: "ytdlp",
         selection: {
@@ -425,6 +493,9 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, busy }: ProbePanelPr
     const result = entry.result;
     const request = probeTaskRequest(result, entry.selector, entry.referer || pageUrl || undefined);
     if (request === null) {
+      if (result.kind === "ytdlp" && result.content.is_live && !result.content.is_playlist) {
+        setNotice(t("probe.liveMissingStream"));
+      }
       return;
     }
     onCollect(
@@ -749,9 +820,13 @@ export function ProbePanel({ pageUrl, pageTitle, onCollect, busy }: ProbePanelPr
                             ? t("probe.downloadDirect")
                             : result.kind === "gallery_dl"
                               ? t("probe.downloadGallery")
-                              : entry.selector !== ""
-                                ? t("probe.downloadSelected")
-                                : t("probe.downloadDefault")}
+                              : result.kind === "ytdlp" &&
+                                  result.content.is_live &&
+                                  !result.content.is_playlist
+                                ? t("probe.recordLive")
+                                : entry.selector !== ""
+                                  ? t("probe.downloadSelected")
+                                  : t("probe.downloadDefault")}
                         </Button>
                         <Button
                           variant="outline"

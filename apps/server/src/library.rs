@@ -302,7 +302,10 @@ mod tests {
             "absolute_root 的结果必须已经是规范化形态"
         );
         if cfg!(windows) {
-            assert!(!rendered.contains('/'), "Windows 路径不应留正斜杠: {rendered}");
+            assert!(
+                !rendered.contains('/'),
+                "Windows 路径不应留正斜杠: {rendered}"
+            );
         }
     }
 

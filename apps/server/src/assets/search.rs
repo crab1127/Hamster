@@ -28,7 +28,7 @@ use crate::{
     utils::{path as path_utils, sanitize::sanitize_fts_query},
 };
 
-use super::db::{ASSET_COLUMNS, order_clause};
+use super::db::{order_clause, ASSET_COLUMNS};
 use super::embed::ClipService;
 use super::text_embed::TextEmbedService;
 
@@ -175,7 +175,8 @@ impl SearchFilter {
                 })
         };
         // 兜底只在「FTS 与语义都在」时成立，其余组合按普通语义 / 普通 FTS 处理。
-        let semantic_fallback = semantic_fallback_requested && fts.is_some() && semantic_query.is_some();
+        let semantic_fallback =
+            semantic_fallback_requested && fts.is_some() && semantic_query.is_some();
 
         Ok(Self {
             fts,
@@ -214,7 +215,10 @@ impl SearchFilter {
                             super::color::normalize_hex_to_hsv(trimmed)
                                 .map(|(_, hsv)| hsv)
                                 .ok_or_else(|| {
-                                    tracing::warn!(raw = trimmed, "color_dominant 必须是 # 开头的 HEX");
+                                    tracing::warn!(
+                                        raw = trimmed,
+                                        "color_dominant 必须是 # 开头的 HEX"
+                                    );
                                     ApiError::InvalidFilter
                                 })?,
                         )
@@ -304,7 +308,10 @@ pub(crate) fn has_asset_metadata_constraints(filter: &SearchFilter) -> bool {
 /// 这里只查根目录，不逐条比对素材，避免大库 N+1。
 ///
 /// 带颜色筛选时先懒回填存量 `color_h/s/v`，避免升级后旧主色搜不到相近色。
-pub(crate) async fn prepare_filter(db: &Db, request: SearchRequest) -> Result<SearchFilter, ApiError> {
+pub(crate) async fn prepare_filter(
+    db: &Db,
+    request: SearchRequest,
+) -> Result<SearchFilter, ApiError> {
     let mut filter = SearchFilter::from_request(request)?;
     if filter.color_hsv.is_some() {
         backfill_color_hsv(db)
@@ -351,15 +358,14 @@ async fn backfill_color_hsv(db: &Db) -> anyhow::Result<u64> {
         let Some(hsv) = super::color::hex_to_hsv(&hex) else {
             continue;
         };
-        let result = sqlx::query(
-            "UPDATE assets SET color_h = ?, color_s = ?, color_v = ? WHERE id = ?",
-        )
-        .bind(hsv.h)
-        .bind(hsv.s)
-        .bind(hsv.v)
-        .bind(&id)
-        .execute(db.pool())
-        .await?;
+        let result =
+            sqlx::query("UPDATE assets SET color_h = ?, color_s = ?, color_v = ? WHERE id = ?")
+                .bind(hsv.h)
+                .bind(hsv.s)
+                .bind(hsv.v)
+                .bind(&id)
+                .execute(db.pool())
+                .await?;
         updated += result.rows_affected();
     }
     Ok(updated)
@@ -445,7 +451,6 @@ fn normalize_strings(values: Option<Vec<String>>, lowercase: bool) -> Vec<String
         .filter(|value| !value.is_empty() && seen.insert(value.clone()))
         .collect()
 }
-
 
 /// 星级只允许 0（未评分）或 1–5；非法值直接 400，去重保序。
 fn normalize_ratings(values: Option<Vec<i32>>) -> Result<Vec<i32>, ApiError> {
@@ -756,7 +761,11 @@ fn with_trailing_separator(path: &str) -> String {
 }
 
 fn path_separator(path: &str) -> char {
-    if path.contains('\\') { '\\' } else { '/' }
+    if path.contains('\\') {
+        '\\'
+    } else {
+        '/'
+    }
 }
 
 /// LIKE 字面量转义：路径里偶发的 `%` `_` `\` 不能当通配符。
@@ -1423,11 +1432,7 @@ mod tests {
         .await;
         assert_eq!(names(&same_second), vec!["fallback.png", "recent.png"]);
 
-        let before = search(
-            &fx.db,
-            r#"{"modified_before":"2025-05-31T23:59:59Z"}"#,
-        )
-        .await;
+        let before = search(&fx.db, r#"{"modified_before":"2025-05-31T23:59:59Z"}"#).await;
         assert_eq!(names(&before), vec!["old.png"]);
 
         let bad: SearchRequest =
@@ -1535,13 +1540,7 @@ mod tests {
 
         // 排除扩展名 png：只剩 jpg。
         assert_eq!(
-            names(
-                &search(
-                    &fx.db,
-                    r#"{"extensions":["png"],"exclude":["extensions"]}"#
-                )
-                .await
-            ),
+            names(&search(&fx.db, r#"{"extensions":["png"],"exclude":["extensions"]}"#).await),
             vec!["square.jpg"]
         );
 
@@ -1598,11 +1597,8 @@ mod tests {
         let by_name = search(&fx.db, r#"{"query":"美食","search_field":"name"}"#).await;
         assert_eq!(names(&by_name), vec!["美食之路.png"]);
 
-        let by_description = search(
-            &fx.db,
-            r#"{"query":"美食","search_field":"description"}"#,
-        )
-        .await;
+        let by_description =
+            search(&fx.db, r#"{"query":"美食","search_field":"description"}"#).await;
         assert_eq!(names(&by_description), vec!["note.png"]);
 
         let by_name_or_desc = search(
@@ -1636,11 +1632,7 @@ mod tests {
         let near = insert_asset(&fx.db, "near-red.png", "png", 100, 10, None).await;
         let blue = insert_asset(&fx.db, "blue.png", "png", 100, 10, None).await;
 
-        for (id, hex) in [
-            (&red, "#ff0000"),
-            (&near, "#e53935"),
-            (&blue, "#1e88e5"),
-        ] {
+        for (id, hex) in [(&red, "#ff0000"), (&near, "#e53935"), (&blue, "#1e88e5")] {
             let hsv = super::super::color::hex_to_hsv(hex).unwrap();
             sqlx::query(
                 "UPDATE assets SET color_dominant = ?, color_h = ?, color_s = ?, color_v = ? WHERE id = ?",

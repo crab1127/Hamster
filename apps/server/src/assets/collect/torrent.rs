@@ -163,7 +163,10 @@ pub fn to_content(meta: &TorrentMeta, token: String, expires_at: String) -> Torr
 }
 
 /// 校验并归一化调用方选中的文件序号；重复序号去重并排序。空 = 全部。
-pub fn normalize_selection(meta: &TorrentMeta, selected: Option<&[u32]>) -> Result<Vec<u32>, String> {
+pub fn normalize_selection(
+    meta: &TorrentMeta,
+    selected: Option<&[u32]>,
+) -> Result<Vec<u32>, String> {
     let Some(raw) = selected else {
         return Ok(Vec::new());
     };
@@ -249,7 +252,8 @@ impl<'a> Parser<'a> {
             .position(|byte| *byte == b'e')
             .map(|offset| start + offset)
             .ok_or_else(|| "整数没有终止符".to_string())?;
-        let text = std::str::from_utf8(&self.data[start..end]).map_err(|_| "整数非法".to_string())?;
+        let text =
+            std::str::from_utf8(&self.data[start..end]).map_err(|_| "整数非法".to_string())?;
         let value: i64 = text.parse().map_err(|_| "整数非法".to_string())?;
         self.pos = end + 1;
         Ok(Bencode::Int(value))
@@ -349,7 +353,10 @@ mod tests {
     fn rejects_invalid_or_unsafe_torrents() {
         assert!(parse(b"").is_err());
         assert!(parse(b"not bencode").is_err());
-        assert!(parse(b"d4:infod5:fileslee").is_err(), "空的 files 列表应被拒绝");
+        assert!(
+            parse(b"d4:infod5:fileslee").is_err(),
+            "空的 files 列表应被拒绝"
+        );
         // path 含 ..（entry: d 6:length i1e 4:path l 2:.. 2:ok e e；files l ... e；info d ... e）
         let raw = b"d4:infod5:filesld6:lengthi1e4:pathl2:..2:okeee4:name1:xee";
         assert!(parse(raw).is_err());
@@ -357,9 +364,13 @@ mod tests {
 
     #[test]
     fn selection_must_be_in_range() {
-        let raw = b"d4:infod5:filesld6:lengthi100e4:pathl1:aeed6:lengthi200e4:pathl1:beee4:name1:xee";
+        let raw =
+            b"d4:infod5:filesld6:lengthi100e4:pathl1:aeed6:lengthi200e4:pathl1:beee4:name1:xee";
         let meta = parse(raw).unwrap();
-        assert_eq!(normalize_selection(&meta, Some(&[2, 1, 2])).unwrap(), vec![1, 2]);
+        assert_eq!(
+            normalize_selection(&meta, Some(&[2, 1, 2])).unwrap(),
+            vec![1, 2]
+        );
         assert!(normalize_selection(&meta, Some(&[3])).is_err());
         assert!(normalize_selection(&meta, Some(&[0])).is_err());
         assert!(normalize_selection(&meta, None).unwrap().is_empty());

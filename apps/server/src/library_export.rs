@@ -237,7 +237,10 @@ pub async fn export(
 async fn snapshot_db(db: &Db, dest: &Path) -> Result<(), ApiError> {
     let dest = normalize_for_db(dest);
     db.write(move |pool| async move {
-        sqlx::query("VACUUM INTO ?").bind(&dest).execute(&pool).await?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(&dest)
+            .execute(&pool)
+            .await?;
         Ok(())
     })
     .await
@@ -250,7 +253,10 @@ fn copy_tree(src: &Path, dest: &Path, stats: &mut Stats) -> Result<(), ApiError>
         return Ok(());
     }
     std::fs::create_dir_all(dest).map_err(|error| io_error(dest, error))?;
-    for entry in walkdir::WalkDir::new(src).into_iter().filter_map(Result::ok) {
+    for entry in walkdir::WalkDir::new(src)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
         let path = entry.path();
         let Ok(relative) = path.strip_prefix(src) else {
             continue;
@@ -343,11 +349,7 @@ fn unique_file(parent: &Path, stem: &str, ext: &str) -> PathBuf {
 /// [`unique_dir`] 兜底，宁可多一个 `-2` 也不要覆盖上一次备份。
 fn timestamp_slug() -> String {
     let raw = crate::utils::now_rfc3339();
-    let digits: String = raw
-        .chars()
-        .filter(char::is_ascii_digit)
-        .take(14)
-        .collect();
+    let digits: String = raw.chars().filter(char::is_ascii_digit).take(14).collect();
     if digits.len() == 14 {
         format!("{}-{}", &digits[..8], &digits[8..])
     } else {
@@ -395,7 +397,14 @@ mod tests {
         let fx = dual_db().await;
         insert_asset(&fx.library, "a1", "猫.png", "file", "managed").await;
         insert_asset(&fx.library, "a2", "狗.mp4", "file", "reference").await;
-        insert_asset(&fx.library, "a3", "https://example.com", "link", "reference").await;
+        insert_asset(
+            &fx.library,
+            "a3",
+            "https://example.com",
+            "link",
+            "reference",
+        )
+        .await;
         insert_asset(&fx.library, "a4", "已删.png", "file", "reference").await;
         sqlx::query("UPDATE assets SET deleted_at = '2026-01-02T00:00:00Z' WHERE id = 'a4'")
             .execute(fx.library.pool())
@@ -507,14 +516,17 @@ mod tests {
         assert!(dir.is_dir());
         assert!(dir.join("mediaforge.db").is_file(), "必须有数据库快照");
         assert!(dir.join("metadata.json").is_file());
-        assert!(
-            !dir.join("assets").exists(),
-            "database 不含素材文件目录"
+        assert!(!dir.join("assets").exists(), "database 不含素材文件目录");
+        assert_eq!(
+            response.files_written, 3,
+            "db + library.json + metadata.json"
         );
-        assert_eq!(response.files_written, 3, "db + library.json + metadata.json");
 
         let backup_meta = meta_of(&dir);
-        assert_ne!(backup_meta.id, source.id, "备份必须换新 id，否则会顶掉原库登记");
+        assert_ne!(
+            backup_meta.id, source.id,
+            "备份必须换新 id，否则会顶掉原库登记"
+        );
         assert_eq!(backup_meta.name, format!("{}{BACKUP_SUFFIX}", source.name));
 
         // 快照能被当库打开，且数据完整（migration 已在导出库里跑过）。
@@ -605,7 +617,12 @@ mod tests {
             &fx.config,
             &meta_of(&fx.library_root),
             ExportLibraryRequest {
-                target_dir: fx.dir.path().join("不存在的目录").to_string_lossy().to_string(),
+                target_dir: fx
+                    .dir
+                    .path()
+                    .join("不存在的目录")
+                    .to_string_lossy()
+                    .to_string(),
                 kind: LibraryExportKind::Database,
             },
         )

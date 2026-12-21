@@ -29,8 +29,7 @@ use super::{
     hash,
     models::JobRow,
     notifications::NotificationHub,
-    probe,
-    subtitle,
+    probe, subtitle,
     text_embed::{reenqueue_if_described, TextEmbedService, JOB_EMBED_TEXT, STALE_DESCRIPTION},
     thumbnail,
 };
@@ -122,13 +121,12 @@ pub async fn delete_all_jobs_for_asset(
     let asset_id = asset_id.to_string();
     global
         .write(move |pool| async move {
-            let result = sqlx::query(
-                "DELETE FROM analysis_jobs WHERE library_id = ? AND asset_id = ?",
-            )
-            .bind(&library_id)
-            .bind(&asset_id)
-            .execute(&pool)
-            .await?;
+            let result =
+                sqlx::query("DELETE FROM analysis_jobs WHERE library_id = ? AND asset_id = ?")
+                    .bind(&library_id)
+                    .bind(&asset_id)
+                    .execute(&pool)
+                    .await?;
             Ok(result.rows_affected())
         })
         .await
@@ -207,19 +205,24 @@ pub async fn transcribe_status(
     library_id: &str,
     asset_id: &str,
 ) -> anyhow::Result<hdm_api_contract::TranscribeStatusDTO> {
-    type StatusRow = (String, String, Option<String>, Option<String>, Option<String>);
-    let row: Option<StatusRow> =
-        sqlx::query_as(
-            "SELECT id, state, error_message, started_at, finished_at
+    type StatusRow = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<StatusRow> = sqlx::query_as(
+        "SELECT id, state, error_message, started_at, finished_at
              FROM analysis_jobs
              WHERE library_id = ? AND asset_id = ? AND job_type = ?
              ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(library_id)
-        .bind(asset_id)
-        .bind(JOB_TRANSCRIBE)
-        .fetch_optional(global.pool())
-        .await?;
+    )
+    .bind(library_id)
+    .bind(asset_id)
+    .bind(JOB_TRANSCRIBE)
+    .fetch_optional(global.pool())
+    .await?;
 
     Ok(match row {
         Some((job_id, state, error, started, finished)) => hdm_api_contract::TranscribeStatusDTO {
@@ -304,20 +307,21 @@ pub async fn count_active_jobs(global: &Db) -> anyhow::Result<Vec<(String, Strin
 /// 所以跑完后**不会把 cancelled 覆盖回 done**，状态机不会倒退。
 pub async fn cancel_job(global: &Db, id: &str) -> anyhow::Result<bool> {
     let id = id.to_string();
-    global.write(move |pool| async move {
-        let now = now_rfc3339();
-        let result = sqlx::query(
-            "UPDATE analysis_jobs
+    global
+        .write(move |pool| async move {
+            let now = now_rfc3339();
+            let result = sqlx::query(
+                "UPDATE analysis_jobs
              SET state = 'cancelled', finished_at = ?, error_message = NULL
              WHERE id = ? AND state IN ('pending', 'running')",
-        )
-        .bind(&now)
-        .bind(&id)
-        .execute(&pool)
-        .await?;
-        Ok(result.rows_affected() > 0)
-    })
-    .await
+            )
+            .bind(&now)
+            .bind(&id)
+            .execute(&pool)
+            .await?;
+            Ok(result.rows_affected() > 0)
+        })
+        .await
 }
 
 /// 重试一条失败的分析任务（`failed` → `pending`）。
@@ -327,19 +331,20 @@ pub async fn cancel_job(global: &Db, id: &str) -> anyhow::Result<bool> {
 /// 由上层提示「已有同类任务在排队」，而不是报 500。
 pub async fn retry_job(global: &Db, id: &str) -> anyhow::Result<bool> {
     let id = id.to_string();
-    global.write(move |pool| async move {
-        let result = sqlx::query(
-            "UPDATE OR IGNORE analysis_jobs
+    global
+        .write(move |pool| async move {
+            let result = sqlx::query(
+                "UPDATE OR IGNORE analysis_jobs
              SET state = 'pending', attempts = 0, priority = 0,
                  error_message = NULL, started_at = NULL, finished_at = NULL
              WHERE id = ? AND state = 'failed'",
-        )
-        .bind(&id)
-        .execute(&pool)
-        .await?;
-        Ok(result.rows_affected() > 0)
-    })
-    .await
+            )
+            .bind(&id)
+            .execute(&pool)
+            .await?;
+            Ok(result.rows_affected() > 0)
+        })
+        .await
 }
 
 /// 进程重启后把残留的 `running` 收回去。
@@ -348,22 +353,23 @@ pub async fn retry_job(global: &Db, id: &str) -> anyhow::Result<bool> {
 /// 返回处理的行数。
 pub async fn recover_stale_jobs(global: &Db) -> anyhow::Result<u64> {
     let now = now_rfc3339();
-    global.write(move |pool| async move {
-        let result = sqlx::query(
-            "UPDATE analysis_jobs
+    global
+        .write(move |pool| async move {
+            let result = sqlx::query(
+                "UPDATE analysis_jobs
              SET attempts = attempts + 1,
                  state = CASE WHEN attempts + 1 >= max_attempts THEN 'failed' ELSE 'pending' END,
                  finished_at = CASE WHEN attempts + 1 >= max_attempts THEN ? ELSE NULL END,
                  started_at = NULL,
                  error_message = COALESCE(error_message, '进程重启，任务中断')
              WHERE state = 'running'",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await?;
-        Ok(result.rows_affected())
-    })
-    .await
+            )
+            .bind(&now)
+            .execute(&pool)
+            .await?;
+            Ok(result.rows_affected())
+        })
+        .await
 }
 
 /// 历史素材元数据回填（D-062）：把「视频/音频但 `duration_ms` 为空」的素材重新入队
@@ -450,7 +456,10 @@ pub async fn enqueue_metadata_backfill(
         })
         .await?;
 
-    tracing::info!(count, "存量音视频缺少时长，已补入缩略图任务（顺带探测元数据）");
+    tracing::info!(
+        count,
+        "存量音视频缺少时长，已补入缩略图任务（顺带探测元数据）"
+    );
     Ok(count)
 }
 
@@ -574,9 +583,7 @@ fn toggle_key_for_job(job_type: &str) -> Option<&'static str> {
     match job_type {
         JOB_THUMBNAIL => Some("analysis.thumbnail_enabled"),
         JOB_COLOR => Some("analysis.color_enabled"),
-        JOB_EMBED | JOB_EMBED_TEXT | subtitle::JOB_EMBED_SUBTITLE => {
-            Some("analysis.embed_enabled")
-        }
+        JOB_EMBED | JOB_EMBED_TEXT | subtitle::JOB_EMBED_SUBTITLE => Some("analysis.embed_enabled"),
         JOB_TRANSCRIBE => Some("analysis.asr_enabled"),
         _ => None,
     }
@@ -838,11 +845,9 @@ impl AnalysisWorker {
             Err(crate::library_ctx::LibraryResolveError::NotFound) => Err(JobFailure::Fatal(
                 format!("目标库不存在或未打开: {library_id}"),
             )),
-            Err(crate::library_ctx::LibraryResolveError::Unavailable(error)) => {
-                Err(JobFailure::Fatal(format!(
-                    "目标库无法打开: {library_id}: {error:#}"
-                )))
-            }
+            Err(crate::library_ctx::LibraryResolveError::Unavailable(error)) => Err(
+                JobFailure::Fatal(format!("目标库无法打开: {library_id}: {error:#}")),
+            ),
         }
     }
 
@@ -972,20 +977,19 @@ impl AnalysisWorker {
                 }
                 // 编码期间描述又变了：旧任务已 done（唯一活跃索引释放），补一次新任务。
                 if stale {
-                    reenqueue_if_described(
-                        &lib.db,
-                        &self.global,
-                        &job.library_id,
-                        &job.asset_id,
-                    )
-                    .await;
+                    reenqueue_if_described(&lib.db, &self.global, &job.library_id, &job.asset_id)
+                        .await;
                 }
             }
             Err(failure) => self.handle_failure(&job, failure).await,
         }
     }
 
-    async fn run_thumbnail(&self, job: &JobRow, lib: &crate::LibraryContext) -> Result<serde_json::Value, JobFailure> {
+    async fn run_thumbnail(
+        &self,
+        job: &JobRow,
+        lib: &crate::LibraryContext,
+    ) -> Result<serde_json::Value, JobFailure> {
         let asset = super::db::get_asset(&lib.db, &job.asset_id)
             .await
             .map_err(|error| JobFailure::Retryable(error.to_string()))?
@@ -1084,7 +1088,11 @@ impl AnalysisWorker {
         Ok(serde_json::json!({ "sizes": sizes, "probe": probed }))
     }
 
-    async fn run_hash_full(&self, job: &JobRow, lib: &crate::LibraryContext) -> Result<serde_json::Value, JobFailure> {
+    async fn run_hash_full(
+        &self,
+        job: &JobRow,
+        lib: &crate::LibraryContext,
+    ) -> Result<serde_json::Value, JobFailure> {
         let _type_permit = self
             .limits
             .acquire_gate(Gate::Hash)
@@ -1107,8 +1115,7 @@ impl AnalysisWorker {
         let hash_value = full_hash.clone();
         lib.db
             .write(move |pool| async move {
-                sqlx::query(
-"UPDATE assets SET full_hash = ?, updated_at = ? WHERE id = ?")
+                sqlx::query("UPDATE assets SET full_hash = ?, updated_at = ? WHERE id = ?")
                     .bind(&hash_value)
                     .bind(&now)
                     .bind(&asset_id)
@@ -1126,7 +1133,11 @@ impl AnalysisWorker {
     ///
     /// 非图片（视频/音频/psd）直接返回成功并标记 `skipped`：返回 `Err` 会白白重试三次，
     /// 队列里还会一直挂着失败任务。
-    async fn run_color(&self, job: &JobRow, lib: &crate::LibraryContext) -> Result<serde_json::Value, JobFailure> {
+    async fn run_color(
+        &self,
+        job: &JobRow,
+        lib: &crate::LibraryContext,
+    ) -> Result<serde_json::Value, JobFailure> {
         let asset = super::db::get_asset(&lib.db, &job.asset_id)
             .await
             .map_err(|error| JobFailure::Retryable(error.to_string()))?
@@ -1197,7 +1208,11 @@ impl AnalysisWorker {
         }))
     }
 
-    async fn run_embed(&self, job: &JobRow, lib: &crate::LibraryContext) -> Result<serde_json::Value, JobFailure> {
+    async fn run_embed(
+        &self,
+        job: &JobRow,
+        lib: &crate::LibraryContext,
+    ) -> Result<serde_json::Value, JobFailure> {
         if !self.clip.is_clip_enabled() {
             return Ok(serde_json::json!({ "skipped": "clip_disabled" }));
         }
@@ -1250,15 +1265,9 @@ impl AnalysisWorker {
         .map_err(|error| JobFailure::Retryable(format!("embed 任务 panic: {error}")))?
         .map_err(|error| JobFailure::Retryable(format!("CLIP 编码失败: {error}")))?;
 
-        embed::upsert_embedding(
-            &lib.db,
-            &job.asset_id,
-            &model_id,
-            dim as i64,
-            &embedding,
-        )
-        .await
-        .map_err(|error| JobFailure::Retryable(error.to_string()))?;
+        embed::upsert_embedding(&lib.db, &job.asset_id, &model_id, dim as i64, &embedding)
+            .await
+            .map_err(|error| JobFailure::Retryable(error.to_string()))?;
 
         Ok(serde_json::json!({
             "model_id": model_id,
@@ -1271,7 +1280,11 @@ impl AnalysisWorker {
     /// 两个刻意的取舍：
     /// - 描述为空不报错，算成功跳过（删掉可能残留的旧向量），否则每次都能重试三次；
     /// - 编码完再复查一次描述，期间被改过就丢掉刚写的行，避免脏向量。
-    async fn run_embed_text(&self, job: &JobRow, lib: &crate::LibraryContext) -> Result<serde_json::Value, JobFailure> {
+    async fn run_embed_text(
+        &self,
+        job: &JobRow,
+        lib: &crate::LibraryContext,
+    ) -> Result<serde_json::Value, JobFailure> {
         if !self.text.is_enabled() {
             return Ok(serde_json::json!({ "skipped": "text_model_disabled" }));
         }
@@ -1317,15 +1330,9 @@ impl AnalysisWorker {
         .map_err(|error| JobFailure::Retryable(format!("embed_text 任务 panic: {error}")))?
         .map_err(|error| JobFailure::Retryable(format!("文本编码失败: {error}")))?;
 
-        embed::upsert_embedding(
-            &lib.db,
-            &job.asset_id,
-            &model_id,
-            dim as i64,
-            &embedding,
-        )
-        .await
-        .map_err(|error| JobFailure::Retryable(error.to_string()))?;
+        embed::upsert_embedding(&lib.db, &job.asset_id, &model_id, dim as i64, &embedding)
+            .await
+            .map_err(|error| JobFailure::Retryable(error.to_string()))?;
 
         // 编码期间描述可能又被改了：以库里最新值为准，不一致就删掉刚写的向量。
         let latest = super::db::get_asset(&lib.db, &job.asset_id)
@@ -1352,7 +1359,11 @@ impl AnalysisWorker {
     ///
     /// 失败一律按 `Fatal` 处理：转写是分钟级的 CPU 活，坏文件重试 3 次等于白烧十几分钟，
     /// 让用户看到明确错误再决定是否重跑更合理。
-    async fn run_transcribe(&self, job: &JobRow, lib: &crate::LibraryContext) -> Result<serde_json::Value, JobFailure> {
+    async fn run_transcribe(
+        &self,
+        job: &JobRow,
+        lib: &crate::LibraryContext,
+    ) -> Result<serde_json::Value, JobFailure> {
         let asset = super::db::get_asset(&lib.db, &job.asset_id)
             .await
             .map_err(|error| JobFailure::Retryable(error.to_string()))?
@@ -1363,9 +1374,7 @@ impl AnalysisWorker {
             kind,
             thumbnail::MediaKind::Video | thumbnail::MediaKind::Audio
         ) {
-            return Err(JobFailure::Fatal(
-                "只有视频 / 音频可以转写".to_string(),
-            ));
+            return Err(JobFailure::Fatal("只有视频 / 音频可以转写".to_string()));
         }
 
         let source = PathBuf::from(&asset.file_path);
@@ -1430,7 +1439,8 @@ impl AnalysisWorker {
         )
         .await;
         let _ = tokio::fs::remove_dir_all(&work_dir).await;
-        let segments = ingested.map_err(|error| JobFailure::Fatal(format!("字幕入库失败: {error:#}")))?;
+        let segments =
+            ingested.map_err(|error| JobFailure::Fatal(format!("字幕入库失败: {error:#}")))?;
 
         Ok(serde_json::json!({
             "lang": output.lang,
@@ -1442,7 +1452,11 @@ impl AnalysisWorker {
     /// 字幕窗口编码（D-069）：按 (asset_id, lang) 重建窗口并写向量。
     ///
     /// 文本模型没启用时直接 `skipped`：没有任何东西可检索，硬失败会让任务反复重试。
-    async fn run_embed_subtitle(&self, job: &JobRow, lib: &crate::LibraryContext) -> Result<serde_json::Value, JobFailure> {
+    async fn run_embed_subtitle(
+        &self,
+        job: &JobRow,
+        lib: &crate::LibraryContext,
+    ) -> Result<serde_json::Value, JobFailure> {
         if !self.text.is_enabled() {
             return Ok(serde_json::json!({ "skipped": "text_model_disabled" }));
         }
@@ -1476,9 +1490,11 @@ impl AnalysisWorker {
 
         let mut window_count = 0usize;
         for track in tracks {
-            let Some(cues) = subtitle::read_cues(
-                &subtitle::subtitle_path(&lib.config.subtitles_dir(), &job.asset_id, &track.lang),
-            )
+            let Some(cues) = subtitle::read_cues(&subtitle::subtitle_path(
+                &lib.config.subtitles_dir(),
+                &job.asset_id,
+                &track.lang,
+            ))
             .await
             .map_err(|error| JobFailure::Retryable(format!("读字幕失败: {error:#}")))?
             else {
@@ -1533,11 +1549,7 @@ impl AnalysisWorker {
         }))
     }
 
-    async fn maybe_enqueue_embed_after_thumbnail(
-        &self,
-        job: &JobRow,
-        lib: &crate::LibraryContext,
-    ) {
+    async fn maybe_enqueue_embed_after_thumbnail(&self, job: &JobRow, lib: &crate::LibraryContext) {
         if !self.clip.is_clip_enabled() {
             return;
         }
@@ -1773,15 +1785,17 @@ mod tests {
         } = fx;
         let models = model_runtime::ModelManager::open(dir.path().join("models")).unwrap();
         let clip = Arc::new(super::super::embed::ClipService::new(Arc::new(models)));
-        let text = Arc::new(super::super::text_embed::TextEmbedService::new(
-            Arc::clone(clip.models()),
-        ));
+        let text = Arc::new(super::super::text_embed::TextEmbedService::new(Arc::clone(
+            clip.models(),
+        )));
         // 开发机 PATH 里通常有 ffmpeg，关掉系统兜底才能测「缺 ffmpeg」的分支。
         let tools = Arc::new(
             model_runtime::ToolManager::new(dir.path().join("tools"), None)
                 .with_system_lookup(false),
         );
-        let notifications = Arc::new(crate::assets::notifications::NotificationHub::new(events.clone()));
+        let notifications = Arc::new(crate::assets::notifications::NotificationHub::new(
+            events.clone(),
+        ));
         let worker = AnalysisWorker::new(
             global.clone(),
             registry,
@@ -1923,8 +1937,14 @@ mod tests {
     async fn broken_image_job_hits_terminal_failure() {
         let fx = fixture().await;
         // 内容是垃圾字节但扩展名是 png：image 解码失败。
-        let asset_id =
-            insert_asset(&fx.db, &fx.library_root, "broken.png", b"not-an-image", "png").await;
+        let asset_id = insert_asset(
+            &fx.db,
+            &fx.library_root,
+            "broken.png",
+            b"not-an-image",
+            "png",
+        )
+        .await;
         let job = insert_job(&fx.global, &fx.library_id, &asset_id, JOB_THUMBNAIL, 1).await;
 
         run_job_once(&fx.worker, job.clone()).await;
@@ -1939,7 +1959,8 @@ mod tests {
     #[tokio::test]
     async fn missing_ffmpeg_is_fatal_and_not_retried() {
         let fx = fixture().await;
-        let asset_id = insert_asset(&fx.db, &fx.library_root, "clip.mp4", b"fake-video", "mp4").await;
+        let asset_id =
+            insert_asset(&fx.db, &fx.library_root, "clip.mp4", b"fake-video", "mp4").await;
         let job = insert_job(&fx.global, &fx.library_id, &asset_id, JOB_THUMBNAIL, 3).await;
 
         run_job_once(&fx.worker, job.clone()).await;
@@ -2040,7 +2061,11 @@ mod tests {
                 .unwrap();
         let path = path.expect("应写入内联缩略图路径");
         let thumb = std::path::Path::new(&path);
-        assert_eq!(thumb.parent(), Some(asset_dir.as_path()), "缩略图应与素材同目录: {path}");
+        assert_eq!(
+            thumb.parent(),
+            Some(asset_dir.as_path()),
+            "缩略图应与素材同目录: {path}"
+        );
         assert!(thumb.is_file(), "缩略图文件应落盘");
     }
 
@@ -2079,7 +2104,8 @@ mod tests {
         let fx = fixture().await;
         let asset_id = insert_asset(&fx.db, &fx.library_root, "u.png", b"x", "png").await;
         // 直接造一条 running（相当于已 claim），因为 handle_failure 只认 running 的行。
-        let job_id = insert_running_job(&fx.global, &fx.library_id, &asset_id, JOB_THUMBNAIL, 0, 3).await;
+        let job_id =
+            insert_running_job(&fx.global, &fx.library_id, &asset_id, JOB_THUMBNAIL, 0, 3).await;
         let job = fetch_job(&fx.global, &job_id).await;
         assert_eq!(job.priority, 10);
 
@@ -2105,7 +2131,8 @@ mod tests {
     async fn recover_stale_jobs_requeues_when_attempts_left() {
         let fx = fixture().await;
         let asset_id = insert_asset(&fx.db, &fx.library_root, "r.png", b"x", "png").await;
-        let job_id = insert_running_job(&fx.global, &fx.library_id, &asset_id, JOB_THUMBNAIL, 0, 3).await;
+        let job_id =
+            insert_running_job(&fx.global, &fx.library_id, &asset_id, JOB_THUMBNAIL, 0, 3).await;
 
         let affected = recover_stale_jobs(&fx.global).await.unwrap();
         assert_eq!(affected, 1);
@@ -2130,7 +2157,8 @@ mod tests {
         let fx = fixture().await;
         let asset_id = insert_asset(&fx.db, &fx.library_root, "s.png", b"x", "png").await;
         // attempts=2、max=3：再加一次就达到上限。
-        let job_id = insert_running_job(&fx.global, &fx.library_id, &asset_id, JOB_THUMBNAIL, 2, 3).await;
+        let job_id =
+            insert_running_job(&fx.global, &fx.library_id, &asset_id, JOB_THUMBNAIL, 2, 3).await;
 
         recover_stale_jobs(&fx.global).await.unwrap();
 
@@ -2222,11 +2250,12 @@ mod tests {
         assert_eq!(state, "done");
         assert_eq!(attempts, 0);
 
-        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_embeddings WHERE asset_id = ?")
-            .bind(&asset_id)
-            .fetch_one(fx.db.pool())
-            .await
-            .unwrap();
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM asset_embeddings WHERE asset_id = ?")
+                .bind(&asset_id)
+                .fetch_one(fx.db.pool())
+                .await
+                .unwrap();
         assert_eq!(rows, 0, "描述为空要删掉旧向量，否则会参与文本召回");
     }
 
@@ -2261,7 +2290,8 @@ mod tests {
     #[tokio::test]
     async fn color_job_skips_non_image_without_retry() {
         let fx = fixture().await;
-        let asset_id = insert_asset(&fx.db, &fx.library_root, "clip.mp4", b"fake-video", "mp4").await;
+        let asset_id =
+            insert_asset(&fx.db, &fx.library_root, "clip.mp4", b"fake-video", "mp4").await;
         let job = insert_job(&fx.global, &fx.library_id, &asset_id, JOB_COLOR, 3).await;
 
         run_job_once(&fx.worker, job.clone()).await;
@@ -2303,7 +2333,9 @@ mod tests {
             .await
             .unwrap();
 
-        let count = enqueue_metadata_backfill(&fx.db, &fx.global, &fx.library_id, 200).await.unwrap();
+        let count = enqueue_metadata_backfill(&fx.db, &fx.global, &fx.library_id, 200)
+            .await
+            .unwrap();
         assert_eq!(count, 2);
 
         let mut queued: Vec<String> = sqlx::query_as::<_, (String,)>(
@@ -2357,7 +2389,9 @@ mod tests {
         .await
         .unwrap();
 
-        let count = enqueue_metadata_backfill(&fx.db, &fx.global, &fx.library_id, 200).await.unwrap();
+        let count = enqueue_metadata_backfill(&fx.db, &fx.global, &fx.library_id, 200)
+            .await
+            .unwrap();
         assert_eq!(count, 1, "只有 failed 的那条要被重新排队");
 
         let (asset_id, state): (String, String) = sqlx::query_as(
@@ -2384,25 +2418,34 @@ mod tests {
         fx.worker
             .limits
             .apply_setting("analysis.thumbnail_enabled", "false");
-        let job = fx.worker.fetch_next_job().await.unwrap().expect("应有哈希任务");
+        let job = fx
+            .worker
+            .fetch_next_job()
+            .await
+            .unwrap()
+            .expect("应有哈希任务");
         assert_eq!(job.job_type, JOB_HASH_FULL, "被禁用的缩略图应被跳过");
 
         // 被跳过的缩略图仍是 pending，没被作废。
-        let pending: (String,) = sqlx::query_as(
-            "SELECT state FROM analysis_jobs WHERE job_type = ? AND asset_id = ?",
-        )
-        .bind(JOB_THUMBNAIL)
-        .bind(&asset)
-        .fetch_one(fx.global.pool())
-        .await
-        .unwrap();
+        let pending: (String,) =
+            sqlx::query_as("SELECT state FROM analysis_jobs WHERE job_type = ? AND asset_id = ?")
+                .bind(JOB_THUMBNAIL)
+                .bind(&asset)
+                .fetch_one(fx.global.pool())
+                .await
+                .unwrap();
         assert_eq!(pending.0, "pending", "关掉开关的任务应保持待处理");
 
         // 重新开启后能取回缩略图。
         fx.worker
             .limits
             .apply_setting("analysis.thumbnail_enabled", "true");
-        let job = fx.worker.fetch_next_job().await.unwrap().expect("应有缩略图任务");
+        let job = fx
+            .worker
+            .fetch_next_job()
+            .await
+            .unwrap()
+            .expect("应有缩略图任务");
         assert_eq!(job.job_type, JOB_THUMBNAIL);
     }
 
@@ -2453,7 +2496,10 @@ mod tests {
     async fn lowering_while_saturated_records_debt_and_never_inflates() {
         let limits = WorkerLimits::default();
         // 借满默认的 1 个 embed 许可（真实 worker 也是这样把许可借出去的）。
-        let held = limits.acquire_gate(Gate::Embed).await.expect("embed permit");
+        let held = limits
+            .acquire_gate(Gate::Embed)
+            .await
+            .expect("embed permit");
         assert_eq!(limits.sem(Gate::Embed).available_permits(), 0);
 
         // 先调到 3：空闲时补 2 个可用。

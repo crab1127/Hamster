@@ -91,8 +91,14 @@ pub fn build_router(config: &ServerConfig, state: AppState) -> Result<Router, Co
     // 鉴权在 CORS 内侧、rewire 外侧：预检放行；业务 API 在改写库前缀前就要校验口令。
     Ok(Router::new()
         .fallback_service(app)
-        .layer(middleware::from_fn_with_state(state.clone(), rewire_library))
-        .layer(middleware::from_fn_with_state(state, crate::auth::require_auth))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rewire_library,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state,
+            crate::auth::require_auth,
+        ))
         .layer(cors)
         // TraceLayer 放最外层：日志里保留带库前缀的原始路径。
         .layer(TraceLayer::new_for_http()))
@@ -209,8 +215,7 @@ mod tests {
         let global = Db::connect_global(&dir.path().join("global.db"))
             .await
             .expect("global connect");
-        let models = crate::local_models::open_manager(&dir.path().join("models"))
-            .expect("models");
+        let models = crate::local_models::open_manager(&dir.path().join("models")).expect("models");
         let config = ServerConfig {
             data_dir: lib_root.clone(),
             db_path: lib_root.join("mediaforge.db"),
@@ -543,7 +548,10 @@ mod tests {
         assert_eq!(body.asset.kind, AssetKind::File);
         assert_eq!(body.asset.capture_kind, Some(CaptureKind::Page));
         assert_eq!(body.asset.file_name, "一篇好文章 - 整页截图.png");
-        assert_eq!(body.asset.source_url.as_deref(), Some("https://example.com/post/1"));
+        assert_eq!(
+            body.asset.source_url.as_deref(),
+            Some("https://example.com/post/1")
+        );
 
         // 列表里也带 capture_kind：卡片角标只靠列表数据，不会为每条再查详情。
         let response = router

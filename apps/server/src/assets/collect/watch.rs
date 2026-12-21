@@ -38,6 +38,8 @@ pub struct WatchTargetRow {
     pub last_checked_at: Option<String>,
     pub last_error: Option<String>,
     pub consecutive_failures: i64,
+    /// 最近一次直播检查结果：`live` / `not_live` / `upcoming` / `ended` / `unknown`。
+    pub last_live_status: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -89,12 +91,12 @@ pub async fn insert_target(db: &Db, input: NewWatchTarget) -> anyhow::Result<Wat
         .execute(&pool)
         .await?;
 
-        Ok(sqlx::query_as::<_, WatchTargetRow>(
-            "SELECT * FROM watch_targets WHERE id = ?",
+        Ok(
+            sqlx::query_as::<_, WatchTargetRow>("SELECT * FROM watch_targets WHERE id = ?")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await?,
         )
-        .bind(&id)
-        .fetch_one(&pool)
-        .await?)
     })
     .await
 }
@@ -145,10 +147,12 @@ pub async fn find_target_by_key(
 pub async fn get_target(db: &Db, id: &str) -> anyhow::Result<Option<WatchTargetRow>> {
     let id = id.to_string();
     db.write(move |pool| async move {
-        Ok(sqlx::query_as::<_, WatchTargetRow>("SELECT * FROM watch_targets WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&pool)
-            .await?)
+        Ok(
+            sqlx::query_as::<_, WatchTargetRow>("SELECT * FROM watch_targets WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&pool)
+                .await?,
+        )
     })
     .await
 }
@@ -200,6 +204,25 @@ pub async fn set_priority(db: &Db, id: &str, priority: i64) -> anyhow::Result<()
             .bind(id)
             .execute(&pool)
             .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 写入最近一次直播检查结果。播放列表订阅不使用这一列。
+pub async fn set_last_live_status(db: &Db, id: &str, status: &str) -> anyhow::Result<()> {
+    let (id, status, now) = (id.to_string(), status.to_string(), now_rfc3339());
+    db.write(move |pool| async move {
+        sqlx::query(
+            "UPDATE watch_targets
+                SET last_live_status = ?, updated_at = ?
+              WHERE id = ?",
+        )
+        .bind(status)
+        .bind(now)
+        .bind(id)
+        .execute(&pool)
+        .await?;
         Ok(())
     })
     .await
@@ -342,10 +365,7 @@ pub async fn list_entries(db: &Db, target_id: &str) -> anyhow::Result<Vec<WatchE
 }
 
 /// 统计每种状态的条目数，供列表页展示「已发现 / 已入队」。
-pub async fn count_entries(
-    db: &Db,
-    target_id: &str,
-) -> anyhow::Result<(i64, i64, i64)> {
+pub async fn count_entries(db: &Db, target_id: &str) -> anyhow::Result<(i64, i64, i64)> {
     let target_id = target_id.to_string();
     db.write(move |pool| async move {
         let row: (i64, i64, i64) = sqlx::query_as(
@@ -362,7 +382,6 @@ pub async fn count_entries(
     })
     .await
 }
-
 
 // ============ 直播间场次（Step 5） ============
 
@@ -381,10 +400,15 @@ pub struct LiveSessionRow {
     pub started_at: String,
     pub ended_at: Option<String>,
     pub last_seen_live_at: Option<String>,
+    /// 用户对本场主动停止或取消。同一场仍开播时不再自动续录。
+    pub user_stopped: i64,
 }
 
 /// 当前活跃（正在录制）的场次。部分唯一索引保证每个目标最多一条。
-pub async fn get_active_session(db: &Db, target_id: &str) -> anyhow::Result<Option<LiveSessionRow>> {
+pub async fn get_active_session(
+    db: &Db,
+    target_id: &str,
+) -> anyhow::Result<Option<LiveSessionRow>> {
     let target_id = target_id.to_string();
     db.write(move |pool| async move {
         Ok(sqlx::query_as::<_, LiveSessionRow>(
@@ -441,22 +465,112 @@ pub async fn start_live_session(
     .await
 }
 
-/// 绑定录制任务 id；同时刷新最近一次看到开播的时间。
+/// 绑定录制任务 id；同时刷新最近一次看到开播的时间，并清掉用户停录标记。
 pub async fn attach_session_task(db: &Db, session_id: &str, task_id: &str) -> anyhow::Result<()> {
-    let (session_id, task_id, now) = (
-        session_id.to_string(),
-        task_id.to_string(),
-        now_rfc3339(),
-    );
+    let (session_id, task_id, now) = (session_id.to_string(), task_id.to_string(), now_rfc3339());
     db.write(move |pool| async move {
         sqlx::query(
             "UPDATE live_sessions
-                SET task_id = ?, last_seen_live_at = ?
+                SET task_id = ?, last_seen_live_at = ?, user_stopped = 0
               WHERE id = ?",
         )
         .bind(task_id)
         .bind(now)
         .bind(session_id)
+        .execute(&pool)
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 按任务找到仍活跃的场次。任务停止或取消时用来记下用户停录。
+pub async fn get_active_session_by_task(
+    db: &Db,
+    task_id: &str,
+) -> anyhow::Result<Option<LiveSessionRow>> {
+    let task_id = task_id.to_string();
+    db.write(move |pool| async move {
+        Ok(sqlx::query_as::<_, LiveSessionRow>(
+            "SELECT * FROM live_sessions
+              WHERE task_id = ? AND status = 'recording'
+              LIMIT 1",
+        )
+        .bind(task_id)
+        .fetch_optional(&pool)
+        .await?)
+    })
+    .await
+}
+
+/// 标记或清除当前活跃场次的用户停录。没有活跃场次时是空操作。
+pub async fn set_session_user_stopped(
+    db: &Db,
+    target_id: &str,
+    stopped: bool,
+) -> anyhow::Result<()> {
+    let (target_id, stopped) = (target_id.to_string(), if stopped { 1 } else { 0 });
+    db.write(move |pool| async move {
+        sqlx::query(
+            "UPDATE live_sessions
+                SET user_stopped = ?
+              WHERE watch_target_id = ? AND status = 'recording'",
+        )
+        .bind(stopped)
+        .bind(target_id)
+        .execute(&pool)
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// 任务仍在占用本场录制：排队、准备、录制中。
+/// 暂停不算占用：直播拉流地址会过期，暂停后要重新解析再开一段。
+pub fn live_task_is_open(state: &str) -> bool {
+    matches!(
+        state,
+        super::task::STATE_QUEUED | super::task::STATE_PREPARING | super::task::STATE_DOWNLOADING
+    )
+}
+
+/// 界面上的「录制中」：任务已经在排队或正在跑。暂停不算正在录。
+pub fn live_task_is_recording(state: &str) -> bool {
+    matches!(
+        state,
+        super::task::STATE_QUEUED | super::task::STATE_PREPARING | super::task::STATE_DOWNLOADING
+    )
+}
+
+/// 本场还要不要新建录制任务。
+///
+/// 用户停录后同一场不再自动续录。任务缺失、已结束，或重启后停在暂停时，
+/// 仍开播就可以再建一条。
+pub fn live_session_needs_task(
+    user_stopped: bool,
+    task_id: Option<&str>,
+    task_state: Option<&str>,
+) -> bool {
+    if user_stopped {
+        return false;
+    }
+    match (task_id, task_state) {
+        (None, _) => true,
+        (Some(_), None) => true,
+        (Some(_), Some(state)) => !live_task_is_open(state),
+    }
+}
+
+/// 删除当前绑定任务后，把活跃场次恢复成可再次开录。
+pub async fn detach_session_task(db: &Db, task_id: &str) -> anyhow::Result<()> {
+    let task_id = task_id.to_string();
+    db.write(move |pool| async move {
+        sqlx::query(
+            "UPDATE live_sessions
+                SET task_id = NULL, user_stopped = 0
+              WHERE task_id = ? AND status = 'recording'",
+        )
+        .bind(task_id)
         .execute(&pool)
         .await?;
         Ok(())
@@ -558,7 +672,9 @@ mod tests {
 
     async fn test_db() -> (tempfile::TempDir, Db) {
         let dir = tempfile::tempdir().unwrap();
-        let db = Db::connect_global(&dir.path().join("test.db")).await.unwrap();
+        let db = Db::connect_global(&dir.path().join("test.db"))
+            .await
+            .unwrap();
         (dir, db)
     }
 
@@ -605,9 +721,14 @@ mod tests {
             .unwrap();
         assert_eq!(found.id, first.id);
 
-        let second = insert_target(&db, new_target("https://space.bilibili.com/999/channel/x")).await.unwrap();
+        let second = insert_target(&db, new_target("https://space.bilibili.com/999/channel/x"))
+            .await
+            .unwrap();
         assert_ne!(second.id, first.id);
-        assert_eq!(list_targets(&db, Some(KIND_PLAYLIST)).await.unwrap().len(), 2);
+        assert_eq!(
+            list_targets(&db, Some(KIND_PLAYLIST)).await.unwrap().len(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -644,14 +765,26 @@ mod tests {
             .unwrap();
 
         set_enabled(&db, &target.id, false).await.unwrap();
-        assert_eq!(get_target(&db, &target.id).await.unwrap().unwrap().enabled, 0);
+        assert_eq!(
+            get_target(&db, &target.id).await.unwrap().unwrap().enabled,
+            0
+        );
 
         set_priority(&db, &target.id, 10).await.unwrap();
-        assert_eq!(get_target(&db, &target.id).await.unwrap().unwrap().priority, 10);
+        assert_eq!(
+            get_target(&db, &target.id).await.unwrap().unwrap().priority,
+            10
+        );
         set_priority(&db, &target.id, -5).await.unwrap();
-        assert_eq!(get_target(&db, &target.id).await.unwrap().unwrap().priority, -5);
+        assert_eq!(
+            get_target(&db, &target.id).await.unwrap().unwrap().priority,
+            -5
+        );
 
-        let row = finish_check(&db, &target.id, Some("上游 403")).await.unwrap().unwrap();
+        let row = finish_check(&db, &target.id, Some("上游 403"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.consecutive_failures, 1);
         assert_eq!(row.last_error.as_deref(), Some("上游 403"));
         assert!(row.last_checked_at.is_some());
@@ -662,7 +795,10 @@ mod tests {
 
         delete_target(&db, &target.id).await.unwrap();
         assert!(get_target(&db, &target.id).await.unwrap().is_none());
-        assert!(list_entries(&db, &target.id).await.unwrap().is_empty(), "删除订阅级联清条目");
+        assert!(
+            list_entries(&db, &target.id).await.unwrap().is_empty(),
+            "删除订阅级联清条目"
+        );
     }
 
     fn new_live_target(url: &str) -> NewWatchTarget {
@@ -676,12 +812,9 @@ mod tests {
     #[tokio::test]
     async fn live_session_is_single_active_per_target() {
         let (_dir, db) = test_db().await;
-        let target = insert_target(
-            &db,
-            new_live_target("https://live.bilibili.com/123"),
-        )
-        .await
-        .unwrap();
+        let target = insert_target(&db, new_live_target("https://live.bilibili.com/123"))
+            .await
+            .unwrap();
 
         let (first, inserted) = start_live_session(&db, &target.id, Some("主播A"))
             .await
@@ -706,7 +839,10 @@ mod tests {
 
         // 直播结束：关闭场次；下一场开播创建新场次。
         assert!(end_active_session(&db, &target.id).await.unwrap());
-        assert!(!end_active_session(&db, &target.id).await.unwrap(), "重复结束不应再命中");
+        assert!(
+            !end_active_session(&db, &target.id).await.unwrap(),
+            "重复结束不应再命中"
+        );
         assert!(get_active_session(&db, &target.id).await.unwrap().is_none());
 
         let (third, inserted_new) = start_live_session(&db, &target.id, None).await.unwrap();
@@ -716,15 +852,23 @@ mod tests {
 
         let sessions = list_sessions(&db, &target.id).await.unwrap();
         assert_eq!(sessions.len(), 2);
-        assert!(sessions.iter().any(|s| s.status == SESSION_ENDED && s.ended_at.is_some()));
-        assert!(sessions.iter().any(|s| s.status == SESSION_RECORDING && s.id == third.id));
+        assert!(sessions
+            .iter()
+            .any(|s| s.status == SESSION_ENDED && s.ended_at.is_some()));
+        assert!(sessions
+            .iter()
+            .any(|s| s.status == SESSION_RECORDING && s.id == third.id));
     }
 
     #[tokio::test]
     async fn live_sessions_are_scoped_per_target() {
         let (_dir, db) = test_db().await;
-        let a = insert_target(&db, new_live_target("https://live.bilibili.com/1")).await.unwrap();
-        let b = insert_target(&db, new_live_target("https://live.bilibili.com/2")).await.unwrap();
+        let a = insert_target(&db, new_live_target("https://live.bilibili.com/1"))
+            .await
+            .unwrap();
+        let b = insert_target(&db, new_live_target("https://live.bilibili.com/2"))
+            .await
+            .unwrap();
 
         let (sa, inserted_a) = start_live_session(&db, &a.id, Some("A")).await.unwrap();
         let (sb, inserted_b) = start_live_session(&db, &b.id, Some("B")).await.unwrap();
@@ -733,6 +877,100 @@ mod tests {
 
         assert!(end_active_session(&db, &a.id).await.unwrap());
         assert!(get_active_session(&db, &a.id).await.unwrap().is_none());
-        assert!(get_active_session(&db, &b.id).await.unwrap().is_some(), "结束 A 不影响 B");
+        assert!(
+            get_active_session(&db, &b.id).await.unwrap().is_some(),
+            "结束 A 不影响 B"
+        );
+    }
+
+    #[test]
+    fn live_session_needs_task_follows_bound_task_state() {
+        assert!(live_session_needs_task(false, None, None));
+        assert!(live_session_needs_task(false, Some("gone"), None));
+        assert!(live_session_needs_task(
+            false,
+            Some("t1"),
+            Some(super::super::task::STATE_COMPLETED)
+        ));
+        assert!(live_session_needs_task(
+            false,
+            Some("t1"),
+            Some(super::super::task::STATE_FAILED)
+        ));
+        assert!(!live_session_needs_task(
+            false,
+            Some("t1"),
+            Some(super::super::task::STATE_DOWNLOADING)
+        ));
+        assert!(live_session_needs_task(
+            false,
+            Some("t1"),
+            Some(super::super::task::STATE_PAUSED)
+        ));
+        assert!(
+            !live_session_needs_task(true, Some("t1"), Some(super::super::task::STATE_COMPLETED)),
+            "用户停录后同一场不再自动续录"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_bound_task_resets_session_for_rerecord() {
+        let (_dir, db) = test_db().await;
+        let target = insert_target(&db, new_live_target("https://live.bilibili.com/8"))
+            .await
+            .unwrap();
+        let (session, _) = start_live_session(&db, &target.id, Some("主播"))
+            .await
+            .unwrap();
+        attach_session_task(&db, &session.id, "task-del")
+            .await
+            .unwrap();
+        set_session_user_stopped(&db, &target.id, true)
+            .await
+            .unwrap();
+
+        detach_session_task(&db, "task-del").await.unwrap();
+        let active = get_active_session(&db, &target.id).await.unwrap().unwrap();
+        assert!(active.task_id.is_none());
+        assert_eq!(active.user_stopped, 0);
+        assert!(live_session_needs_task(
+            active.user_stopped != 0,
+            active.task_id.as_deref(),
+            None
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_stop_and_live_status_round_trip() {
+        let (_dir, db) = test_db().await;
+        let target = insert_target(&db, new_live_target("https://live.bilibili.com/9"))
+            .await
+            .unwrap();
+        let (session, _) = start_live_session(&db, &target.id, Some("主播"))
+            .await
+            .unwrap();
+        attach_session_task(&db, &session.id, "task-stop")
+            .await
+            .unwrap();
+
+        set_session_user_stopped(&db, &target.id, true)
+            .await
+            .unwrap();
+        let stopped = get_active_session_by_task(&db, "task-stop")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.user_stopped, 1);
+
+        attach_session_task(&db, &session.id, "task-again")
+            .await
+            .unwrap();
+        let rebound = get_active_session(&db, &target.id).await.unwrap().unwrap();
+        assert_eq!(rebound.task_id.as_deref(), Some("task-again"));
+        assert_eq!(rebound.user_stopped, 0);
+
+        set_last_live_status(&db, &target.id, "live").await.unwrap();
+        let row = get_target(&db, &target.id).await.unwrap().unwrap();
+        assert_eq!(row.last_live_status.as_deref(), Some("live"));
     }
 }

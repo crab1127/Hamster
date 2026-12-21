@@ -22,11 +22,7 @@ use hdm_api_contract::{
 };
 use model_runtime::{ModelState, ToolId, ToolState};
 
-use crate::{
-    assets::analysis,
-    error::ApiError,
-    AppState,
-};
+use crate::{assets::analysis, error::ApiError, AppState};
 
 /// 任务中心保留的「最近完成」下载条数上限。
 const RECENT_COMPLETED_LIMIT: usize = 20;
@@ -204,7 +200,13 @@ async fn model_group(state: &AppState) -> Result<Option<TaskGroupDTO>, ApiError>
         .collect();
 
     let counts = count_active(&items);
-    Ok(build_group(TaskSource::Model, "模型安装", items, counts, false))
+    Ok(build_group(
+        TaskSource::Model,
+        "模型安装",
+        items,
+        counts,
+        false,
+    ))
 }
 
 async fn tool_group(state: &AppState) -> Option<TaskGroupDTO> {
@@ -284,6 +286,7 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
         "http" => Some("HTTP"),
         "gallerydl" => Some("图集"),
         "ytdlp" | "" => Some("yt-dlp"),
+        "ffmpeg" => Some("直播"),
         other => Some(other),
     };
 
@@ -293,10 +296,11 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
     }
     if task.engine == "gallerydl" {
         if task.bytes_total > 0 {
-            detail.push(format!(
-                "{}/{} 个",
-                task.bytes_downloaded, task.bytes_total
-            ));
+            detail.push(format!("{}/{} 个", task.bytes_downloaded, task.bytes_total));
+        }
+    } else if task.engine == "ffmpeg" {
+        if task.bytes_downloaded > 0 {
+            detail.push(human_bytes(task.bytes_downloaded));
         }
     } else if task.bytes_total > 0 {
         detail.push(format!(
@@ -331,7 +335,8 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
     let removable = matches!(
         task.state,
         DownloadStateDto::Completed | DownloadStateDto::Failed | DownloadStateDto::Cancelled
-    );
+    ) || (task.state == DownloadStateDto::Paused
+        && (task.engine == "ffmpeg" || task.kind == "live"));
 
     TaskItemDTO {
         id: TaskSource::Download.composite_id(&task.id),
@@ -356,7 +361,7 @@ fn download_item(task: DownloadTaskDTO) -> TaskItemDTO {
         retryable,
         pausable,
         removable,
-        started_at: None,
+        started_at: task.started_at,
         finished_at: task.finished_at,
         bytes_downloaded: Some(task.bytes_downloaded),
         bytes_total: Some(task.bytes_total),
@@ -457,11 +462,7 @@ pub async fn pause_task(
     let (source, id) = parse_task_id(&task_id)?;
     match source {
         TaskSource::Download => state.collect.pause(id).await?,
-        _ => {
-            return Err(ApiError::InvalidRequest(
-                "只有下载任务支持暂停".to_string(),
-            ))
-        }
+        _ => return Err(ApiError::InvalidRequest("只有下载任务支持暂停".to_string())),
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -477,11 +478,7 @@ pub async fn resume_task(
             state.collect.resume(id).await?;
             state.collect.pump();
         }
-        _ => {
-            return Err(ApiError::InvalidRequest(
-                "只有下载任务支持继续".to_string(),
-            ))
-        }
+        _ => return Err(ApiError::InvalidRequest("只有下载任务支持继续".to_string())),
     }
     Ok(StatusCode::ACCEPTED)
 }
@@ -493,7 +490,10 @@ pub async fn remove_task(
 ) -> Result<StatusCode, ApiError> {
     let (source, id) = parse_task_id(&task_id)?;
     match source {
-        TaskSource::Download => state.collect.remove(id).await?,
+        TaskSource::Download => {
+            state.collect.remove(id).await?;
+            state.collect.pump();
+        }
         _ => {
             return Err(ApiError::InvalidRequest(
                 "只有下载任务支持删除记录".to_string(),
@@ -577,11 +577,7 @@ fn human_bytes(bytes: u64) -> String {
 
 fn human_eta(seconds: u64) -> String {
     if seconds >= 3600 {
-        format!(
-            "{} 时 {} 分",
-            seconds / 3600,
-            (seconds % 3600) / 60
-        )
+        format!("{} 时 {} 分", seconds / 3600, (seconds % 3600) / 60)
     } else if seconds >= 60 {
         format!("{} 分 {} 秒", seconds / 60, seconds % 60)
     } else {

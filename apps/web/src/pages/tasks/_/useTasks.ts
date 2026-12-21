@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { tasksApi } from "@/api/assets";
 import { useCollectTaskEvents } from "@/live/useCollectTaskEvents";
@@ -6,6 +7,8 @@ export const TASKS_QUERY_KEY = ["tasks"] as const;
 
 /** 模型 / 工具安装没有 SSE，安装中才保留慢轮询；下载任务走事件驱动。 */
 const MODEL_TOOL_POLL_MS = 1000;
+/** SSE 只推状态和进度；直播录制的体积 / 速度 / 时长靠短轮询补上。 */
+const LIVE_POLL_MS = 2000;
 
 /**
  * 任务中心数据源。
@@ -17,22 +20,50 @@ export function useTasks({ enabled = true }: { enabled?: boolean } = {}) {
   // 全局角标 / 任务中心都挂这条订阅：下载进度走 SSE，顺带同步本查询缓存。
   useCollectTaskEvents();
 
-  return useQuery({
+  const query = useQuery({
     queryKey: TASKS_QUERY_KEY,
     queryFn: tasksApi.summary,
     enabled,
-    refetchInterval: (query) => {
-      const items = query.state.data?.items ?? [];
+    refetchInterval: (current) => {
+      const items = current.state.data?.items ?? [];
       const modelToolActive = items.some(
         (item) =>
           item.source !== "download" &&
           (item.state === "running" || item.state === "waiting"),
       );
-      return modelToolActive ? MODEL_TOOL_POLL_MS : false;
+      if (modelToolActive) {
+        return MODEL_TOOL_POLL_MS;
+      }
+      const liveRecording = items.some(
+        (item) =>
+          (item.engine_code === "ffmpeg" || item.engine === "直播") &&
+          (item.phase === "preparing" || item.phase === "downloading"),
+      );
+      return liveRecording ? LIVE_POLL_MS : false;
     },
-    refetchIntervalInBackground: false,
+    // 录制还在跑时，窗口被挡住也要刷新体积和速度。
+    refetchIntervalInBackground: true,
     staleTime: 500,
   });
+
+  const liveRecording = (query.data?.items ?? []).some(
+    (item) =>
+      (item.engine_code === "ffmpeg" || item.engine === "直播") &&
+      (item.phase === "preparing" || item.phase === "downloading"),
+  );
+  const refetch = query.refetch;
+  useEffect(() => {
+    if (!enabled || !liveRecording) {
+      return;
+    }
+    // SSE 每秒改缓存，React Query 的 refetchInterval 会被重置，直播体积/速度改走独立轮询。
+    const id = window.setInterval(() => {
+      void refetch();
+    }, LIVE_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [enabled, liveRecording, refetch]);
+
+  return query;
 }
 
 export function useTaskBadge(enabled = true) {

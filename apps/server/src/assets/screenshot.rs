@@ -63,7 +63,10 @@ pub async fn create_screenshot(
     // staging 目录写 PNG（先落 imports，再由 ingest_staged 归位到独占 assets/{id}/）。
     let dir = config.imports_dir().join(import::month_dir());
     tokio::fs::create_dir_all(&dir).await.map_err(|error| {
-        ApiError::Internal(anyhow::anyhow!("创建截图目录失败 {}: {error}", dir.display()))
+        ApiError::Internal(anyhow::anyhow!(
+            "创建截图目录失败 {}: {error}",
+            dir.display()
+        ))
     })?;
 
     let (path, _file_name) = write_png(&dir, &stem, bytes).await?;
@@ -111,7 +114,8 @@ pub(crate) fn inspect_png(bytes: &[u8]) -> Result<(u32, u32), ApiError> {
         return Err(ApiError::UnsupportedType);
     }
 
-    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     let (width, height) = reader.into_dimensions().map_err(|error| {
         tracing::warn!(%error, "截图不是可解析的 PNG");
         ApiError::UnsupportedType
@@ -131,9 +135,20 @@ fn file_stem(kind: CaptureKind, title: Option<&str>, page_url: Option<&str>) -> 
         CaptureKind::Region => "区域截图",
     };
     let base = title
-        .map(|raw| safe_stem(raw.chars().take(MAX_TITLE_CHARS).collect::<String>().as_str()))
+        .map(|raw| {
+            safe_stem(
+                raw.chars()
+                    .take(MAX_TITLE_CHARS)
+                    .collect::<String>()
+                    .as_str(),
+            )
+        })
         .filter(|value| !value.is_empty())
-        .or_else(|| page_url.map(super::web::host_of).filter(|host| !host.is_empty()));
+        .or_else(|| {
+            page_url
+                .map(super::web::host_of)
+                .filter(|host| !host.is_empty())
+        });
 
     match base {
         Some(base) => format!("{base} - {label}"),
@@ -145,7 +160,8 @@ fn file_stem(kind: CaptureKind, title: Option<&str>, page_url: Option<&str>) -> 
 fn safe_stem(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars().take(MAX_STEM_CHARS) {
-        let safe = !ch.is_control() && !matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
+        let safe =
+            !ch.is_control() && !matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
         out.push(if safe { ch } else { '_' });
     }
     // Windows 会吃掉结尾的点和空格，先自己剥掉。
@@ -168,10 +184,7 @@ async fn write_png(dir: &Path, stem: &str, bytes: &[u8]) -> Result<(PathBuf, Str
 
         let temp = dir.join(format!("{}.part", uuid::Uuid::now_v7()));
         tokio::fs::write(&temp, bytes).await.map_err(|error| {
-            ApiError::Internal(anyhow::anyhow!(
-                "写入截图失败 {}: {error}",
-                temp.display()
-            ))
+            ApiError::Internal(anyhow::anyhow!("写入截图失败 {}: {error}", temp.display()))
         })?;
         if let Err(error) = tokio::fs::rename(&temp, &path).await {
             let _ = tokio::fs::remove_file(&temp).await;
@@ -273,7 +286,10 @@ mod tests {
         );
         assert_eq!(file_stem(CaptureKind::Page, Some("   "), None), "整页截图");
         // 结尾的点 / 空格在 Windows 上会被吃掉，入库前先剥掉。
-        assert_eq!(file_stem(CaptureKind::Page, Some("标题. "), None), "标题 - 整页截图");
+        assert_eq!(
+            file_stem(CaptureKind::Page, Some("标题. "), None),
+            "标题 - 整页截图"
+        );
     }
 
     #[tokio::test]
@@ -301,9 +317,18 @@ mod tests {
         assert_eq!(created.asset.kind, hdm_api_contract::AssetKind::File);
         assert_eq!(created.asset.capture_kind, Some(CaptureKind::Page));
         assert_eq!(created.asset.file_name, "一篇好文章 - 整页截图.png");
-        assert_eq!(created.asset.source_url.as_deref(), Some("https://example.com/post/1"));
-        assert_eq!(created.asset.platform_source.as_deref(), Some("example.com"));
-        assert_eq!((created.asset.width, created.asset.height), (Some(80), Some(60)));
+        assert_eq!(
+            created.asset.source_url.as_deref(),
+            Some("https://example.com/post/1")
+        );
+        assert_eq!(
+            created.asset.platform_source.as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            (created.asset.width, created.asset.height),
+            (Some(80), Some(60))
+        );
         // 正文标记只对剪藏有意义，截图不该被当成「带正文的链接」。
         assert!(!created.asset.has_content);
 
@@ -312,7 +337,9 @@ mod tests {
         assert!(path.exists(), "截图文件应该已经落盘: {}", path.display());
         assert!(path.starts_with(config.assets_dir()));
         assert_eq!(
-            path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            path.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
             Some(created.asset.id.as_str()),
             "父目录名应等于素材 id"
         );

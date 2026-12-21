@@ -60,14 +60,16 @@ impl Db {
             .with_context(|| format!("连接{label} SQLite 失败: {}", path.display()))?;
 
         // 必须在开始接流量之前完成；失败时连接池由 Drop 关闭。
-        migration::run(&pool, migrator, label).await.map_err(|error| {
-            // 迭代 41 把 migration 拆成 global/ 与 library/ 两套、并重写了初始基线，
-            // 旧库里记录的 checksum 必然对不上。这不是 bug，是「旧数据需要重来」——
-            // 把处置办法直接写进错误，省得用户对着 "previously applied but has been modified" 猜。
-            anyhow::anyhow!(
-                "{error:#}；该目录是旧版本数据，删除其中 mediaforge.db（以及 -wal/-shm）后重试"
-            )
-        })?;
+        migration::run(&pool, migrator, label)
+            .await
+            .map_err(|error| {
+                // 迭代 41 把 migration 拆成 global/ 与 library/ 两套、并重写了初始基线，
+                // 旧库里记录的 checksum 必然对不上。这不是 bug，是「旧数据需要重来」——
+                // 把处置办法直接写进错误，省得用户对着 "previously applied but has been modified" 猜。
+                anyhow::anyhow!(
+                    "{error:#}；该目录是旧版本数据，删除其中 mediaforge.db（以及 -wal/-shm）后重试"
+                )
+            })?;
 
         Ok(Self {
             pool,

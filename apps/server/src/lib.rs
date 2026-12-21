@@ -27,10 +27,7 @@ pub use router::build_router;
 
 use std::{future::Future, io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
-use axum::{
-    extract::FromRequestParts,
-    http::request::Parts,
-};
+use axum::{extract::FromRequestParts, http::request::Parts};
 use tokio::{
     net::TcpListener,
     sync::{broadcast, oneshot},
@@ -234,13 +231,9 @@ async fn backfill_libraries(state: &AppState) {
         // `duration_ms` 为空的历史素材重新入队（缩略图已存在会被复用）。
         // 没有 ffmpeg 时跳过：否则每个素材都会立刻落一条 failed 任务，纯属垃圾。
         if ffmpeg_ready {
-            if let Err(error) = assets::analysis::enqueue_metadata_backfill(
-                &ctx.db,
-                &state.global,
-                ctx.id(),
-                200,
-            )
-            .await
+            if let Err(error) =
+                assets::analysis::enqueue_metadata_backfill(&ctx.db, &state.global, ctx.id(), 200)
+                    .await
             {
                 tracing::warn!(
                     library = %ctx.id(),

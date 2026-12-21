@@ -61,11 +61,17 @@ impl ResolverRegistry {
     }
 
     pub fn ids(&self) -> Vec<&'static str> {
-        self.resolvers.iter().map(|resolver| resolver.id()).collect()
+        self.resolvers
+            .iter()
+            .map(|resolver| resolver.id())
+            .collect()
     }
 
     /// `None` 表示自动链；`Some(id)` 表示用户/调用方显式指定单一 Resolver。
-    pub fn chain(&self, resolver_id: Option<&str>) -> Result<Vec<Arc<dyn MediaResolver>>, ResolverError> {
+    pub fn chain(
+        &self,
+        resolver_id: Option<&str>,
+    ) -> Result<Vec<Arc<dyn MediaResolver>>, ResolverError> {
         let Some(id) = resolver_id else {
             return Ok(self.resolvers.clone());
         };
@@ -187,9 +193,7 @@ impl ResolverRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{
-        ProbeResult, QualityOption, ResolverCapabilities, ResolverPayload,
-    };
+    use crate::types::{ProbeResult, QualityOption, ResolverCapabilities, ResolverPayload};
     use async_trait::async_trait;
     use hdm_api_contract::{DirectContent, MediaType};
 
@@ -258,7 +262,9 @@ mod tests {
             if let Some(error) = &self.error {
                 return Err(error.clone());
             }
-            self.result.clone().ok_or_else(ResolverError::not_applicable)
+            self.result
+                .clone()
+                .ok_or_else(ResolverError::not_applicable)
         }
     }
 
@@ -306,19 +312,23 @@ mod tests {
     #[tokio::test]
     async fn detailed_probe_keeps_error_types_for_error_mapping() {
         let registry = ResolverRegistry::with_resolvers(vec![
-            Arc::new(StubResolver::err("a", ResolverError::tool_missing("yt-dlp"))),
+            Arc::new(StubResolver::err(
+                "a",
+                ResolverError::tool_missing("yt-dlp"),
+            )),
             Arc::new(StubResolver::err("b", ResolverError::upstream("boom"))),
         ]);
         let failures = registry
-            .probe_detailed(&ResolverContext::default(), &ResolverRequest::default(), None)
+            .probe_detailed(
+                &ResolverContext::default(),
+                &ResolverRequest::default(),
+                None,
+            )
             .await
             .unwrap_err();
         assert_eq!(failures.len(), 2);
         assert_eq!(failures[0].resolver_id, "a");
-        assert_eq!(
-            failures[0].error,
-            ResolverError::tool_missing("yt-dlp")
-        );
+        assert_eq!(failures[0].error, ResolverError::tool_missing("yt-dlp"));
         assert_eq!(failures[1].error, ResolverError::upstream("boom"));
     }
 
@@ -402,6 +412,9 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, ResolverError::Unsupported { feature: "live" }));
+        assert!(matches!(
+            error,
+            ResolverError::Unsupported { feature: "live" }
+        ));
     }
 }

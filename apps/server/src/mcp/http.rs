@@ -24,7 +24,11 @@ pub fn router() -> Router<AppState> {
     Router::new().route(MCP_PATH, post(mcp_post))
 }
 
-async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: bytes::Bytes) -> Response {
+async fn mcp_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
     if let Err(response) = validate_origin(&headers, &state.config.cors_allow_origins) {
         return response;
     }
@@ -77,10 +81,9 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: bytes
     };
 
     let mut response = Json(rpc).into_response();
-    response.headers_mut().insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
     if request.method == "initialize" {
         let session = Uuid::new_v4().to_string();

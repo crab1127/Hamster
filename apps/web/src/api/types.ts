@@ -808,6 +808,8 @@ export interface DownloadTaskDTO {
   asset_id?: string;
   created_at: string;
   updated_at: string;
+  /** 任务被领取开始执行的时间；直播录制用它做时长回退 */
+  started_at?: string | null;
   finished_at?: string;
 }
 
@@ -820,6 +822,7 @@ export type CollectKind =
   | "gallery_dl"
   | "torrent"
   | "screenshot"
+  | "live"
   | "magnet"
   | "stream"
   | "playlist"
@@ -849,6 +852,10 @@ export interface ProbeFormatDTO {
   filesize?: number | null;
   protocol?: string | null;
   label: string;
+  url?: string | null;
+  format_note?: string | null;
+  audio_ext?: string | null;
+  http_headers?: Record<string, string> | null;
 }
 
 export interface YtdlpContent {
@@ -939,6 +946,19 @@ export interface YtdlpSelection extends TaskOptions {
   is_live?: boolean;
 }
 
+export interface LiveSelection extends TaskOptions {
+  url: string;
+  stream_url: string;
+  protocol?: string;
+  ext?: string;
+  format_id?: string;
+  format_note?: string;
+  title?: string;
+  uploader?: string;
+  thumbnail_url?: string;
+  provider?: string;
+}
+
 export interface GalleryDlSelection extends TaskOptions {
   url: string;
   title?: string;
@@ -966,7 +986,8 @@ export type CreateTaskRequest =
   | { kind: "ytdlp"; selection: YtdlpSelection }
   | { kind: "gallery_dl"; selection: GalleryDlSelection }
   | { kind: "torrent"; selection: TorrentSelection }
-  | { kind: "screenshot"; selection: ScreenshotSelection };
+  | { kind: "screenshot"; selection: ScreenshotSelection }
+  | { kind: "live"; selection: LiveSelection };
 
 export interface ProbeRequest {
   url: string;
@@ -1198,8 +1219,14 @@ export interface SubscribeTargetDTO {
   total_entries: number;
   queued_entries: number;
   failed_entries: number;
-  /** 直播间：当前是否有活跃录制场次 */
+  /** 直播间：最近一次检查确认正在开播 */
   is_live: boolean;
+  /** 直播间：当前绑定任务仍在排队或录制 */
+  is_recording: boolean;
+  /** 直播间：用户对本场主动停止或取消 */
+  user_stopped?: boolean;
+  /** 直播间：当前活跃场次绑定的任务 id */
+  current_task_id?: string | null;
   /** 直播间：当前活跃场次 id */
   current_session_id?: string | null;
   /** 直播间：历史场次总数（含当前） */
@@ -1213,6 +1240,10 @@ export interface LiveSessionDTO {
   session_key: string;
   status: "recording" | "ended";
   task_id?: string | null;
+  /** 绑定任务的当前状态；任务已删除时为空 */
+  task_state?: string | null;
+  /** 用户对本场主动停止或取消 */
+  user_stopped?: boolean;
   title?: string | null;
   started_at: string;
   ended_at?: string | null;

@@ -29,17 +29,15 @@ pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSem
 
 async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     let Some(aria2) = svc.tools().executable(ToolId::Aria2) else {
-        svc.fail(
-            &row.id,
-            "还缺 aria2-next：去 设置 → 外部工具 点「下载」。",
-        )
-        .await;
+        svc.fail(&row.id, "还缺 aria2-next：去 设置 → 外部工具 点「下载」。")
+            .await;
         return;
     };
 
     let task_dir = svc.aria2_task_dir(&row.id);
     if let Err(error) = tokio::fs::create_dir_all(&task_dir).await {
-        svc.fail(&row.id, &format!("创建下载目录失败: {error}")).await;
+        svc.fail(&row.id, &format!("创建下载目录失败: {error}"))
+            .await;
         return;
     }
 
@@ -214,11 +212,8 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
             }
         }
         Ok(status) => {
-            svc.fail(
-                &row.id,
-                &format!("aria2-next 退出码 {:?}", status.code()),
-            )
-            .await;
+            svc.fail(&row.id, &format!("aria2-next 退出码 {:?}", status.code()))
+                .await;
         }
         Err(error) => {
             svc.fail(&row.id, &format!("等待 aria2 进程失败: {error}"))
@@ -411,9 +406,8 @@ fn remote_headers(response: &reqwest::Response) -> (Option<String>, Option<u64>)
 }
 
 /// 探测跳数校验器。`probe_remote` 用真实的公网校验，测试可注入假校验。
-type ProbeValidator = Arc<
-    dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync,
->;
+type ProbeValidator =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// 发 HEAD 取响应头；部分 CDN 拒绝 HEAD（403/405/501）时退回 Range GET，只读响应头不读响应体。
 ///
@@ -422,7 +416,9 @@ type ProbeValidator = Arc<
 pub async fn probe_remote(url: &str, headers: &[(String, String)]) -> Option<RemoteProbe> {
     let validator: ProbeValidator = Arc::new(|candidate| {
         Box::pin(async move {
-            crate::assets::import::ensure_public_url(&candidate).await.is_ok()
+            crate::assets::import::ensure_public_url(&candidate)
+                .await
+                .is_ok()
         })
     });
     probe_remote_validated(url, headers, validator).await
@@ -463,7 +459,14 @@ async fn probe_remote_validated(
                 .collect()
         };
 
-        let head = send_probe(&client, reqwest::Method::HEAD, &current, &hop_headers, false).await;
+        let head = send_probe(
+            &client,
+            reqwest::Method::HEAD,
+            &current,
+            &hop_headers,
+            false,
+        )
+        .await;
         let response = match head {
             Ok(response) if response.status().is_redirection() => {
                 current = redirect_target(&parsed, &response)?;
@@ -471,7 +474,8 @@ async fn probe_remote_validated(
             }
             Ok(response) if response.status().is_success() => response,
             Ok(response) if matches!(response.status().as_u16(), 403 | 405 | 501) => {
-                match send_probe(&client, reqwest::Method::GET, &current, &hop_headers, true).await {
+                match send_probe(&client, reqwest::Method::GET, &current, &hop_headers, true).await
+                {
                     Ok(response) if response.status().is_redirection() => {
                         current = redirect_target(&parsed, &response)?;
                         continue;
@@ -488,7 +492,8 @@ async fn probe_remote_validated(
             }
             Ok(response) => response,
             Err(_) => {
-                match send_probe(&client, reqwest::Method::GET, &current, &hop_headers, true).await {
+                match send_probe(&client, reqwest::Method::GET, &current, &hop_headers, true).await
+                {
                     Ok(response) if response.status().is_redirection() => {
                         current = redirect_target(&parsed, &response)?;
                         continue;
@@ -513,7 +518,11 @@ async fn probe_remote_validated(
     None
 }
 
-async fn poll_bytes(dir: &Path, preferred: &str, total_hint: Option<u64>) -> Option<(u64, Option<u64>)> {
+async fn poll_bytes(
+    dir: &Path,
+    preferred: &str,
+    total_hint: Option<u64>,
+) -> Option<(u64, Option<u64>)> {
     let preferred_path = dir.join(preferred);
     let mut done = file_len(&preferred_path).await.unwrap_or(0);
     // 分段未合并时可能只有 `.aria2` / 临时碎片；也把目录里非控制文件算上。

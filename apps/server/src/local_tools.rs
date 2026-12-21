@@ -3,18 +3,15 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{
-        rejection::JsonRejection,
-        Path, State,
-    },
+    extract::{rejection::JsonRejection, Path, State},
     http::StatusCode,
     routing::{delete, get, post},
     Json, Router,
 };
 use hdm_api_contract::{
     InstallToolRequest, ToolOriginDto, ToolPreferencesDTO, ToolReleaseDTO, ToolStateDto,
-    ToolStatusDTO, UpdateToolPreferencesRequest, TOOL_BY_ID_PATH, TOOL_CANCEL_PATH,
-    TOOL_INSTALL_PATH, TOOL_LATEST_PATH, TOOL_STATUS_PATH, TOOLS_PATH, TOOLS_PREFERENCES_PATH,
+    ToolStatusDTO, UpdateToolPreferencesRequest, TOOLS_PATH, TOOLS_PREFERENCES_PATH,
+    TOOL_BY_ID_PATH, TOOL_CANCEL_PATH, TOOL_INSTALL_PATH, TOOL_LATEST_PATH, TOOL_STATUS_PATH,
 };
 use model_runtime::{
     ModelError, ToolId, ToolManager, ToolOrigin, ToolPreferences, ToolRelease, ToolState,
@@ -140,7 +137,9 @@ async fn tool_status(
     Ok(Json(map_status(state.tools.status(tool).await)))
 }
 
-async fn get_preferences(State(state): State<AppState>) -> Result<Json<ToolPreferencesDTO>, ApiError> {
+async fn get_preferences(
+    State(state): State<AppState>,
+) -> Result<Json<ToolPreferencesDTO>, ApiError> {
     let prefs = state.tools.preferences().map_err(map_error)?;
     Ok(Json(map_prefs(prefs)))
 }

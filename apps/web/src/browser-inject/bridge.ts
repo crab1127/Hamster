@@ -1,3 +1,4 @@
+import { defaultLiveSelector, isLiveProbe, liveTaskRequest } from "@/api/liveTask";
 import type { CreateTaskRequest } from "@/api/types";
 import type { ProbeFormatView, ProbeResultView } from "./types";
 
@@ -134,6 +135,9 @@ export function fileNameFromUrl(url: string): string {
 
 export function bestSelector(result: ProbeResultView): string {
   if (result.kind !== "ytdlp") return "";
+  if (isLiveProbe(result.content)) {
+    return defaultLiveSelector(result.content.formats || []);
+  }
   const formats = [...(result.content.formats || [])].sort((a, b) => {
     const ha = a.height ?? 0;
     const hb = b.height ?? 0;
@@ -187,6 +191,9 @@ export function probeTaskRequest(
     }
     case "ytdlp": {
       const content = result.content;
+      if (isLiveProbe(content)) {
+        return liveTaskRequest(content, selector, referer ? { referer } : {}, referer);
+      }
       return {
         kind: "ytdlp",
         selection: {

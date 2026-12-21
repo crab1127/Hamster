@@ -129,7 +129,8 @@ impl CollectService {
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(target_id = %id, error = %format!("{error:#}"), "订阅检查失败");
-                    let _ = watch::finish_check(&self.global, &id, Some(&truncate_error(&error))).await;
+                    let _ =
+                        watch::finish_check(&self.global, &id, Some(&truncate_error(&error))).await;
                 }
             }
         }
@@ -201,8 +202,15 @@ impl CollectService {
             {
                 Ok(dto) => {
                     // 绑定来源订阅：队列领取按 watch_targets.priority 排序，订阅任务必须带 watch_target_id。
-                    let _ = watch::link_task(&self.global, &dto.id, target_id, &entry.entry_key).await;
-                    let _ = watch::mark_entry(&self.global, &entry.id, watch::ENTRY_QUEUED, Some(&dto.id)).await;
+                    let _ =
+                        watch::link_task(&self.global, &dto.id, target_id, &entry.entry_key).await;
+                    let _ = watch::mark_entry(
+                        &self.global,
+                        &entry.id,
+                        watch::ENTRY_QUEUED,
+                        Some(&dto.id),
+                    )
+                    .await;
                     queued += 1;
                 }
                 Err(error) => {
@@ -225,8 +233,9 @@ impl CollectService {
 
     /// 检查一个直播间目标：开播则复用/新建场次并自动创建录制任务。
     ///
-    /// 去重关键：同一场直播只允许一个活跃场次（DB 部分唯一索引兜底），
-    /// 活跃场次已有 task_id 时不会再次建任务；进程重启后也沿用它。
+    /// 去重关键：同一场直播只允许一个活跃场次（DB 部分唯一索引兜底）。
+    /// 绑定任务仍在进行或已暂停时不重复建任务；任务已结束且用户没有停录时，
+    /// 仍开播就再建一条。进程重启后沿用未结束的任务。
     /// 无论成功失败，本方法自己负责写 `finish_check`（失败退避 + last_error）。
     pub async fn check_live_target(&self, target_id: &str) -> anyhow::Result<LiveCheckOutcome> {
         let target = watch::get_target(&self.global, target_id)
@@ -252,52 +261,69 @@ impl CollectService {
             Some(target.resolver_id.as_str())
         };
 
-        let status = match self
-            .resolvers
-            .check_live(&ctx, &request, resolver_id)
-            .await
-        {
+        let status = match self.resolvers.check_live(&ctx, &request, resolver_id).await {
             Ok(status) => status,
             Err(error) => {
                 let message = error.to_string();
-                let _ = watch::finish_check(&self.global, target_id, Some(&truncate_text(&message))).await;
+                let _ = watch::set_last_live_status(
+                    &self.global,
+                    target_id,
+                    LiveStatus::Unknown.as_str(),
+                )
+                .await;
+                let _ =
+                    watch::finish_check(&self.global, target_id, Some(&truncate_text(&message)))
+                        .await;
                 return Err(anyhow::anyhow!(message));
             }
         };
 
+        let _ = watch::set_last_live_status(&self.global, target_id, status.as_str()).await;
+
         match status {
             LiveStatus::Live => {
                 let (session, inserted) =
-                    watch::start_live_session(&self.global, target_id, target.title.as_deref()).await?;
+                    watch::start_live_session(&self.global, target_id, target.title.as_deref())
+                        .await?;
                 let mut started = false;
+                let bound_state = match session.task_id.as_deref() {
+                    Some(task_id) => super::task::get(&self.global, task_id)
+                        .await?
+                        .map(|row| row.state),
+                    None => None,
+                };
+                let needs_task = watch::live_session_needs_task(
+                    session.user_stopped != 0,
+                    session.task_id.as_deref(),
+                    bound_state.as_deref(),
+                );
 
-                if session.task_id.is_none() {
-                    let selection = hdm_api_contract::YtdlpSelection {
-                        url: target.source_url.clone(),
-                        quality: None,
-                        format_id: target.format_id.clone(),
-                        title: target
-                            .title
-                            .clone()
-                            .or_else(|| session.title.clone()),
-                        uploader: None,
-                        duration_ms: None,
-                        thumbnail_url: None,
-                        provider: None,
-                        // 字段由本函数自己绑定场次与任务，不再触发「建任务自动登记直播间」。
-                        is_live: false,
-                        options: hdm_api_contract::TaskOptions {
-                            library_id: Some(target.library_id.clone()),
-                            file_name: None,
-                            file_type: None,
-                            extension: None,
-                            referer: None,
-                            user_agent: None,
-                            cookie: None,
-                        },
-                    };
+                if needs_task {
+                    if let Some(task_id) = session.task_id.as_deref() {
+                        self.abandon_interrupted_live_task(task_id).await;
+                    }
+                    let selection =
+                        match live_selection_for_target(self, &target, session.title.as_deref())
+                            .await
+                        {
+                            Ok(selection) => selection,
+                            Err(error) => {
+                                if inserted {
+                                    let _ =
+                                        watch::end_active_session(&self.global, target_id).await;
+                                }
+                                let message = error.to_string();
+                                let _ = watch::finish_check(
+                                    &self.global,
+                                    target_id,
+                                    Some(&truncate_text(&message)),
+                                )
+                                .await;
+                                return Err(anyhow::anyhow!(message));
+                            }
+                        };
                     match self
-                        .create(hdm_api_contract::CreateTaskRequest::Ytdlp(selection))
+                        .create(hdm_api_contract::CreateTaskRequest::Live(selection))
                         .await
                     {
                         Ok(dto) => {
@@ -318,12 +344,17 @@ impl CollectService {
                                 let _ = watch::end_active_session(&self.global, target_id).await;
                             }
                             let message = error.to_string();
-                            let _ = watch::finish_check(&self.global, target_id, Some(&truncate_text(&message))).await;
+                            let _ = watch::finish_check(
+                                &self.global,
+                                target_id,
+                                Some(&truncate_text(&message)),
+                            )
+                            .await;
                             return Err(anyhow::anyhow!(message));
                         }
                     }
                 } else {
-                    // 同一场直播：只刷新「最近仍在播」时间，绝不重复建任务。
+                    // 同一场仍在录或用户已停录：只刷新「最近仍在播」时间。
                     let _ = watch::touch_session(&self.global, &session.id).await;
                 }
 
@@ -355,10 +386,113 @@ impl CollectService {
             }
             LiveStatus::Unknown => {
                 let message = "无法识别直播间状态";
+                let _ = watch::set_last_live_status(
+                    &self.global,
+                    target_id,
+                    LiveStatus::Unknown.as_str(),
+                )
+                .await;
                 let _ = watch::finish_check(&self.global, target_id, Some(message)).await;
                 Err(anyhow::anyhow!(message))
             }
         }
+    }
+
+    /// 用户主动要求重新开录：清掉停录标记，收掉暂停中的旧任务，再按当前开播状态建任务。
+    pub async fn start_live_recording(&self, target_id: &str) -> anyhow::Result<LiveCheckOutcome> {
+        let target = watch::get_target(&self.global, target_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("订阅不存在: {target_id}"))?;
+        if target.kind != watch::KIND_LIVE {
+            anyhow::bail!("该订阅不是直播间类型");
+        }
+        watch::set_session_user_stopped(&self.global, target_id, false).await?;
+        if let Some(session) = watch::get_active_session(&self.global, target_id).await? {
+            if let Some(task_id) = session.task_id.as_deref() {
+                self.abandon_interrupted_live_task(task_id).await;
+            }
+        }
+        self.check_live_target(target_id).await
+    }
+
+    /// 暂停或失败的直播任务重新开始：旧拉流地址作废，重新解析后再建一条。
+    pub async fn restart_live_task(&self, task_id: &str) -> Result<(), crate::error::ApiError> {
+        let row = super::task::get(&self.global, task_id)
+            .await
+            .map_err(crate::error::ApiError::Internal)?
+            .ok_or(crate::error::ApiError::DownloadTaskNotFound)?;
+        if row.kind != hdm_api_contract::CollectKind::Live.as_str() {
+            return Err(crate::error::ApiError::InvalidRequest(
+                "只有直播任务可以重新开始录制".to_string(),
+            ));
+        }
+        if row.state != super::task::STATE_PAUSED && row.state != super::task::STATE_FAILED {
+            return Err(crate::error::ApiError::DownloadTaskState(format!(
+                "当前状态 {} 不能重新开始录制",
+                row.state
+            )));
+        }
+        self.abandon_interrupted_live_task(&row.id).await;
+        let url_key = download::stable_url_key(&row.url);
+        let target = watch::find_target_by_key(&self.global, watch::KIND_LIVE, &url_key)
+            .await
+            .map_err(crate::error::ApiError::Internal)?
+            .ok_or_else(|| {
+                crate::error::ApiError::InvalidRequest("找不到对应的直播间订阅".to_string())
+            })?;
+        let outcome = self
+            .start_live_recording(&target.id)
+            .await
+            .map_err(|error| crate::error::ApiError::InvalidRequest(error.to_string()))?;
+        if outcome.status != LiveStatus::Live {
+            return Err(crate::error::ApiError::InvalidRequest(
+                "直播间当前未开播，无法重新开始录制".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 软件重启后，把未停录的暂停直播任务重新拉起。
+    pub async fn restart_interrupted_live_tasks(&self) {
+        let rows = match super::task::list_paused_live(&self.global).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "读取中断的直播任务失败");
+                return;
+            }
+        };
+        for row in rows {
+            let session = match watch::get_active_session_by_task(&self.global, &row.id).await {
+                Ok(session) => session,
+                Err(error) => {
+                    tracing::warn!(task_id = %row.id, error = %format!("{error:#}"), "查找直播场次失败");
+                    continue;
+                }
+            };
+            if session.as_ref().is_some_and(|session| session.user_stopped != 0) {
+                continue;
+            }
+            if let Err(error) = self.restart_live_task(&row.id).await {
+                tracing::warn!(task_id = %row.id, error = %error, "重启后重新开始直播录制失败");
+            }
+        }
+    }
+
+    /// 重新开录前收掉旧的暂停/失败直播任务，避免同 URL 去重直接复用旧任务。
+    async fn abandon_interrupted_live_task(&self, task_id: &str) {
+        let Ok(Some(row)) = super::task::get(&self.global, task_id).await else {
+            return;
+        };
+        if row.kind != hdm_api_contract::CollectKind::Live.as_str() {
+            return;
+        }
+        if row.state != super::task::STATE_PAUSED && row.state != super::task::STATE_FAILED {
+            return;
+        }
+        self.cleanup_partials(&row).await;
+        let _ =
+            super::task::set_state(&self.global, task_id, super::task::STATE_CANCELLED, true).await;
+        self.drop_control(task_id);
     }
 }
 
@@ -370,6 +504,65 @@ pub struct LiveCheckOutcome {
     pub started: bool,
     /// 当前活跃场次 id（仅开播时有）。
     pub session_id: Option<String>,
+}
+
+/// 开播后解析一次直播间，把选中轨的拉流地址填进录制任务。
+async fn live_selection_for_target(
+    svc: &CollectService,
+    target: &watch::WatchTargetRow,
+    session_title: Option<&str>,
+) -> anyhow::Result<hdm_api_contract::LiveSelection> {
+    let ytdlp = svc
+        .tools()
+        .executable(ToolId::YtDlp)
+        .ok_or_else(|| anyhow::anyhow!("还缺 yt-dlp：去 设置 → 外部工具 点「下载」。"))?;
+    let headers = parse_headers(target.headers_json.as_deref());
+    let info = super::probe::run(&ytdlp, &target.source_url, &headers)
+        .await
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let format = download::pick_format(&info.formats, target.format_id.as_deref())
+        .ok_or_else(|| anyhow::anyhow!("直播间没有可录制的拉流地址"))?;
+    let stream_url = format
+        .url
+        .clone()
+        .filter(|url| !url.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("直播间没有可录制的拉流地址"))?;
+    let referer = format
+        .http_headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
+        .map(|(_, value)| value.clone())
+        .or_else(|| Some(target.source_url.clone()));
+    let user_agent = format
+        .http_headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+        .map(|(_, value)| value.clone());
+    Ok(hdm_api_contract::LiveSelection {
+        url: target.source_url.clone(),
+        stream_url,
+        protocol: format.protocol.clone(),
+        ext: format.ext.clone(),
+        format_id: Some(format.format_id.clone()),
+        format_note: format.format_note.clone(),
+        title: target
+            .title
+            .clone()
+            .or_else(|| session_title.map(str::to_string))
+            .or_else(|| Some(info.title.clone()).filter(|title| !title.trim().is_empty())),
+        uploader: info.uploader.clone(),
+        thumbnail_url: info.thumbnail_url.clone(),
+        provider: None,
+        options: hdm_api_contract::TaskOptions {
+            library_id: Some(target.library_id.clone()),
+            file_name: None,
+            file_type: Some("video".to_string()),
+            extension: format.ext.clone(),
+            referer,
+            user_agent,
+            cookie: None,
+        },
+    })
 }
 
 /// 从 JSON 数组还原请求头；坏数据当没有，不让一条脏记录拖垮调度。
@@ -428,8 +621,14 @@ mod tests {
             .await
             .expect("global connect");
         // 未配置时用兜底常量（与设置页默认值一致）。
-        assert_eq!(default_interval_seconds(&db, false).await, DEFAULT_INTERVAL_SECS);
-        assert_eq!(default_interval_seconds(&db, true).await, DEFAULT_LIVE_INTERVAL_SECS);
+        assert_eq!(
+            default_interval_seconds(&db, false).await,
+            DEFAULT_INTERVAL_SECS
+        );
+        assert_eq!(
+            default_interval_seconds(&db, true).await,
+            DEFAULT_LIVE_INTERVAL_SECS
+        );
 
         for (key, value) in [
             (PLAYLIST_INTERVAL_SETTING, "7200"),
@@ -453,6 +652,9 @@ mod tests {
             .execute(db.pool())
             .await
             .expect("update setting");
-        assert_eq!(default_interval_seconds(&db, true).await, DEFAULT_LIVE_INTERVAL_SECS);
+        assert_eq!(
+            default_interval_seconds(&db, true).await,
+            DEFAULT_LIVE_INTERVAL_SECS
+        );
     }
 }

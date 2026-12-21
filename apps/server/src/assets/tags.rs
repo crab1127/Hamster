@@ -188,11 +188,10 @@ pub async fn clear_tag_associations(
     let tag_id = id.to_string();
     let cleared = db
         .write(move |pool| async move {
-            let exists: Option<(String,)> =
-                sqlx::query_as("SELECT id FROM tags WHERE id = ?")
-                    .bind(&tag_id)
-                    .fetch_optional(&pool)
-                    .await?;
+            let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM tags WHERE id = ?")
+                .bind(&tag_id)
+                .fetch_optional(&pool)
+                .await?;
             if exists.is_none() {
                 return Ok(None);
             }
@@ -214,10 +213,7 @@ pub async fn clear_tag_associations(
 }
 
 /// 把 source 上的素材关联迁到 target，再删除 source 标签（级联清旧关联）。
-pub async fn merge_tags(
-    db: &Db,
-    request: MergeTagsRequest,
-) -> Result<MergeTagsResponse, ApiError> {
+pub async fn merge_tags(db: &Db, request: MergeTagsRequest) -> Result<MergeTagsResponse, ApiError> {
     let target_id = request.target_id.trim().to_string();
     if target_id.is_empty() {
         return Err(ApiError::InvalidFilter);
@@ -242,9 +238,7 @@ pub async fn merge_tags(
         .ok_or(ApiError::TagNotFound)?;
 
     for source_id in &source_ids {
-        get_tag(db, source_id)
-            .await?
-            .ok_or(ApiError::TagNotFound)?;
+        get_tag(db, source_id).await?.ok_or(ApiError::TagNotFound)?;
     }
 
     let merge_target = target_id.clone();
@@ -806,7 +800,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(response.deleted_sources, 2);
-        assert_eq!(response.moved, 1, "b 已有 target，dinner→target 跳过；只新增 a");
+        assert_eq!(
+            response.moved, 1,
+            "b 已有 target，dinner→target 跳过；只新增 a"
+        );
         let tags = list_tags(&fx.db).await.unwrap();
         assert_eq!(tags.len(), 1);
         assert_eq!(tags[0].name, "菜品");

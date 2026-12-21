@@ -227,7 +227,9 @@ pub async fn asset_content(
             .into_response());
     }
 
-    let range_raw = headers.get(header::RANGE).and_then(|value| value.to_str().ok());
+    let range_raw = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
     let range = match parse_range(range_raw, file_size) {
         Ok(range) => range,
         Err(RangeReject::Unsatisfiable) => return Err(ApiError::RangeNotSatisfiable),
@@ -238,9 +240,9 @@ pub async fn asset_content(
         None => (0, file_size, StatusCode::OK),
     };
 
-    let mut file = tokio::fs::File::open(&path).await.map_err(|error| {
-        anyhow::anyhow!("打开素材文件失败 {}: {error}", row.file_path)
-    })?;
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|error| anyhow::anyhow!("打开素材文件失败 {}: {error}", row.file_path))?;
     if start > 0 {
         file.seek(SeekFrom::Start(start))
             .await
@@ -250,10 +252,7 @@ pub async fn asset_content(
     let stream = ReaderStream::new(file.take(len));
     let mut response = Response::new(Body::from_stream(stream));
     let headers_out = response.headers_mut();
-    headers_out.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type),
-    );
+    headers_out.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers_out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     headers_out.insert(
         header::CONTENT_LENGTH,
@@ -378,11 +377,17 @@ mod tests {
 
     #[test]
     fn content_type_prefers_extension() {
-        assert_eq!(content_type_for(Some("mp4"), Some("text/plain")), "video/mp4");
+        assert_eq!(
+            content_type_for(Some("mp4"), Some("text/plain")),
+            "video/mp4"
+        );
         assert_eq!(content_type_for(Some("VTT"), None), "text/vtt");
         assert_eq!(content_type_for(None, Some("video/x-foo")), "video/x-foo");
         assert_eq!(content_type_for(None, None), "application/octet-stream");
-        assert_eq!(content_type_for(Some("weird"), None), "application/octet-stream");
+        assert_eq!(
+            content_type_for(Some("weird"), None),
+            "application/octet-stream"
+        );
     }
 
     #[test]

@@ -285,9 +285,11 @@ impl CompiledFilter {
         }
 
         let candidate = clean_path(path);
-        let Some((root, matcher)) = self.matchers.iter().find(|(root, _)| {
-            candidate.starts_with(root) && candidate != *root
-        }) else {
+        let Some((root, matcher)) = self
+            .matchers
+            .iter()
+            .find(|(root, _)| candidate.starts_with(root) && candidate != *root)
+        else {
             return false;
         };
 
@@ -358,10 +360,7 @@ mod tests {
     fn directory_rule_covers_subtree_but_not_prefix_twins() {
         let filter = CompiledFilter::compile("node_modules/\n", &roots(&["D:/lib"]));
         assert!(filter.is_ignored(Path::new("D:/lib/node_modules/a.png"), false));
-        assert!(filter.is_ignored(
-            Path::new("D:/lib/pkg/node_modules/deep/b.png"),
-            false
-        ));
+        assert!(filter.is_ignored(Path::new("D:/lib/pkg/node_modules/deep/b.png"), false));
         assert!(filter.is_ignored(Path::new("D:/lib/node_modules"), true));
         // `node_modules_backup` 不等于 `node_modules`
         assert!(!filter.is_ignored(Path::new("D:/lib/node_modules_backup/a.png"), false));
@@ -489,5 +488,4 @@ mod tests {
         assert!(!filter.ensure_defaults().unwrap());
         assert_eq!(filter.read(), "");
     }
-
 }

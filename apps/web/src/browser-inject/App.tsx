@@ -580,7 +580,12 @@ export function App({ label }: AppProps) {
     (entry: ProbeEntry, result: ProbeResultView) => {
       const request = probeTaskRequest(result, entry.selector, pageUrl || undefined);
       if (!request) {
-        showToast(false, translate("种子请在素材库采集页上传 .torrent 文件"));
+        showToast(
+          false,
+          result.kind === "ytdlp" && result.content.is_live && !result.content.is_playlist
+            ? translate("这条直播格式没有拉流地址，请重新解析后再录制")
+            : translate("种子请在素材库采集页上传 .torrent 文件"),
+        );
         return;
       }
       setStatus((prev) => ({

@@ -3,10 +3,7 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{
-        rejection::JsonRejection,
-        Path, State,
-    },
+    extract::{rejection::JsonRejection, Path, State},
     http::StatusCode,
     routing::{delete, get, post},
     Json, Router,
@@ -149,8 +146,14 @@ async fn patch_preferences(
         .get(model_runtime::ModelRole::EmbeddingClip.as_str())
     {
         for ctx in &libraries {
-            if let Err(error) =
-                crate::assets::embed::enqueue_embed_backfill(&ctx.db, &state.global, ctx.id(), model_id, 1000).await
+            if let Err(error) = crate::assets::embed::enqueue_embed_backfill(
+                &ctx.db,
+                &state.global,
+                ctx.id(),
+                model_id,
+                1000,
+            )
+            .await
             {
                 tracing::warn!(library = %ctx.id(), %error, "启用 CLIP 后 embed 回填失败");
             }
@@ -162,8 +165,14 @@ async fn patch_preferences(
         .get(model_runtime::ModelRole::EmbeddingText.as_str())
     {
         for ctx in &libraries {
-            if let Err(error) =
-                crate::assets::text_embed::enqueue_text_backfill(&ctx.db, &state.global, ctx.id(), model_id, 1000).await
+            if let Err(error) = crate::assets::text_embed::enqueue_text_backfill(
+                &ctx.db,
+                &state.global,
+                ctx.id(),
+                model_id,
+                1000,
+            )
+            .await
             {
                 tracing::warn!(library = %ctx.id(), %error, "启用文本模型后 embed_text 回填失败");
             }

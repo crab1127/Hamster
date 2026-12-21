@@ -508,5 +508,4 @@ mod tests {
         assert!(set.path.exists());
         assert!(fs::metadata(&set.path).unwrap().len() > 0);
     }
-
 }

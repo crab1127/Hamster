@@ -19,49 +19,39 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
-use model_runtime::ToolId;
 use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
-    CaptureKind, ClipCreateResponse, CreateClipRequest, ExportAssetsRequest, ExportAssetsResponse,
-    BoardDTO, BoardDetailDTO, CreateBoardRequest, UpdateBoardRequest,
-    ClearTagAssociationsResponse, CreateLinkRequest, CreateTagRequest,
-    CreateTextRequest, CreateWatchRootRequest, CreateWebAssetResponse,
-    MergeTagsRequest, MergeTagsResponse,
-    DuplicateListResponse, FetchSubtitleResponse, ImportUrlRequest,
-    ImportUrlResponse, ScanFilterResponse, ScanFilterWarning, ScanRequest, ScanResponse,
-    ScanStatusResponse, ScreenshotCreateResponse,
-    ScreenshotQuery, SearchIdsResponse,
-    SearchRequest, SearchResultKind, SemanticEngine, SubtitleSearchResponse,
-    SubtitleSegmentsDTO, SubtitleTrackDTO, TagDTO, ThumbnailSize, TranscribeStartResponse,
-    TranscribeStatusDTO, UpdateAssetRequest,
-    UpdateScanFilterRequest,
-    UpdateTagRequest,
-    PutVirtualFolderTreeRequest, VirtualFolderMembersRequest, VirtualFolderMembersResponse,
-    VirtualFolderTreeDTO,
-    WatchRootDTO, WatchSubfolderDTO,
-    ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_EXPORT_PATH, ASSETS_PATH, ASSET_BY_ID_PATH, ASSET_RESTORE_PATH,
-    ASSET_CONTENT_PATH, ASSET_SUBTITLES_PATH, ASSET_SUBTITLE_BY_LANG_PATH,
+    BoardDTO, BoardDetailDTO, CaptureKind, ClearTagAssociationsResponse, ClipCreateResponse,
+    CreateBoardRequest, CreateClipRequest, CreateLinkRequest, CreateTagRequest, CreateTextRequest,
+    CreateWatchRootRequest, CreateWebAssetResponse, DuplicateListResponse, ExportAssetsRequest,
+    ExportAssetsResponse, FetchSubtitleResponse, ImportUrlRequest, ImportUrlResponse,
+    MergeTagsRequest, MergeTagsResponse, PutVirtualFolderTreeRequest, ScanFilterResponse,
+    ScanFilterWarning, ScanRequest, ScanResponse, ScanStatusResponse, ScreenshotCreateResponse,
+    ScreenshotQuery, SearchIdsResponse, SearchRequest, SearchResultKind, SemanticEngine,
+    SubtitleSearchResponse, SubtitleSegmentsDTO, SubtitleTrackDTO, TagDTO, ThumbnailSize,
+    TranscribeStartResponse, TranscribeStatusDTO, UpdateAssetRequest, UpdateBoardRequest,
+    UpdateScanFilterRequest, UpdateTagRequest, VirtualFolderMembersRequest,
+    VirtualFolderMembersResponse, VirtualFolderTreeDTO, WatchRootDTO, WatchSubfolderDTO,
+    ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_EXPORT_PATH, ASSETS_PATH, ASSET_BY_ID_PATH,
+    ASSET_CLIPS_PATH, ASSET_CONTENT_PATH, ASSET_LINKS_PATH, ASSET_RESTORE_PATH,
+    ASSET_SCREENSHOTS_PATH, ASSET_SUBTITLES_PATH, ASSET_SUBTITLE_BY_LANG_PATH,
     ASSET_SUBTITLE_FETCH_PATH, ASSET_SUBTITLE_TRANSCRIBE_PATH, ASSET_TAGS_PATH,
-    ASSET_LINKS_PATH, ASSET_CLIPS_PATH, ASSET_SCREENSHOTS_PATH, ASSET_TAG_BY_ID_PATH,
-    ASSET_TEXTS_PATH, ASSET_THUMBNAIL_PATH,
-    EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH,
-    BOARDS_PATH, BOARD_BY_ID_PATH,
-    SCAN_PATH, SCAN_STATUS_PATH, SCAN_FILTER_PATH, SEARCH_IDS_PATH, SEARCH_PATH,
-    TAGS_MERGE_PATH, TAGS_PATH,
-    TAG_ASSOCIATIONS_PATH, TAG_BY_ID_PATH,
-    TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_TREE_PATH,
+    ASSET_TAG_BY_ID_PATH, ASSET_TEXTS_PATH, ASSET_THUMBNAIL_PATH, BOARDS_PATH, BOARD_BY_ID_PATH,
+    EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH, SCAN_FILTER_PATH, SCAN_PATH, SCAN_STATUS_PATH,
+    SEARCH_IDS_PATH, SEARCH_PATH, TAGS_MERGE_PATH, TAGS_PATH, TAG_ASSOCIATIONS_PATH,
+    TAG_BY_ID_PATH, TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_TREE_PATH,
     VIRTUAL_FOLDER_MEMBERS_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH,
     WATCH_ROOT_SUBFOLDERS_PATH,
 };
+use model_runtime::ToolId;
 use serde::Deserialize;
 use tokio_stream::{wrappers::errors::BroadcastStreamRecvError, wrappers::BroadcastStream};
 
 use crate::{
     assets::{
-        batch, board, db,
-        dto::load_asset_dtos,
-        analysis, asr, content, duplicate, export, import, scan_filter, scanner, screenshot, search,
-        subtitle, tags, tasks, text_embed, thumbnail, trash, virtual_folder, watcher, web,
+        analysis, asr, batch, board, content, db, dto::load_asset_dtos, duplicate, export, import,
+        scan_filter, scanner, screenshot, search, subtitle, tags, tasks, text_embed, thumbnail,
+        trash, virtual_folder, watcher, web,
     },
     error::ApiError,
     AppState, LibState,
@@ -160,9 +150,7 @@ pub fn router() -> Router<AppState> {
         // 请求体是原始 PNG：axum 默认 2MB 上限会先把整页截图 413 掉，这里单独放宽。
         .route(
             ASSET_SCREENSHOTS_PATH,
-            post(create_screenshot).layer(DefaultBodyLimit::max(
-                screenshot::MAX_SCREENSHOT_BYTES,
-            )),
+            post(create_screenshot).layer(DefaultBodyLimit::max(screenshot::MAX_SCREENSHOT_BYTES)),
         )
 }
 
@@ -175,7 +163,14 @@ async fn import_url(
     payload: Result<Json<ImportUrlRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ImportUrlResponse>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
-    let response = import::import_url(&state.db, &state.global, &state.library.id, &state.config, request).await?;
+    let response = import::import_url(
+        &state.db,
+        &state.global,
+        &state.library.id,
+        &state.config,
+        request,
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
 
@@ -211,10 +206,7 @@ async fn scan_status(
 }
 
 /// 取消是幂等的：扫描已经结束也返回 204。
-async fn cancel_scan(
-    state: LibState,
-    Path(scan_id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn cancel_scan(state: LibState, Path(scan_id): Path<String>) -> Result<StatusCode, ApiError> {
     state.scans.cancel(&scan_id).ok_or(ApiError::ScanNotFound)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -255,15 +247,12 @@ async fn put_scan_filter(
     let Json(request) = payload.map_err(invalid_json)?;
     let warnings = validate_rules(&request.content);
 
-    state
-        .scan_filter
-        .write(&request.content)
-        .map_err(|error| {
-            ApiError::Internal(anyhow::anyhow!(
-                "写入导入过滤规则失败 {}: {error}",
-                state.scan_filter.path().display()
-            ))
-        })?;
+    state.scan_filter.write(&request.content).map_err(|error| {
+        ApiError::Internal(anyhow::anyhow!(
+            "写入导入过滤规则失败 {}: {error}",
+            state.scan_filter.path().display()
+        ))
+    })?;
 
     if let Err(error) = state.watch.restart().await {
         // 规则已落盘，只是监控侧要等下次重启才生效，不该让保存失败。
@@ -302,10 +291,7 @@ async fn list_assets(
     ))
 }
 
-async fn asset_detail(
-    state: LibState,
-    Path(id): Path<String>,
-) -> Result<Json<AssetDTO>, ApiError> {
+async fn asset_detail(state: LibState, Path(id): Path<String>) -> Result<Json<AssetDTO>, ApiError> {
     let row = db::get_asset(&state.db, &id)
         .await?
         .ok_or(ApiError::AssetNotFound)?;
@@ -330,7 +316,14 @@ async fn update_asset(
     if let Some(raw) = description {
         // 清空要清向量（即使模型已停用，旧行也是脏的）；写入只在启用时入队。
         if raw.trim().is_empty() || state.text.is_enabled() {
-            text_embed::sync_after_description_change(&state.db, &state.global, &state.library.id, &id, Some(raw.as_str())).await;
+            text_embed::sync_after_description_change(
+                &state.db,
+                &state.global,
+                &state.library.id,
+                &id,
+                Some(raw.as_str()),
+            )
+            .await;
         }
     }
 
@@ -350,7 +343,14 @@ async fn delete_asset(
     query: Result<Query<DeleteAssetQuery>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
-    db::delete_asset(&state.db, &state.global, &state.library.id, &id, query.delete_file).await?;
+    db::delete_asset(
+        &state.db,
+        &state.global,
+        &state.library.id,
+        &id,
+        query.delete_file,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -401,10 +401,13 @@ async fn fetch_asset_subtitles(
     let Some(url) = asset.source_url.clone() else {
         return Err(ApiError::NoSourceUrl);
     };
-    let executable = state.tools.executable(ToolId::YtDlp).ok_or(ApiError::ToolNotReady {
-        tool: "yt-dlp".to_string(),
-        hint: "去 设置 → 外部工具 点「下载」。".to_string(),
-    })?;
+    let executable = state
+        .tools
+        .executable(ToolId::YtDlp)
+        .ok_or(ApiError::ToolNotReady {
+            tool: "yt-dlp".to_string(),
+            hint: "去 设置 → 外部工具 点「下载」。".to_string(),
+        })?;
 
     let ffmpeg_dir = state.tools.ffmpeg_dir();
     let subtitles_dir = state.config.subtitles_dir();
@@ -550,7 +553,14 @@ async fn transcribe_asset_subtitles(
     }
 
     let tracks = subtitle::list_tracks(&state.db, &id).await?;
-    analysis::enqueue_job(&state.global, &state.library.id, &id, analysis::JOB_TRANSCRIBE, 6).await?;
+    analysis::enqueue_job(
+        &state.global,
+        &state.library.id,
+        &id,
+        analysis::JOB_TRANSCRIBE,
+        6,
+    )
+    .await?;
 
     Ok(Json(TranscribeStartResponse {
         status: "queued".to_string(),
@@ -578,7 +588,9 @@ async fn restore_asset(
     state: LibState,
     Path(id): Path<String>,
 ) -> Result<Json<AssetDTO>, ApiError> {
-    Ok(Json(trash::restore_asset(&state.db, &state.global, &state.library.id, &id).await?))
+    Ok(Json(
+        trash::restore_asset(&state.db, &state.global, &state.library.id, &id).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -609,7 +621,14 @@ async fn purge_trash_item(
     query: Result<Query<TrashPurgeQuery>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
-    trash::purge_asset(&state.db, &state.global, &state.library.id, &id, query.delete_file).await?;
+    trash::purge_asset(
+        &state.db,
+        &state.global,
+        &state.library.id,
+        &id,
+        query.delete_file,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -620,10 +639,7 @@ struct EmptyTrashBody {
 }
 
 /// `POST /api/trash/empty`：清空回收站。空 body 视为不删磁盘文件。
-async fn empty_trash(
-    state: LibState,
-    body: Bytes,
-) -> Result<Json<serde_json::Value>, ApiError> {
+async fn empty_trash(state: LibState, body: Bytes) -> Result<Json<serde_json::Value>, ApiError> {
     let delete_file = if body.is_empty() {
         false
     } else {
@@ -631,7 +647,8 @@ async fn empty_trash(
             .map_err(|error| ApiError::InvalidRequest(error.to_string()))?
             .delete_file
     };
-    let purged = trash::empty_trash(&state.db, &state.global, &state.library.id, delete_file).await?;
+    let purged =
+        trash::empty_trash(&state.db, &state.global, &state.library.id, delete_file).await?;
     Ok(Json(serde_json::json!({ "purged": purged })))
 }
 
@@ -737,10 +754,7 @@ async fn update_tag(
     Ok(Json(tags::update_tag(&state.db, &id, request).await?))
 }
 
-async fn delete_tag(
-    state: LibState,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn delete_tag(state: LibState, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     tags::delete_tag(&state.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -816,10 +830,7 @@ async fn update_board(
     Ok(Json(board::update_board(&state.db, &id, request).await?))
 }
 
-async fn delete_board(
-    state: LibState,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn delete_board(state: LibState, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     board::delete_board(&state.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -883,9 +894,7 @@ async fn search_asset_ids(
 // ============ 监控目录 ============
 
 /// `GET /api/watch-roots`：按创建时间排序，前端直接展示。
-async fn list_watch_roots(
-    state: LibState,
-) -> Result<Json<Vec<WatchRootDTO>>, ApiError> {
+async fn list_watch_roots(state: LibState) -> Result<Json<Vec<WatchRootDTO>>, ApiError> {
     Ok(Json(watcher::list_roots(&state.db).await?))
 }
 
@@ -928,9 +937,7 @@ async fn list_watch_subfolders(
 
 // ============ 虚拟文件夹 ============
 
-async fn list_virtual_folder_tree(
-    state: LibState,
-) -> Result<Json<VirtualFolderTreeDTO>, ApiError> {
+async fn list_virtual_folder_tree(state: LibState) -> Result<Json<VirtualFolderTreeDTO>, ApiError> {
     Ok(Json(virtual_folder::list_tree(&state.db).await?))
 }
 

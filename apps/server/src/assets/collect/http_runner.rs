@@ -23,7 +23,8 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     };
     let task_dir = svc.aria2_task_dir_for(&lib, &row.id);
     if let Err(error) = tokio::fs::create_dir_all(&task_dir).await {
-        svc.fail(&row.id, &format!("创建下载目录失败: {error}")).await;
+        svc.fail(&row.id, &format!("创建下载目录失败: {error}"))
+            .await;
         return;
     }
 
@@ -94,10 +95,7 @@ async fn fetch_to_file(
             request = request.header(reqwest::header::REFERER, "https://www.bilibili.com/");
         }
 
-        let response = request
-            .send()
-            .await
-            .map_err(|e| format!("请求失败: {e}"))?;
+        let response = request.send().await.map_err(|e| format!("请求失败: {e}"))?;
         if response.status().is_redirection() {
             if redirects >= 5 {
                 return Err("重定向次数过多".to_string());

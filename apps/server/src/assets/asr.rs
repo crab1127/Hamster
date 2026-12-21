@@ -83,10 +83,7 @@ impl AsrUnavailable {
 
 impl AsrEngine {
     /// 每次转写都重新解析：设置页装完立刻生效，不用重启（同 D-060 的工具解析约定）。
-    pub fn resolve(
-        tools: &ToolManager,
-        models: &ModelManager,
-    ) -> Result<Self, AsrUnavailable> {
+    pub fn resolve(tools: &ToolManager, models: &ModelManager) -> Result<Self, AsrUnavailable> {
         let whisper = tools
             .executable(ToolId::Whisper)
             .ok_or(AsrUnavailable::NoTool)?;
@@ -401,17 +398,26 @@ mod tests {
 
         let quiet = dir.join("quiet.wav");
         write_wav(&quiet, &vec![12i16; 1600], true);
-        assert!(wav_is_silent_sync(&quiet).unwrap(), "底噪 + 额外 chunk 仍应判静音");
+        assert!(
+            wav_is_silent_sync(&quiet).unwrap(),
+            "底噪 + 额外 chunk 仍应判静音"
+        );
 
         let loud = dir.join("loud.wav");
         let mut samples = vec![0i16; 1600];
         samples[100] = 8000;
         write_wav(&loud, &samples, true);
-        assert!(!wav_is_silent_sync(&loud).unwrap(), "有一个明显采样就不能判静音");
+        assert!(
+            !wav_is_silent_sync(&loud).unwrap(),
+            "有一个明显采样就不能判静音"
+        );
 
         let not_wav = dir.join("not.wav");
         std::fs::write(&not_wav, b"garbage").unwrap();
-        assert!(!wav_is_silent_sync(&not_wav).unwrap(), "非 WAV 不能误判静音");
+        assert!(
+            !wav_is_silent_sync(&not_wav).unwrap(),
+            "非 WAV 不能误判静音"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

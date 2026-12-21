@@ -20,6 +20,8 @@ pub const ENGINE_GALLERYDL: &str = "gallerydl";
 pub const ENGINE_HTTP: &str = "http";
 /// 截图任务：PNG 已由建任务时落盘，runner 只需入库。
 pub const ENGINE_SCREENSHOT: &str = "screenshot";
+/// 直播录制：ffmpeg 按 probe 带回的拉流地址拷流。
+pub const ENGINE_FFMPEG: &str = "ffmpeg";
 
 /// 种子任务存放在任务目录里的文件名（相对 `downloads/{task_id}/`）。
 pub const TORRENT_SOURCE_NAME: &str = "source.torrent";
@@ -71,6 +73,10 @@ pub struct TaskRow {
     pub select_files: Option<String>,
     /// 截图任务：`page` / `region`。
     pub shot_kind: Option<String>,
+    /// 直播拉流地址（probe 带回，0010 migration）。
+    pub stream_url: Option<String>,
+    /// 直播拉流协议：`https` / `m3u8`。
+    pub stream_protocol: Option<String>,
     pub state: String,
     pub progress: f64,
     pub bytes_downloaded: i64,
@@ -115,6 +121,8 @@ pub struct NewTask {
     pub source_path: Option<String>,
     pub select_files: Option<String>,
     pub shot_kind: Option<String>,
+    pub stream_url: Option<String>,
+    pub stream_protocol: Option<String>,
 }
 
 pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
@@ -125,9 +133,9 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
                  (id, library_id, kind, source, provider, video_id, url, url_key, referer,
                   user_agent, cookie, title, uploader, duration_ms, thumbnail_url, quality, format_id,
                   engine, file_name, file_type, extension, source_path, select_files, shot_kind,
-                  resolver_id, quality_id, resolver_options_json,
+                  resolver_id, quality_id, resolver_options_json, stream_url, stream_protocol,
                   state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         )
         .bind(&task.id)
         .bind(&task.library_id)
@@ -156,6 +164,8 @@ pub async fn insert(db: &Db, task: NewTask) -> anyhow::Result<TaskRow> {
         .bind(&task.resolver_id)
         .bind(&task.quality_id)
         .bind(&task.resolver_options_json)
+        .bind(&task.stream_url)
+        .bind(&task.stream_protocol)
         .bind(&now)
         .bind(&now)
         .execute(&pool)
@@ -216,6 +226,16 @@ pub async fn list(db: &Db, limit: i64) -> anyhow::Result<Vec<TaskRow>> {
         "SELECT * FROM download_tasks ORDER BY created_at DESC LIMIT ?",
     )
     .bind(limit)
+    .fetch_all(db.pool())
+    .await?;
+    Ok(rows)
+}
+
+/// 启动恢复后仍停在暂停的直播任务。
+pub async fn list_paused_live(db: &Db) -> anyhow::Result<Vec<TaskRow>> {
+    let rows = sqlx::query_as::<_, TaskRow>(
+        "SELECT * FROM download_tasks WHERE kind = 'live' AND state = 'paused'",
+    )
     .fetch_all(db.pool())
     .await?;
     Ok(rows)
@@ -286,7 +306,10 @@ pub async fn claim_next_queued(db: &Db) -> anyhow::Result<Option<TaskRow>> {
 pub async fn set_state(db: &Db, id: &str, state: &str, clear_error: bool) -> anyhow::Result<()> {
     let id = id.to_string();
     let state = state.to_string();
-    let finished = matches!(state.as_str(), STATE_COMPLETED | STATE_FAILED | STATE_CANCELLED);
+    let finished = matches!(
+        state.as_str(),
+        STATE_COMPLETED | STATE_FAILED | STATE_CANCELLED
+    );
     let clear_cookie = matches!(state.as_str(), STATE_COMPLETED | STATE_CANCELLED);
     db.write(move |pool| async move {
         let now = now_rfc3339();
@@ -306,9 +329,7 @@ pub async fn set_state(db: &Db, id: &str, state: &str, clear_error: bool) -> any
                  SET state = ?, updated_at = ?, finished_at = ?
                  WHERE id = ?"
             }
-            (false, false) => {
-                "UPDATE download_tasks SET state = ?, updated_at = ? WHERE id = ?"
-            }
+            (false, false) => "UPDATE download_tasks SET state = ?, updated_at = ? WHERE id = ?",
         };
 
         let mut query = sqlx::query(sql).bind(&state).bind(&now);
@@ -382,11 +403,34 @@ pub async fn complete(
     .await
 }
 
+/// 批量落直播已录时长。只升不降，避免进度回写把已录时长盖掉。
+pub async fn save_durations(db: &Db, updates: Vec<(String, i64)>) -> anyhow::Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    db.write(move |pool| async move {
+        let now = now_rfc3339();
+        let mut tx = pool.begin().await?;
+        for (id, duration_ms) in updates {
+            sqlx::query(
+                "UPDATE download_tasks
+                 SET duration_ms = MAX(COALESCE(duration_ms, 0), ?), updated_at = ?
+                 WHERE id = ?",
+            )
+            .bind(duration_ms)
+            .bind(&now)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    })
+    .await
+}
+
 /// 批量落进度。用一条事务包住，避免每个任务一次写事务。
-pub async fn save_progress(
-    db: &Db,
-    updates: Vec<(String, f64, i64, i64)>,
-) -> anyhow::Result<()> {
+pub async fn save_progress(db: &Db, updates: Vec<(String, f64, i64, i64)>) -> anyhow::Result<()> {
     if updates.is_empty() {
         return Ok(());
     }
@@ -453,7 +497,10 @@ pub async fn remove(db: &Db, id: &str) -> anyhow::Result<bool> {
 /// 优先级：用户指定 `file_name` > `title` > URL basename；
 /// 后缀以 `extension` 为准，缺省时沿用名字里已有的后缀或从 URL 推断。
 pub fn output_name(row: &TaskRow) -> String {
-    let title = row.title.as_deref().filter(|title| !title.trim().is_empty());
+    let title = row
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty());
     let mut name = match row
         .file_name
         .as_deref()
@@ -580,6 +627,8 @@ mod tests {
             source_path: None,
             select_files: None,
             shot_kind: None,
+            stream_url: None,
+            stream_protocol: None,
             state: STATE_QUEUED.into(),
             progress: 0.0,
             bytes_downloaded: 0,
@@ -604,7 +653,11 @@ mod tests {
         assert_eq!(output_name(&task), "我的视频.pdf");
 
         task.file_name = Some("自定义 名字".into());
-        assert_eq!(output_name(&task), "自定义 名字.pdf", "缺后缀时沿用 URL 后缀");
+        assert_eq!(
+            output_name(&task),
+            "自定义 名字.pdf",
+            "缺后缀时沿用 URL 后缀"
+        );
 
         task.extension = Some(".MP4".into());
         assert_eq!(output_name(&task), "自定义 名字.mp4", "显式后缀覆盖");
@@ -661,6 +714,8 @@ mod tests {
             source_path: None,
             select_files: None,
             shot_kind: None,
+            stream_url: None,
+            stream_protocol: None,
         }
     }
 
@@ -766,11 +821,17 @@ mod tests {
         let first = claim_next_queued(&db).await.expect("claim").expect("task");
         assert_eq!(first.id, high_task.id, "高优先级订阅的任务先领取");
         let second = claim_next_queued(&db).await.expect("claim").expect("task");
-        assert_eq!(second.id, manual.id, "无订阅任务按 0，比普通订阅任务创建更早则先领");
+        assert_eq!(
+            second.id, manual.id,
+            "无订阅任务按 0，比普通订阅任务创建更早则先领"
+        );
         let third = claim_next_queued(&db).await.expect("claim").expect("task");
         assert_eq!(third.id, normal_task.id);
         let fourth = claim_next_queued(&db).await.expect("claim").expect("task");
-        assert_eq!(fourth.id, disabled_task.id, "禁用订阅按 0 处理且最后创建，排在最后");
+        assert_eq!(
+            fourth.id, disabled_task.id,
+            "禁用订阅按 0 处理且最后创建，排在最后"
+        );
         assert!(claim_next_queued(&db).await.expect("claim").is_none());
     }
 }

@@ -52,7 +52,10 @@ impl ClipService {
     /// 当前启用的 embedding_clip model_id。
     pub fn enabled_model_id(&self) -> anyhow::Result<Option<String>> {
         let prefs = self.models.preferences()?;
-        Ok(prefs.enabled.get(ModelRole::EmbeddingClip.as_str()).cloned())
+        Ok(prefs
+            .enabled
+            .get(ModelRole::EmbeddingClip.as_str())
+            .cloned())
     }
 
     pub fn is_clip_enabled(&self) -> bool {
@@ -181,12 +184,11 @@ pub async fn load_embeddings_for_model(
     db: &Db,
     model_id: &str,
 ) -> anyhow::Result<Vec<(String, Vec<f32>)>> {
-    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
-        "SELECT asset_id, embedding FROM asset_embeddings WHERE model_id = ?",
-    )
-    .bind(model_id)
-    .fetch_all(db.pool())
-    .await?;
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT asset_id, embedding FROM asset_embeddings WHERE model_id = ?")
+            .bind(model_id)
+            .fetch_all(db.pool())
+            .await?;
 
     let mut out = Vec::with_capacity(rows.len());
     for (id, blob) in rows {
@@ -358,11 +360,7 @@ pub fn rank_by_query(
     exclude: Option<&str>,
 ) -> Vec<(String, f32)> {
     let filtered: Vec<(String, Vec<f32>)> = match exclude {
-        Some(id) => items
-            .iter()
-            .filter(|(aid, _)| aid != id)
-            .cloned()
-            .collect(),
+        Some(id) => items.iter().filter(|(aid, _)| aid != id).cloned().collect(),
         None => items.to_vec(),
     };
     top_k(query, &filtered, k)
@@ -381,7 +379,11 @@ mod tests {
         // 刚用过：不回收。
         assert!(!should_evict(Some(now), now, ttl));
         // 还差 1ms：不回收。
-        assert!(!should_evict(Some(now - ttl + Duration::from_millis(1)), now, ttl));
+        assert!(!should_evict(
+            Some(now - ttl + Duration::from_millis(1)),
+            now,
+            ttl
+        ));
         // 刚好到阈值：回收。
         assert!(should_evict(Some(now - ttl), now, ttl));
         // 超时更久：回收。
@@ -443,7 +445,14 @@ mod tests {
         let fx = fixture().await;
         insert_image(&fx.library, "a").await;
         // CLIP 未装时的历史任务：done + skipped，不该把素材永久钉死在“已处理”。
-        insert_job(&fx.global, &fx.library_id, "a", "done", "{\"skipped\":\"clip_disabled\"}").await;
+        insert_job(
+            &fx.global,
+            &fx.library_id,
+            "a",
+            "done",
+            "{\"skipped\":\"clip_disabled\"}",
+        )
+        .await;
 
         assert_eq!(
             enqueue_embed_backfill(&fx.library, &fx.global, &fx.library_id, "clip", 100)

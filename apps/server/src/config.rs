@@ -435,7 +435,10 @@ mod tests {
             Some(config.app_dir().as_path()),
             "全局库应落在 app_dir"
         );
-        assert_eq!(config.global_db_path().file_name().unwrap(), "mediaforge.db");
+        assert_eq!(
+            config.global_db_path().file_name().unwrap(),
+            "mediaforge.db"
+        );
 
         let library = config.for_library("/libs/a");
         assert_eq!(
@@ -453,7 +456,10 @@ mod tests {
             ffmpeg_path: Some(PathBuf::from("/opt/ffmpeg")),
             ..ServerConfig::default()
         };
-        assert_eq!(config.ffmpeg_path.as_deref(), Some(std::path::Path::new("/opt/ffmpeg")));
+        assert_eq!(
+            config.ffmpeg_path.as_deref(),
+            Some(std::path::Path::new("/opt/ffmpeg"))
+        );
     }
 
     #[test]

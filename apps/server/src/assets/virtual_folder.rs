@@ -70,15 +70,13 @@ fn parse_doc(raw: &str) -> Result<VirtualFolderTreeDoc, ApiError> {
     if raw.trim().is_empty() {
         return Ok(VirtualFolderTreeDoc::default());
     }
-    serde_json::from_str(raw).map_err(|e| {
-        ApiError::Internal(anyhow::anyhow!("虚拟文件夹树 JSON 损坏: {e}"))
-    })
+    serde_json::from_str(raw)
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("虚拟文件夹树 JSON 损坏: {e}")))
 }
 
 fn serialize_doc(doc: &VirtualFolderTreeDoc) -> Result<String, ApiError> {
-    serde_json::to_string(doc).map_err(|e| {
-        ApiError::Internal(anyhow::anyhow!("序列化虚拟文件夹树失败: {e}"))
-    })
+    serde_json::to_string(doc)
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("序列化虚拟文件夹树失败: {e}")))
 }
 
 async fn load_doc(db: &Db) -> Result<(VirtualFolderTreeDoc, String), ApiError> {
@@ -100,8 +98,11 @@ async fn load_doc(db: &Db) -> Result<(VirtualFolderTreeDoc, String), ApiError> {
 /// 未知 parent 视作根；`guard` 防环（正常数据由 move 的环检测保证，这里只做防御）。
 pub(crate) async fn folder_paths(db: &Db) -> Result<HashMap<String, Vec<String>>, ApiError> {
     let (doc, _) = load_doc(db).await?;
-    let by_id: HashMap<&str, &StoredFolderNode> =
-        doc.nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let by_id: HashMap<&str, &StoredFolderNode> = doc
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
     let mut result = HashMap::with_capacity(doc.nodes.len());
     for node in &doc.nodes {
         let mut path = Vec::new();
@@ -151,13 +152,12 @@ async fn save_doc(db: &Db, doc: &VirtualFolderTreeDoc, updated_at: &str) -> Resu
     let bind_content = content.clone();
     let bind_updated = updated_at.to_string();
     db.write(move |pool| async move {
-        let result = sqlx::query(
-            "UPDATE virtual_folder_tree SET content = ?, updated_at = ? WHERE id = 1",
-        )
-        .bind(&bind_content)
-        .bind(&bind_updated)
-        .execute(&pool)
-        .await?;
+        let result =
+            sqlx::query("UPDATE virtual_folder_tree SET content = ?, updated_at = ? WHERE id = 1")
+                .bind(&bind_content)
+                .bind(&bind_updated)
+                .execute(&pool)
+                .await?;
         if result.rows_affected() == 0 {
             anyhow::bail!("virtual_folder_tree 单例行缺失");
         }
@@ -210,7 +210,11 @@ fn sibling_name_taken(
 }
 
 /// 防止把节点挂到自己的子孙下。
-fn would_create_cycle(doc: &VirtualFolderTreeDoc, id: &str, new_parent: &str) -> Result<bool, ApiError> {
+fn would_create_cycle(
+    doc: &VirtualFolderTreeDoc,
+    id: &str,
+    new_parent: &str,
+) -> Result<bool, ApiError> {
     if id == new_parent {
         return Ok(true);
     }
@@ -219,7 +223,9 @@ fn would_create_cycle(doc: &VirtualFolderTreeDoc, id: &str, new_parent: &str) ->
     while let Some(cursor) = current {
         guard += 1;
         if guard > 10_000 {
-            return Err(ApiError::Internal(anyhow::anyhow!("虚拟文件夹树过深或成环")));
+            return Err(ApiError::Internal(anyhow::anyhow!(
+                "虚拟文件夹树过深或成环"
+            )));
         }
         if cursor == id {
             return Ok(true);
@@ -379,14 +385,7 @@ pub async fn put_tree(
     let now = now_rfc3339();
     let mut nodes = Vec::new();
     let mut seen = HashSet::new();
-    flatten_incoming_tree(
-        &request.tree,
-        None,
-        &existing,
-        &now,
-        &mut nodes,
-        &mut seen,
-    )?;
+    flatten_incoming_tree(&request.tree, None, &existing, &now, &mut nodes, &mut seen)?;
 
     // 防御：扁平结果里 parent 必须存在（根除外）。
     for node in &nodes {
@@ -681,9 +680,8 @@ pub async fn add_members(
 
     let mut existing = HashSet::new();
     {
-        let mut qb = sqlx::QueryBuilder::new(
-            "SELECT id FROM assets WHERE deleted_at IS NULL AND id IN (",
-        );
+        let mut qb =
+            sqlx::QueryBuilder::new("SELECT id FROM assets WHERE deleted_at IS NULL AND id IN (");
         let mut separated = qb.separated(", ");
         for id in &ids {
             separated.push_bind(id.clone());
@@ -746,9 +744,8 @@ pub async fn remove_members(
     let folder_id = folder_id.to_string();
     let affected = db
         .write(move |pool| async move {
-            let mut qb = sqlx::QueryBuilder::new(
-                "DELETE FROM asset_folder_members WHERE folder_id = ",
-            );
+            let mut qb =
+                sqlx::QueryBuilder::new("DELETE FROM asset_folder_members WHERE folder_id = ");
             qb.push_bind(&folder_id);
             qb.push(" AND asset_id IN (");
             let mut separated = qb.separated(", ");
@@ -880,7 +877,10 @@ impl MirrorBuilder {
 
         let mut groups: HashMap<Option<String>, Vec<usize>> = HashMap::new();
         for (index, node) in self.pending.iter().enumerate() {
-            groups.entry(node.parent_id.clone()).or_default().push(index);
+            groups
+                .entry(node.parent_id.clone())
+                .or_default()
+                .push(index);
         }
 
         for (parent, mut indexes) in groups {
@@ -1059,7 +1059,10 @@ mod tests {
         let names = |tree: Vec<VirtualFolderNodeDTO>| -> Vec<String> {
             tree.into_iter().map(|node| node.name).collect()
         };
-        assert_eq!(names(list_tree(&db).await.unwrap().tree), vec!["a", "b", "c"]);
+        assert_eq!(
+            names(list_tree(&db).await.unwrap().tree),
+            vec!["a", "b", "c"]
+        );
 
         // 把 c 拖到最前。
         move_folder(
@@ -1211,7 +1214,10 @@ mod tests {
         let doc: VirtualFolderTreeDoc = serde_json::from_str(&content).unwrap();
         assert_eq!(doc.nodes.len(), 2);
         assert!(doc.nodes.iter().any(|n| n.parent_id.is_none()));
-        assert!(doc.nodes.iter().any(|n| n.parent_id.as_deref() == Some(root.id.as_str())));
+        assert!(doc
+            .nodes
+            .iter()
+            .any(|n| n.parent_id.as_deref() == Some(root.id.as_str())));
     }
 
     /// 镜像：已有同名夹复用，不另造一个；不足的层级补齐并挂上成员。

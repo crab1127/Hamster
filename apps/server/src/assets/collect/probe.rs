@@ -199,8 +199,8 @@ pub fn to_content(info: &ProbeInfo, url: &str, elapsed_ms: u64, cached: bool) ->
         .iter()
         .map(|format| ProbeFormatDTO {
             format_id: format.format_id.clone(),
-            // 纯视频轨在这里补上 `+ba`，前端原样透传给下载接口。
-            selector: format.selector(),
+            // 纯视频轨在这里补上 `+ba`，前端原样透传给下载接口。直播轨不加。
+            selector: format.selector_for(info.is_live),
             ext: format.ext.clone(),
             height: format.height,
             fps: format.fps,
@@ -208,7 +208,15 @@ pub fn to_content(info: &ProbeInfo, url: &str, elapsed_ms: u64, cached: bool) ->
             acodec: format.acodec.clone(),
             filesize: format.filesize,
             protocol: format.protocol.clone(),
-            label: format.label(),
+            label: format.label_for(info.is_live),
+            url: format.url.clone(),
+            format_note: format.format_note.clone(),
+            audio_ext: format.audio_ext.clone(),
+            http_headers: if format.http_headers.is_empty() {
+                None
+            } else {
+                Some(format.http_headers.iter().cloned().collect())
+            },
         })
         .collect();
 
@@ -294,6 +302,7 @@ mod tests {
             acodec: Some(acodec.to_string()),
             filesize: None,
             protocol: Some("https".to_string()),
+            ..Default::default()
         }
     }
 
@@ -309,12 +318,18 @@ mod tests {
 
     #[test]
     fn direct_file_ext_routes_to_aria2() {
-        assert!(looks_like_direct_file("https://cdn.example.com/a/file.PDF?x=1"));
+        assert!(looks_like_direct_file(
+            "https://cdn.example.com/a/file.PDF?x=1"
+        ));
         assert!(looks_like_direct_file("https://cdn.example.com/v/clip.mp4"));
         assert!(looks_like_direct_file("https://cdn.example.com/pkg.zip"));
         assert!(looks_like_direct_file("https://cdn.example.com/pic/a.jpg"));
-        assert!(!looks_like_direct_file("https://www.bilibili.com/video/BV1xx"));
-        assert!(!looks_like_direct_file("https://example.com/page?file=a.pdf"));
+        assert!(!looks_like_direct_file(
+            "https://www.bilibili.com/video/BV1xx"
+        ));
+        assert!(!looks_like_direct_file(
+            "https://example.com/page?file=a.pdf"
+        ));
     }
 
     #[test]

@@ -14,9 +14,7 @@
 use std::collections::HashMap;
 
 use axum::{extract::State, routing::get, Json, Router};
-use hdm_api_contract::{
-    AppSettingsDTO, UpdateSettingsRequest, SETTINGS_PATH,
-};
+use hdm_api_contract::{AppSettingsDTO, UpdateSettingsRequest, SETTINGS_PATH};
 use sqlx::Row;
 
 use crate::{error::ApiError, utils::now_rfc3339, AppState};
@@ -242,8 +240,7 @@ async fn load_overrides(state: &AppState) -> anyhow::Result<HashMap<String, Stri
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .route(SETTINGS_PATH, get(get_settings).patch(update_settings))
+    Router::new().route(SETTINGS_PATH, get(get_settings).patch(update_settings))
 }
 
 /// `GET /api/settings`：返回全部已知 key 的「当前生效值」（默认值 + 覆盖）。
@@ -300,7 +297,9 @@ async fn update_settings(
         .filter(|(key, _)| key.starts_with("analysis."))
         .map(|(key, raw)| {
             let value = if raw.is_empty() {
-                find_definition(key).expect("注册表已包含该 key").default_value
+                find_definition(key)
+                    .expect("注册表已包含该 key")
+                    .default_value
             } else {
                 raw.as_str()
             };
@@ -378,8 +377,8 @@ mod tests {
         let global = Db::connect_global(&dir.path().join("global.db"))
             .await
             .expect("global connect");
-        let models = crate::local_models::open_manager(&dir.path().join("models"))
-            .expect("models manager");
+        let models =
+            crate::local_models::open_manager(&dir.path().join("models")).expect("models manager");
         let state = AppState::new(ServerConfig::default(), global, models);
         (state, dir)
     }
@@ -429,7 +428,10 @@ mod tests {
         // 关掉缩略图 + 调整 embed 并发，PATCH 后运行时应立刻生效。
         let patch = UpdateSettingsRequest {
             values: HashMap::from([
-                ("analysis.thumbnail_enabled".to_string(), "false".to_string()),
+                (
+                    "analysis.thumbnail_enabled".to_string(),
+                    "false".to_string(),
+                ),
                 ("analysis.max_embed".to_string(), "3".to_string()),
             ]),
         };
@@ -445,10 +447,7 @@ mod tests {
             .job_enabled(crate::assets::analysis::JOB_HASH_FULL));
         // 空串恢复默认：开关回 true。
         let restore = UpdateSettingsRequest {
-            values: HashMap::from([(
-                "analysis.thumbnail_enabled".to_string(),
-                String::new(),
-            )]),
+            values: HashMap::from([("analysis.thumbnail_enabled".to_string(), String::new())]),
         };
         update_settings(State(state.clone()), Json(restore))
             .await
@@ -491,7 +490,10 @@ mod tests {
                 values: HashMap::from([(key.to_string(), bad.to_string())]),
             };
             let result = update_settings(State(state.clone()), Json(patch)).await;
-            assert!(matches!(result, Err(ApiError::InvalidSetting(_))), "{key}={bad}");
+            assert!(
+                matches!(result, Err(ApiError::InvalidSetting(_))),
+                "{key}={bad}"
+            );
         }
     }
 
@@ -608,16 +610,18 @@ mod tests {
     #[test]
     fn view_and_sort_value_domains_match_frontend() {
         let find = |key: &str| find_definition(key).expect("key exists");
-        assert_eq!(
-            find("ui.assets_default_view").default_value,
-            "grid"
-        );
+        assert_eq!(find("ui.assets_default_view").default_value, "grid");
         for view in ["grid", "list", "justified", "masonry"] {
             assert!(find("ui.assets_default_view").kind.validate(view), "{view}");
         }
         assert!(!find("ui.assets_default_view").kind.validate("fluid"));
-        assert_eq!(find("ui.assets_default_sort").default_value, "created_at:desc");
-        assert!(find("ui.assets_default_sort").kind.validate("duration_ms:desc"));
+        assert_eq!(
+            find("ui.assets_default_sort").default_value,
+            "created_at:desc"
+        );
+        assert!(find("ui.assets_default_sort")
+            .kind
+            .validate("duration_ms:desc"));
         assert!(!find("ui.assets_default_sort").kind.validate("created_at"));
     }
 

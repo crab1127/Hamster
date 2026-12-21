@@ -195,6 +195,8 @@ const panel: ResourceNode = {
     downloadGallery: "下载整组图集",
     downloadSelected: "下载选中格式",
     downloadDefault: "下载（默认画质）",
+    recordLive: "开始录制",
+    liveMissingStream: "这条直播格式没有拉流地址，请重新解析后再录制",
     reparseTitle: "重新解析（服务端缓存 5 分钟，想拿最新格式就点这个）",
     reparseAria: "重新解析",
     retryAria: "重试解析",

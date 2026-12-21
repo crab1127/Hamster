@@ -110,9 +110,9 @@ impl ApiError {
             | Self::InvalidUrl(_)
             | Self::InvalidRequest(_)
             | Self::InvalidSetting(_) => StatusCode::BAD_REQUEST,
-            Self::UpstreamUnavailable(_)
-            | Self::FetchFailed(_)
-            | Self::SubtitleFetchFailed(_) => StatusCode::BAD_GATEWAY,
+            Self::UpstreamUnavailable(_) | Self::FetchFailed(_) | Self::SubtitleFetchFailed(_) => {
+                StatusCode::BAD_GATEWAY
+            }
             Self::AssetNotFound
             | Self::LibraryNotFound
             | Self::TagNotFound

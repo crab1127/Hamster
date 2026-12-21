@@ -125,6 +125,7 @@ export type CollectKind =
   | "gallery_dl"
   | "torrent"
   | "screenshot"
+  | "live"
   | "magnet"
   | "stream"
   | "playlist"
@@ -157,6 +158,10 @@ export interface ProbeFormat {
   protocol?: string | null;
   /** 服务端拼好的展示标签（`1080p · mp4 · 42.1 MB`），前端不必再拼。 */
   label: string;
+  url?: string | null;
+  format_note?: string | null;
+  audio_ext?: string | null;
+  http_headers?: Record<string, string> | null;
 }
 
 export interface YtdlpContent {
@@ -252,6 +257,19 @@ export interface YtdlpSelection extends TaskOptions {
   provider?: string;
 }
 
+export interface LiveSelection extends TaskOptions {
+  url: string;
+  stream_url: string;
+  protocol?: string;
+  ext?: string;
+  format_id?: string;
+  format_note?: string;
+  title?: string;
+  uploader?: string;
+  thumbnail_url?: string;
+  provider?: string;
+}
+
 export interface GalleryDlSelection extends TaskOptions {
   url: string;
   title?: string;
@@ -279,7 +297,8 @@ export type CollectCreateRequest =
   | { kind: "ytdlp"; selection: YtdlpSelection }
   | { kind: "gallery_dl"; selection: GalleryDlSelection }
   | { kind: "torrent"; selection: TorrentSelection }
-  | { kind: "screenshot"; selection: ScreenshotSelection };
+  | { kind: "screenshot"; selection: ScreenshotSelection }
+  | { kind: "live"; selection: LiveSelection };
 
 export type ProbeReply = ApiReply<ProbeResponse>;
 

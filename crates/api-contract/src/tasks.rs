@@ -110,7 +110,7 @@ pub struct TaskItemDTO {
     pub retryable: bool,
     #[serde(default)]
     pub pausable: bool,
-    /// 可删除任务记录（完成 / 失败 / 已取消）。
+    /// 可删除任务记录（完成 / 失败 / 已取消 / 暂停）。
     #[serde(default)]
     pub removable: bool,
     pub started_at: Option<String>,

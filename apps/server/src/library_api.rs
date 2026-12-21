@@ -53,7 +53,11 @@ async fn list_libraries(
     State(state): State<AppState>,
 ) -> Result<Json<LibraryListResponse>, ApiError> {
     let entries = library::list(&state.global).await?;
-    let default_id = state.registry.default_library().await.map(|ctx| ctx.id().to_string());
+    let default_id = state
+        .registry
+        .default_library()
+        .await
+        .map(|ctx| ctx.id().to_string());
 
     let mut libraries = entries
         .into_iter()
@@ -143,7 +147,9 @@ async fn update_library(
         return Err(ApiError::InvalidRequest("库名不能为空".to_string()));
     }
     if name.chars().count() > 60 {
-        return Err(ApiError::InvalidRequest("库名过长（最多 60 字）".to_string()));
+        return Err(ApiError::InvalidRequest(
+            "库名过长（最多 60 字）".to_string(),
+        ));
     }
 
     let ctx = state
@@ -169,7 +175,12 @@ async fn remove_library(
     Path(id): Path<String>,
 ) -> Result<(), ApiError> {
     if state.registry.default_library_id().await.as_deref() == Some(id.as_str())
-        || state.registry.default_library().await.map(|ctx| ctx.id().to_string()).as_deref()
+        || state
+            .registry
+            .default_library()
+            .await
+            .map(|ctx| ctx.id().to_string())
+            .as_deref()
             == Some(id.as_str())
     {
         return Err(ApiError::InvalidRequest(

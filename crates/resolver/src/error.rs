@@ -78,9 +78,6 @@ mod tests {
             ResolverError::tool_missing("yt-dlp").to_string(),
             "缺少工具：yt-dlp"
         );
-        assert_eq!(
-            ResolverError::timeout(30).to_string(),
-            "解析超时（30 秒）"
-        );
+        assert_eq!(ResolverError::timeout(30).to_string(), "解析超时（30 秒）");
     }
 }

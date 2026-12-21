@@ -5,9 +5,7 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use hdm_api_contract::{
-    DirectContent, MediaType, ProbeFormatDTO, YtdlpContent,
-};
+use hdm_api_contract::{DirectContent, MediaType, ProbeFormatDTO, YtdlpContent};
 
 use crate::{
     error::ResolverError,
@@ -76,16 +74,13 @@ impl MediaResolver for YtdlpResolver {
                     "启动 yt-dlp 失败: {error}"
                 )))
             }
-            Err(_) => {
-                return Err(ResolverError::timeout(ctx.ytdlp_timeout.as_secs()))
-            }
+            Err(_) => return Err(ResolverError::timeout(ctx.ytdlp_timeout.as_secs())),
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let info = download::parse_probe_json(&stdout).ok_or_else(|| {
-            ResolverError::upstream(describe_failure(&stderr))
-        })?;
+        let info = download::parse_probe_json(&stdout)
+            .ok_or_else(|| ResolverError::upstream(describe_failure(&stderr)))?;
 
         to_probe_result(&info, &url, started.elapsed().as_millis() as u64, false)
     }
@@ -97,7 +92,9 @@ impl MediaResolver for YtdlpResolver {
     ) -> Result<Vec<PlaylistEntry>, ResolverError> {
         let raw = request.url.trim();
         if raw.is_empty() {
-            return Err(ResolverError::InvalidRequest("缺少播放列表 url".to_string()));
+            return Err(ResolverError::InvalidRequest(
+                "缺少播放列表 url".to_string(),
+            ));
         }
         let url = download::validate_url(raw).map_err(ResolverError::InvalidRequest)?;
         let exe: PathBuf = ctx
@@ -107,7 +104,8 @@ impl MediaResolver for YtdlpResolver {
 
         let cookie_file =
             download::TempCookieFile::create(&url, download::cookie_header_value(&request.headers));
-        let args = download::flat_playlist_args_with_cookie(&url, &request.headers, cookie_file.path());
+        let args =
+            download::flat_playlist_args_with_cookie(&url, &request.headers, cookie_file.path());
         let mut command = tokio::process::Command::new(&exe);
         command
             .args(&args)
@@ -123,7 +121,9 @@ impl MediaResolver for YtdlpResolver {
         let output = match tokio::time::timeout(ctx.ytdlp_timeout, command.output()).await {
             Ok(Ok(output)) => output,
             Ok(Err(error)) => {
-                return Err(ResolverError::upstream(format!("启动 yt-dlp 失败: {error}")))
+                return Err(ResolverError::upstream(format!(
+                    "启动 yt-dlp 失败: {error}"
+                )))
             }
             Err(_) => return Err(ResolverError::timeout(ctx.ytdlp_timeout.as_secs())),
         };
@@ -174,7 +174,9 @@ impl MediaResolver for YtdlpResolver {
         let output = match tokio::time::timeout(ctx.ytdlp_timeout, command.output()).await {
             Ok(Ok(output)) => output,
             Ok(Err(error)) => {
-                return Err(ResolverError::upstream(format!("启动 yt-dlp 失败: {error}")))
+                return Err(ResolverError::upstream(format!(
+                    "启动 yt-dlp 失败: {error}"
+                )))
             }
             Err(_) => return Err(ResolverError::timeout(ctx.ytdlp_timeout.as_secs())),
         };
@@ -217,7 +219,11 @@ pub fn parse_playlist_output(text: &str) -> Vec<PlaylistEntry> {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let raw_id = value.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let raw_id = value
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             // flat 模式下个别站点的条目没有 id，退回 URL 当稳定键。
             let id = if raw_id.is_empty() {
                 url.clone()
@@ -253,7 +259,10 @@ pub fn parse_playlist_output(text: &str) -> Vec<PlaylistEntry> {
 
 /// 把 yt-dlp 的 `live_status` 字符串映射为统一直播状态。
 pub fn map_live_status(raw: Option<&str>) -> LiveStatus {
-    match raw.map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+    match raw
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
         Some("is_live") => LiveStatus::Live,
         Some("is_upcoming") => LiveStatus::Upcoming,
         // 刚结束还在收尾，仍按直播中处理，避免录制任务被过早判结束。
@@ -298,6 +307,7 @@ pub fn classify_live_error(stderr: &str) -> Option<LiveStatus> {
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("is not currently live")
         || lower.contains("not currently live")
+        || lower.contains("streamer is not live")
         || lower.contains("channel is offline")
         || stderr.contains("未开播")
         || stderr.contains("不在直播")
@@ -330,13 +340,18 @@ pub fn to_probe_result(
     elapsed_ms: u64,
     cached: bool,
 ) -> Result<ProbeResult, ResolverError> {
-    let formats: Vec<ProbeFormatDTO> = info.formats.iter().map(to_format_dto).collect();
-    let qualities: Vec<QualityOption> = info.formats.iter().map(to_quality).collect();
+    let formats: Vec<ProbeFormatDTO> = info
+        .formats
+        .iter()
+        .map(|format| to_format_dto(format, info.is_live))
+        .collect();
+    let qualities: Vec<QualityOption> = info
+        .formats
+        .iter()
+        .map(|format| to_quality(format, info.is_live))
+        .collect();
     let media_type = classify(info, &formats);
-    let canonical_url = info
-        .webpage_url
-        .clone()
-        .unwrap_or_else(|| url.to_string());
+    let canonical_url = info.webpage_url.clone().unwrap_or_else(|| url.to_string());
     let title = if info.title.trim().is_empty() {
         url.to_string()
     } else {
@@ -344,11 +359,7 @@ pub fn to_probe_result(
     };
 
     // 图片没有 formats 是正常的，先让它走下面的直链分支。
-    if formats.is_empty()
-        && media_type != MediaType::Image
-        && !info.is_playlist
-        && !info.is_live
-    {
+    if formats.is_empty() && media_type != MediaType::Image && !info.is_playlist && !info.is_live {
         return Err(ResolverError::upstream("yt-dlp 没有可用格式"));
     }
 
@@ -416,10 +427,10 @@ pub fn to_probe_result(
     })
 }
 
-fn to_format_dto(format: &download::ProbeFormat) -> ProbeFormatDTO {
+fn to_format_dto(format: &download::ProbeFormat, live: bool) -> ProbeFormatDTO {
     ProbeFormatDTO {
         format_id: format.format_id.clone(),
-        selector: format.selector(),
+        selector: format.selector_for(live),
         ext: format.ext.clone(),
         height: format.height,
         fps: format.fps,
@@ -427,15 +438,27 @@ fn to_format_dto(format: &download::ProbeFormat) -> ProbeFormatDTO {
         acodec: format.acodec.clone(),
         filesize: format.filesize,
         protocol: format.protocol.clone(),
-        label: format.label(),
+        label: format.label_for(live),
+        url: format.url.clone(),
+        format_note: format.format_note.clone(),
+        audio_ext: format.audio_ext.clone(),
+        http_headers: headers_map(&format.http_headers),
     }
 }
 
-fn to_quality(format: &download::ProbeFormat) -> QualityOption {
-    let selector = format.selector();
+fn headers_map(headers: &[(String, String)]) -> Option<std::collections::BTreeMap<String, String>> {
+    if headers.is_empty() {
+        None
+    } else {
+        Some(headers.iter().cloned().collect())
+    }
+}
+
+fn to_quality(format: &download::ProbeFormat, live: bool) -> QualityOption {
+    let selector = format.selector_for(live);
     QualityOption {
         id: selector.clone(),
-        label: format.label(),
+        label: format.label_for(live),
         height: format.height.map(|value| value.max(0) as u32),
         fps: format.fps,
         ext: format.ext.clone(),
@@ -526,6 +549,7 @@ mod tests {
             acodec: Some(acodec.to_string()),
             filesize: Some(1024),
             protocol: Some("https".to_string()),
+            ..Default::default()
         }
     }
 
@@ -541,7 +565,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let result = to_probe_result(&info, "https://www.bilibili.com/video/BV1", 12, false).unwrap();
+        let result =
+            to_probe_result(&info, "https://www.bilibili.com/video/BV1", 12, false).unwrap();
         assert_eq!(result.resolver_id, RESOLVER_YTDLP);
         assert_eq!(result.media_type, MediaType::Video);
         assert_eq!(result.qualities[0].id, "137+ba");
@@ -660,6 +685,10 @@ mod tests {
     fn live_error_messages_are_classified() {
         assert_eq!(
             classify_live_error("ERROR: This channel is not currently live"),
+            Some(LiveStatus::NotLive)
+        );
+        assert_eq!(
+            classify_live_error("[BiliLive] 23142417: Streamer is not live"),
             Some(LiveStatus::NotLive)
         );
         assert_eq!(

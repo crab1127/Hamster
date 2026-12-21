@@ -34,6 +34,10 @@ pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSem
         screenshot_runner::run(svc, row, permit).await;
         return;
     }
+    if row.engine == task::ENGINE_FFMPEG {
+        super::live_runner::run(svc, row, permit).await;
+        return;
+    }
 
     execute(svc, &row).await;
     svc.drop_control(&row.id);
@@ -80,7 +84,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     }
     let subtitle_dir = subtitle_dir.exists().then_some(subtitle_dir);
 
-    let custom_template = super::task::ytdlp_output_template(row);
+    // 下载阶段固定用 id 模板：自定义中文名留到完成后改名，避免进度行带非 ASCII。
     // 原站 Cookie 走按域限定的临时文件（`--cookies`）：不拼进 `--add-header`，
     // 避免随重定向带到第三方 CDN，也不出现在进程命令行里。
     let cookie_file = download::TempCookieFile::create(&row.url, row.cookie.as_deref());
@@ -103,7 +107,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         subtitle_dir.as_deref(),
         // probe 选定的格式（D-079）：续传 / 重试都沿用，不能被降回 best。
         row.format_id.as_deref(),
-        custom_template.as_deref(),
+        None,
         &extra_headers,
         cookie_file.path(),
     );
@@ -150,8 +154,8 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
         // 最后一句非空 stderr：退出码非 0 又没打 `ERROR:` 前缀时，这是唯一的失败线索
         let mut tail: Option<String> = None;
         if let Some(stderr) = stderr {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(stderr);
+            while let Some(line) = read_lossy_line(&mut reader).await {
                 tracing::debug!(line = %line, "yt-dlp stderr");
                 if let Some(message) = model_runtime::parse_error_line(&line) {
                     last_error = Some(message);
@@ -165,8 +169,8 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
 
     let mut final_path: Option<String> = None;
     if let Some(stdout) = stdout {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut reader = BufReader::new(stdout);
+        while let Some(line) = read_lossy_line(&mut reader).await {
             if let Some(path) = parse_done_line(&line) {
                 final_path = Some(path);
                 continue;
@@ -205,6 +209,7 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
             match path {
                 Some(path) => {
                     svc.flush().await;
+                    let path = promote_download_name(&path, row).await;
                     svc.ingest(row_id(row), &path).await;
                 }
                 None => {
@@ -268,31 +273,99 @@ fn is_media_output(name: &str) -> bool {
         return false;
     }
     [
-        ".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".mov", ".avi",
+        ".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".mov", ".avi", ".flv", ".ts",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext))
 }
 
-/// `after_move` / `after_video` 都没打出路径时：按 id（或用户指定的文件名）扫下载目录，取最大的成品文件。
-async fn find_output_fallback(dir: &Path, row: &task::TaskRow) -> Option<String> {
-    let hint = match row
-        .file_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        Some(name) => {
-            let sanitized = download::sanitize_filename(name);
-            Path::new(&sanitized)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .filter(|stem| !stem.is_empty())
-                .unwrap_or(&sanitized)
-                .to_string()
+/// 按字节读一行再宽松解码。yt-dlp 在中文 Windows 管道上可能吐 GBK；
+/// `lines()` 遇到非法 UTF-8 会直接停读，读端一关，子进程再写 stdout 就会 Errno 22。
+async fn read_lossy_line<R>(reader: &mut BufReader<R>) -> Option<String>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut buf = Vec::new();
+    match reader.read_until(b'\n', &mut buf).await {
+        Ok(0) => None,
+        Ok(_) => {
+            let line = String::from_utf8_lossy(&buf);
+            Some(line.trim_end_matches(['\r', '\n']).to_string())
         }
-        None => media_id_hint(row)?,
+        Err(_) => None,
+    }
+}
+
+/// 下载完成后把 `id.ext` 改成过滤后的标题名；改名失败就继续用原路径入库。
+async fn promote_download_name(path: &str, row: &task::TaskRow) -> String {
+    let src = PathBuf::from(path);
+    let Some(parent) = src.parent() else {
+        return path.to_string();
     };
+    let ext = src
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("mp4");
+    let media_id = src
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::to_string)
+        .or_else(|| media_id_hint(row));
+    let dest_name = download::display_media_filename(
+        row.file_name.as_deref(),
+        row.title.as_deref(),
+        media_id.as_deref(),
+        ext,
+    );
+    let current_name = src.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if dest_name == current_name {
+        return path.to_string();
+    }
+    let dest = unique_download_path(parent, &dest_name);
+    match tokio::fs::rename(&src, &dest).await {
+        Ok(()) => dest.to_string_lossy().into_owned(),
+        Err(error) => {
+            tracing::warn!(
+                from = %src.display(),
+                to = %dest.display(),
+                %error,
+                "下载完成后改中文名失败，继续用原文件入库"
+            );
+            path.to_string()
+        }
+    }
+}
+
+fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(filename);
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("");
+    for index in 2..1000 {
+        let name = if ext.is_empty() {
+            format!("{stem} ({index})")
+        } else {
+            format!("{stem} ({index}).{ext}")
+        };
+        let path = dir.join(name);
+        if !path.exists() {
+            return path;
+        }
+    }
+    candidate
+}
+
+/// `after_move` / `after_video` 都没打出路径时：按 id 扫下载目录，取最大的成品文件。
+async fn find_output_fallback(dir: &Path, row: &task::TaskRow) -> Option<String> {
+    let hint = media_id_hint(row)?;
     let mut entries = tokio::fs::read_dir(dir).await.ok()?;
     let mut best: Option<(u64, SystemTime, PathBuf)> = None;
 

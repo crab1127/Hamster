@@ -154,17 +154,15 @@ pub async fn run(svc: &Arc<CollectService>, row: task::TaskRow, permit: OwnedSem
 
 async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
     let Some(exe) = svc.tools().executable(ToolId::GalleryDl) else {
-        svc.fail(
-            &row.id,
-            "还缺 gallery-dl：去 设置 → 外部工具 点「下载」。",
-        )
-        .await;
+        svc.fail(&row.id, "还缺 gallery-dl：去 设置 → 外部工具 点「下载」。")
+            .await;
         return;
     };
 
     let task_dir = svc.aria2_task_dir(&row.id);
     if let Err(error) = tokio::fs::create_dir_all(&task_dir).await {
-        svc.fail(&row.id, &format!("创建下载目录失败: {error}")).await;
+        svc.fail(&row.id, &format!("创建下载目录失败: {error}"))
+            .await;
         return;
     }
 
@@ -304,8 +302,8 @@ async fn execute(svc: &Arc<CollectService>, row: &task::TaskRow) {
             svc.ingest_many(&row.id, &files).await;
         }
         Ok(status) => {
-            let message = stderr_tail
-                .unwrap_or_else(|| format!("gallery-dl 退出码 {:?}", status.code()));
+            let message =
+                stderr_tail.unwrap_or_else(|| format!("gallery-dl 退出码 {:?}", status.code()));
             svc.fail(&row.id, &message).await;
         }
         Err(error) => {

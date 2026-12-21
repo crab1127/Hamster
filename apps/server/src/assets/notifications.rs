@@ -71,11 +71,11 @@ impl NotificationHub {
             guard.push_front(item.clone());
         }
 
-        let _ = self.events.send(SseEvent::NotificationCreated(
-            NotificationCreatedPayload {
+        let _ = self
+            .events
+            .send(SseEvent::NotificationCreated(NotificationCreatedPayload {
                 notification: item.clone(),
-            },
-        ));
+            }));
         item
     }
 

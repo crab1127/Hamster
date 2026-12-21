@@ -133,6 +133,17 @@ impl LiveStatus {
     pub fn is_live(self) -> bool {
         matches!(self, Self::Live | Self::Upcoming)
     }
+
+    /// 落库与接口使用的稳定字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::NotLive => "not_live",
+            Self::Live => "live",
+            Self::Upcoming => "upcoming",
+            Self::Ended => "ended",
+        }
+    }
 }
 
 /// Resolver 解析出的原始载荷，仍使用现有 DTO 结构。
