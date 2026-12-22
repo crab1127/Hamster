@@ -28,14 +28,14 @@ const DEFAULTS: SiteShortcut[] = [
     id: "sc-huaban",
     title: translate("花瓣网"),
     url: "https://huaban.com/",
-    faviconUrl: "https://www.google.com/s2/favicons?domain=huaban.com&sz=64",
+    faviconUrl: "https://favicon.im/huaban.com",
     order: 0,
   },
   {
     id: "sc-zcool",
     title: translate("站酷 ZCOOL"),
     url: "https://www.zcool.com.cn/",
-    faviconUrl: "https://www.google.com/s2/favicons?domain=zcool.com.cn&sz=64",
+    faviconUrl: "https://favicon.im/www.zcool.com.cn",
     order: 1,
   },
 ];
@@ -70,10 +70,11 @@ function titleFromUrl(url: string): string {
   }
 }
 
+/** 站点图标源：favicon.im 国内可直连（google s2 不可达） */
 function faviconForUrl(url: string): string {
   try {
     const host = new URL(url).hostname;
-    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`;
+    return `https://favicon.im/${host}`;
   } catch {
     return "";
   }
@@ -136,6 +137,14 @@ export const useShortcutStore = create<ShortcutStore>()(
       name: STORAGE_KEY,
       storage: createJSONStorage(() => localStorage),
       partialize: (s) => ({ items: s.items }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        state.items = state.items.map((item) =>
+          item.faviconUrl?.includes("google.com/s2/favicons")
+            ? { ...item, faviconUrl: faviconForUrl(item.url) }
+            : item,
+        );
+      },
     },
   ),
 );

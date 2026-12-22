@@ -68,7 +68,11 @@ async fn spawn_server(app_dir: PathBuf) -> Result<RunningServer, String> {
 }
 
 #[tauri::command]
-async fn get_server_url(state: State<'_, ServerState>) -> Result<String, String> {
+async fn get_server_url(
+    caller: tauri::Webview,
+    state: State<'_, ServerState>,
+) -> Result<String, String> {
+    commands::ensure_main_caller(&caller)?;
     let guard = state
         .current
         .lock()
@@ -120,6 +124,7 @@ pub fn run() {
             commands::webview_cmd::eval_in_webview,
             commands::capture_cmd::capture_webview_png,
             commands::webview_cmd::set_embedded_webview_muted,
+            commands::webview_cmd::set_embedded_webview_zoom,
             commands::webview_cmd::emit_new_window,
             commands::webview_cmd::create_embedded_webview,
             commands::webview_cmd::navigate_embedded_webview,

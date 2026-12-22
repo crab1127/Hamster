@@ -7,6 +7,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@/lib/env";
 import { collectApi, webAssetsApi } from "@/api/assets";
 import type { ClipImageRef } from "@/api/types";
+import { knownWebTabId, sameOriginAsTab } from "./tabGuards";
 
 const MAX_CAPTURE_HEIGHT = 30_000;
 const STEP_DELAY_MS = 400;
@@ -289,6 +290,9 @@ export function useCaptureBridge() {
       listen<CaptureRequest>("capture-page-request", (event) => {
         const req = event.payload;
         if (!req?.label) return;
+        const tabId = knownWebTabId(req.label);
+        if (!tabId) return;
+        if (req.pageUrl && !sameOriginAsTab(tabId, req.pageUrl)) return;
         void stitchFullPage(req.label)
           .then((blob) => uploadShot(blob, "page", req.pageUrl, req.title))
           .then((message) => evalIn(req.label, replyScript(message, true)))
@@ -303,6 +307,9 @@ export function useCaptureBridge() {
       listen<CaptureRequest>("capture-region-request", (event) => {
         const req = event.payload;
         if (!req?.label) return;
+        const tabId = knownWebTabId(req.label);
+        if (!tabId) return;
+        if (req.pageUrl && !sameOriginAsTab(tabId, req.pageUrl)) return;
         void captureRegion(req.label)
           .then((blob) => uploadShot(blob, "region", req.pageUrl, req.title))
           .then((message) => evalIn(req.label, replyScript(message, true)))
@@ -317,6 +324,8 @@ export function useCaptureBridge() {
       listen<ClipRequest>("clip-request", (event) => {
         const req = event.payload;
         if (!req?.label || !req.pageUrl || !req.markdown) return;
+        const tabId = knownWebTabId(req.label);
+        if (!tabId || !sameOriginAsTab(tabId, req.pageUrl)) return;
         void webAssetsApi
           .createClip({
             url: req.pageUrl,
@@ -341,6 +350,9 @@ export function useCaptureBridge() {
       listen<TextRequest>("text-request", (event) => {
         const req = event.payload;
         if (!req?.label || !req.content?.trim()) return;
+        const tabId = knownWebTabId(req.label);
+        if (!tabId) return;
+        if (req.pageUrl && !sameOriginAsTab(tabId, req.pageUrl)) return;
         void webAssetsApi
           .createText({
             url: req.pageUrl,

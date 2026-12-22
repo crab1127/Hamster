@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "burn-webget",
+  "description": "无头抓取页：只允许回传抓取结果（burn_webview_result 自定义命令），不授予任何窗口、文件、对话框、webview 能力",
+  "webviews": ["burn-webget-*"],
+  "remote": {
+    "urls": ["https://*", "http://*"]
+  },
+  "permissions": ["core:event:allow-emit"]
+}

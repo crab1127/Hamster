@@ -54,9 +54,26 @@ pub fn normalize_picked(paths: impl IntoIterator<Item = PathBuf>) -> Vec<String>
     result
 }
 
+/// 仅允许主窗口自己的 WebView 调用原生命令，防止嵌入网页通过 IPC 直接调用。
+pub fn ensure_main_caller(caller: &tauri::Webview) -> Result<(), String> {
+    if caller.label() == crate::window::MAIN_LABEL {
+        Ok(())
+    } else {
+        Err(format!(
+            "forbidden: command is only available to the main window (caller: {})",
+            caller.label()
+        ))
+    }
+}
+
 /// 弹出系统文件/目录选择框。用户取消返回空数组，不算错误。
 #[tauri::command]
-pub async fn pick_assets(app: AppHandle, mode: String) -> Result<Vec<String>, String> {
+pub async fn pick_assets(
+    caller: tauri::Webview,
+    app: AppHandle,
+    mode: String,
+) -> Result<Vec<String>, String> {
+    ensure_main_caller(&caller)?;
     let mode = PickMode::parse(&mode)?;
 
     // `blocking_pick_*` 会阻塞调用线程，不能在 async runtime 或主线程上跑。
@@ -81,7 +98,12 @@ pub async fn pick_assets(app: AppHandle, mode: String) -> Result<Vec<String>, St
 
 /// 在系统文件管理器里定位指定文件（素材详情的“打开所在目录”）。
 #[tauri::command]
-pub async fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn reveal_path(
+    caller: tauri::Webview,
+    app: AppHandle,
+    path: String,
+) -> Result<(), String> {
+    ensure_main_caller(&caller)?;
     let target = PathBuf::from(&path);
     if target.as_os_str().is_empty() {
         return Err("路径不能为空".to_string());
@@ -96,7 +118,12 @@ pub async fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {
 
 /// 用系统默认程序打开文件（素材预览对「浏览器解不了的格式」的兜底路径）。
 #[tauri::command]
-pub async fn open_path(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn open_path(
+    caller: tauri::Webview,
+    app: AppHandle,
+    path: String,
+) -> Result<(), String> {
+    ensure_main_caller(&caller)?;
     let target = PathBuf::from(&path);
     if target.as_os_str().is_empty() {
         return Err("路径不能为空".to_string());
@@ -111,7 +138,13 @@ pub async fn open_path(app: AppHandle, path: String) -> Result<(), String> {
 
 /// 发系统通知。Windows 开发模式下可能不弹，失败只回报错误，不影响主流程。
 #[tauri::command]
-pub async fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+pub async fn notify(
+    caller: tauri::Webview,
+    app: AppHandle,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    ensure_main_caller(&caller)?;
     if title.trim().is_empty() {
         return Err("通知标题不能为空".to_string());
     }
@@ -137,7 +170,8 @@ pub struct McpCommandInfo {
 /// Cursor / Claude 的 MCP 配置不能只写 `hdm-mcp`（除非已进 PATH），必须用完整路径。
 /// 安装包经 `externalBin` 打入后，磁盘上可能是 `hdm-mcp.exe` 或带 target triple 的 sidecar 名。
 #[tauri::command]
-pub fn resolve_mcp_command() -> Result<McpCommandInfo, String> {
+pub fn resolve_mcp_command(caller: tauri::Webview) -> Result<McpCommandInfo, String> {
+    ensure_main_caller(&caller)?;
     let self_exe = std::env::current_exe().map_err(|e| format!("无法定位当前进程：{e}"))?;
     let dir = self_exe
         .parent()
@@ -210,7 +244,11 @@ pub struct ExtensionDirInfo {
 
 /// 解析打包进安装包的扩展目录；开发未 prepare 时 `exists=false`。
 #[tauri::command]
-pub fn resolve_extension_dir(app: AppHandle) -> Result<ExtensionDirInfo, String> {
+pub fn resolve_extension_dir(
+    caller: tauri::Webview,
+    app: AppHandle,
+) -> Result<ExtensionDirInfo, String> {
+    ensure_main_caller(&caller)?;
     use tauri::path::BaseDirectory;
     use tauri::Manager;
 
@@ -230,15 +268,19 @@ pub fn resolve_extension_dir(app: AppHandle) -> Result<ExtensionDirInfo, String>
 
 /// 在文件管理器中打开扩展目录，方便「加载已解压的扩展程序」。
 #[tauri::command]
-pub async fn reveal_extension_dir(app: AppHandle) -> Result<(), String> {
-    let info = resolve_extension_dir(app.clone())?;
+pub async fn reveal_extension_dir(
+    caller: tauri::Webview,
+    app: AppHandle,
+) -> Result<(), String> {
+    ensure_main_caller(&caller)?;
+    let info = resolve_extension_dir(caller.clone(), app.clone())?;
     if !info.exists {
         return Err(format!(
             "扩展目录不存在：{}。请先执行 pnpm prepare:bundle 或安装正式包。",
             info.path
         ));
     }
-    reveal_path(app, info.path).await
+    reveal_path(caller, app, info.path).await
 }
 
 #[cfg(test)]

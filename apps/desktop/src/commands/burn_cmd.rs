@@ -276,6 +276,7 @@ fn deliver_result(app: &AppHandle, label: String, payload: WebgetPayload) {
 /// 由临时 webview 内的 JS 调用，回传 HTML / cookie。
 #[tauri::command]
 pub fn burn_webview_result(
+    caller: tauri::Webview,
     app: AppHandle,
     label: String,
     html: String,
@@ -283,6 +284,14 @@ pub fn burn_webview_result(
     cookies: String,
     error: Option<String>,
 ) {
+    // 只接受无头抓取页自己回传，且 label 必须与调用方一致；其它 webview 一律忽略
+    let caller_label = caller.label();
+    if caller_label != label || !caller_label.starts_with("burn-webget-") {
+        eprintln!(
+            "[HDM] ignored burn_webview_result from unauthorized caller: {caller_label} (label={label})"
+        );
+        return;
+    }
     deliver_result(
         &app,
         label,
@@ -299,11 +308,13 @@ pub fn burn_webview_result(
 /// Runner 缓存在 State 里，只加载一次 bundle；cookie 每次调用注入。
 #[tauri::command]
 pub async fn burn_invoke(
+    caller: tauri::Webview,
     app: AppHandle,
     method: String,
     args: String,
     state: tauri::State<'_, BurnRuntimeState>,
 ) -> Result<String, String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let runner = state
         .runner
         .get_or_try_init(|| async {
@@ -317,7 +328,8 @@ pub async fn burn_invoke(
 
 /// 读取当前共享 cookie（调试 / 前端展示用）。
 #[tauri::command]
-pub fn burn_get_cookie(app: AppHandle) -> Result<String, String> {
+pub fn burn_get_cookie(caller: tauri::Webview, app: AppHandle) -> Result<String, String> {
+    crate::commands::ensure_main_caller(&caller)?;
     Ok(app
         .state::<BurnRuntimeState>()
         .cookie

@@ -1,33 +1,40 @@
 /** 单个网页 Tab：历史 + WebviewHost + 事件。 */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@/lib/env";
 import { useBrowserTabStore } from "./tabStore";
 import { WebviewHost } from "./WebviewHost";
 import {
   buildWebviewLabel,
+  findInEmbeddedWebview,
   reloadEmbeddedWebview,
   setEmbeddedWebviewMuted,
   useBrowserHistory,
 } from "./history";
+
+export interface TabChromeMeta {
+  address: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  zoom: number;
+  navigate: (input: string) => void;
+  back: () => void;
+  forward: () => void;
+  reload: () => void;
+  setAddress: (v: string) => void;
+  setEditing: (editing: boolean) => void;
+  setZoom: (zoom: number) => void;
+  findInPage: (query: string, backwards?: boolean) => void;
+}
 
 interface BrowserTabPaneProps {
   tabId: string;
   initialUrl: string;
   active: boolean;
   moduleActive: boolean;
-  onChrome: (meta: {
-    address: string;
-    canGoBack: boolean;
-    canGoForward: boolean;
-    loading: boolean;
-    navigate: (input: string) => void;
-    back: () => void;
-    forward: () => void;
-    reload: () => void;
-    setAddress: (v: string) => void;
-  }) => void;
+  onChrome: (meta: TabChromeMeta) => void;
 }
 
 export function BrowserTabPane({
@@ -40,6 +47,10 @@ export function BrowserTabPane({
   const updateUrl = useBrowserTabStore((s) => s.updateUrl);
   const updateTitle = useBrowserTabStore((s) => s.updateTitle);
   const updateAudio = useBrowserTabStore((s) => s.updateAudio);
+  const pageLoading = useBrowserTabStore((s) => s.tabLoading[tabId] ?? false);
+  const zoom = useBrowserTabStore(
+    (s) => s.tabs.find((t) => t.id === tabId)?.zoom ?? 1,
+  );
 
   const history = useBrowserHistory({
     tabId,
@@ -48,28 +59,38 @@ export function BrowserTabPane({
   });
   const historyRef = useRef(history);
   historyRef.current = history;
-  const [pageLoading, setPageLoading] = useState(false);
+  const onChromeRef = useRef(onChrome);
+  onChromeRef.current = onChrome;
 
   useEffect(() => {
     if (!active) return;
-    onChrome({
+    onChromeRef.current({
       address: history.address,
       canGoBack: history.canGoBack,
       canGoForward: history.canGoForward,
       loading: pageLoading,
+      zoom,
       navigate: (input) => historyRef.current.navigate(input),
       back: () => void historyRef.current.back(),
       forward: () => void historyRef.current.forward(),
       reload: () => void historyRef.current.reload(),
       setAddress: (v) => historyRef.current.setAddress(v),
+      setEditing: (editing) => historyRef.current.setEditing(editing),
+      setZoom: (next) => useBrowserTabStore.getState().setZoom(tabId, next),
+      findInPage: (query, backwards) => {
+        void findInEmbeddedWebview(tabId, query, backwards).catch((err) => {
+          console.warn("[browser] find failed:", err);
+        });
+      },
     });
   }, [
     active,
+    tabId,
+    zoom,
     history.address,
     history.canGoBack,
     history.canGoForward,
     pageLoading,
-    onChrome,
   ]);
 
   useEffect(() => {
@@ -121,7 +142,7 @@ export function BrowserTabPane({
     track(
       listen<{ label: string; loading: boolean }>("webview-loading", (event) => {
         if (event.payload.label !== label) return;
-        setPageLoading(event.payload.loading);
+        useBrowserTabStore.getState().setTabLoading(tabId, event.payload.loading);
       }),
     );
 
@@ -136,11 +157,15 @@ export function BrowserTabPane({
     return () => {
       disposed = true;
       for (const fn of unlisteners) fn();
+      useBrowserTabStore.getState().setTabLoading(tabId, false);
     };
   }, [tabId, updateTitle, updateAudio]);
 
   return (
     <div
+      role="tabpanel"
+      id={`browser-tabpanel-${tabId}`}
+      aria-labelledby={`browser-tab-${tabId}`}
       className="absolute inset-0 flex flex-col"
       style={{
         visibility: active ? "visible" : "hidden",
@@ -152,6 +177,7 @@ export function BrowserTabPane({
         tabId={tabId}
         url={history.url || initialUrl}
         pageLoading={pageLoading}
+        zoom={zoom}
         moduleActive={moduleActive && active}
       />
     </div>

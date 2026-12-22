@@ -15,25 +15,38 @@ export interface BrowserTab {
   faviconUrl?: string;
   audioPlaying?: boolean;
   audioMuted?: boolean;
+  /** 页面缩放比例，1 = 100% */
+  zoom?: number;
 }
 
 interface BrowserTabStore {
   tabs: BrowserTab[];
   activeTabId: string;
+  /** 各 tab 是否在加载 / 出错（非持久化） */
+  tabLoading: Record<string, boolean>;
+  tabError: Record<string, string>;
+  /** 最近关闭的标签（非持久化，最多 20 个，末尾最新） */
+  closedTabs: BrowserTab[];
   openHomeTab: () => string;
   openWebviewTab: (url: string, title?: string) => string;
   closeTab: (id: string) => void;
   closeOtherTabs: (id: string) => void;
   closeTabsToTheRight: (id: string) => void;
+  reopenClosedTab: () => string | undefined;
   duplicateTab: (id: string) => string | undefined;
+  moveTabTo: (draggedId: string, targetId: string) => void;
   setActive: (id: string) => void;
   updateUrl: (id: string, url: string) => void;
   updateTitle: (id: string, title: string) => void;
   updateAudio: (id: string, audio: { playing: boolean; muted: boolean }) => void;
   setMuted: (id: string, muted: boolean) => void;
+  setZoom: (id: string, zoom: number) => void;
+  setTabLoading: (id: string, loading: boolean) => void;
+  setTabError: (id: string, error: string | null) => void;
 }
 
 const STORAGE_KEY = "hdm-assets:browser-tabs";
+const MAX_CLOSED = 20;
 
 /** 短时去重：JS emit + Rust on_new_window 可能连发同一 URL */
 const recentOpen = new Map<string, number>();
@@ -61,13 +74,20 @@ function titleFromUrl(url: string): string {
   }
 }
 
+/** 站点图标源：favicon.im 国内可直连（原先的 google.com/s2/favicons 在国内不可达） */
 function faviconForUrl(url: string): string | undefined {
   try {
     const host = new URL(url).hostname;
-    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`;
+    return `https://favicon.im/${host}`;
   } catch {
     return undefined;
   }
+}
+
+function pushClosed(closed: BrowserTab[], removed: BrowserTab[]): BrowserTab[] {
+  if (removed.length === 0) return closed;
+  const next = [...closed, ...removed];
+  return next.length > MAX_CLOSED ? next.slice(next.length - MAX_CLOSED) : next;
 }
 
 function makeHomeTab(): BrowserTab {
@@ -86,6 +106,9 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
     (set, get) => ({
       tabs: [initialHome],
       activeTabId: initialHome.id,
+      tabLoading: {},
+      tabError: {},
+      closedTabs: [],
 
       openHomeTab: () => {
         const tab = makeHomeTab();
@@ -101,7 +124,7 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
         const now = Date.now();
         const prevAt = recentOpen.get(key);
         if (prevAt != null && now - prevAt < OPEN_DEDUP_MS) {
-          // 命中去重：激活已有同 URL Tab（若有），不新建
+          // 命中去重：激活已有同 URL Tab；若原 Tab 已关则照常新建（不再静默吞掉）
           const existing = get().tabs.find(
             (t) => t.kind === "webview" && t.url && normalizeOpenKey(t.url) === key,
           );
@@ -109,9 +132,9 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
             set({ activeTabId: existing.id });
             return existing.id;
           }
-          return get().activeTabId;
+        } else {
+          recentOpen.set(key, now);
         }
-        recentOpen.set(key, now);
         for (const [k, at] of recentOpen) {
           if (now - at > OPEN_DEDUP_MS * 4) recentOpen.delete(k);
         }
@@ -132,13 +155,19 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
       },
 
       closeTab: (id) => {
-        const { tabs, activeTabId } = get();
+        const { tabs, activeTabId, closedTabs } = get();
         const idx = tabs.findIndex((t) => t.id === id);
         if (idx < 0) return;
+        const closing = tabs[idx]!;
         const nextTabs = tabs.filter((t) => t.id !== id);
+        const nextClosed = closing.closable ? pushClosed(closedTabs, [closing]) : closedTabs;
         if (nextTabs.length === 0) {
           const home = makeHomeTab();
-          set({ tabs: [home], activeTabId: home.id });
+          set({
+            tabs: [home],
+            activeTabId: home.id,
+            closedTabs: nextClosed,
+          });
           return;
         }
         let nextActive = activeTabId;
@@ -146,30 +175,69 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
           const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)]!;
           nextActive = fallback.id;
         }
-        set({ tabs: nextTabs, activeTabId: nextActive });
+        set({ tabs: nextTabs, activeTabId: nextActive, closedTabs: nextClosed });
       },
 
       closeOtherTabs: (id) => {
-        const { tabs, activeTabId } = get();
+        const { tabs, activeTabId, closedTabs } = get();
         if (!tabs.some((t) => t.id === id)) return;
+        const removed = tabs.filter((t) => t.id !== id && t.closable);
         const nextTabs = tabs.filter((t) => t.id === id || !t.closable);
         if (nextTabs.length === tabs.length) return;
         const nextActive = nextTabs.some((t) => t.id === activeTabId)
           ? activeTabId
           : id;
-        set({ tabs: nextTabs, activeTabId: nextActive });
+        set({
+          tabs: nextTabs,
+          activeTabId: nextActive,
+          closedTabs: pushClosed(closedTabs, removed),
+        });
       },
 
       closeTabsToTheRight: (id) => {
-        const { tabs, activeTabId } = get();
+        const { tabs, activeTabId, closedTabs } = get();
         const idx = tabs.findIndex((t) => t.id === id);
         if (idx < 0) return;
+        const removed = tabs.filter((t, i) => i > idx && t.closable);
         const nextTabs = tabs.filter((t, i) => i <= idx || !t.closable);
         if (nextTabs.length === tabs.length) return;
         const nextActive = nextTabs.some((t) => t.id === activeTabId)
           ? activeTabId
           : id;
-        set({ tabs: nextTabs, activeTabId: nextActive });
+        set({
+          tabs: nextTabs,
+          activeTabId: nextActive,
+          closedTabs: pushClosed(closedTabs, removed),
+        });
+      },
+
+      reopenClosedTab: () => {
+        const { closedTabs } = get();
+        const prev = closedTabs[closedTabs.length - 1];
+        if (!prev) return undefined;
+        const rest = closedTabs.slice(0, -1);
+        if (prev.kind === "home" || !prev.url) {
+          const home = makeHomeTab();
+          set((s) => ({
+            tabs: [...s.tabs, home],
+            activeTabId: home.id,
+            closedTabs: rest,
+          }));
+          return home.id;
+        }
+        // 新 id：旧的原生 webview 可能还在异步销毁中
+        const tab: BrowserTab = {
+          ...prev,
+          id: newId("browser"),
+          audioPlaying: false,
+          faviconUrl: prev.faviconUrl ?? faviconForUrl(prev.url),
+        };
+        set((s) => ({
+          tabs: [...s.tabs, tab],
+          activeTabId: tab.id,
+          closedTabs: rest,
+        }));
+        return tab.id;
       },
 
       duplicateTab: (id) => {
@@ -191,6 +259,19 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
           activeTabId: next.id,
         }));
         return next.id;
+      },
+
+      moveTabTo: (draggedId, targetId) => {
+        if (draggedId === targetId) return;
+        set((s) => {
+          const from = s.tabs.findIndex((t) => t.id === draggedId);
+          const to = s.tabs.findIndex((t) => t.id === targetId);
+          if (from < 0 || to < 0 || from === to) return s;
+          const next = [...s.tabs];
+          const [moved] = next.splice(from, 1);
+          next.splice(to, 0, moved!);
+          return { tabs: next };
+        });
       },
 
       setActive: (id) => {
@@ -236,6 +317,33 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
           tabs: s.tabs.map((t) => (t.id === id ? { ...t, audioMuted: muted } : t)),
         }));
       },
+
+      setZoom: (id, zoom) => {
+        const clamped = Math.min(3, Math.max(0.5, zoom));
+        set((s) => ({
+          tabs: s.tabs.map((t) => (t.id === id ? { ...t, zoom: clamped } : t)),
+        }));
+      },
+
+      setTabLoading: (id, loading) => {
+        set((s) => {
+          if ((s.tabLoading[id] ?? false) === loading) return s;
+          return { tabLoading: { ...s.tabLoading, [id]: loading } };
+        });
+      },
+
+      setTabError: (id, error) => {
+        set((s) => {
+          if (error == null) {
+            if (!(id in s.tabError)) return s;
+            const next = { ...s.tabError };
+            delete next[id];
+            return { tabError: next };
+          }
+          if (s.tabError[id] === error) return s;
+          return { tabError: { ...s.tabError, [id]: error } };
+        });
+      },
     }),
     {
       name: STORAGE_KEY,
@@ -248,6 +356,12 @@ export const useBrowserTabStore = create<BrowserTabStore>()(
           state.tabs = [home];
           state.activeTabId = home.id;
           return;
+        }
+        // 旧持久化数据里的 google favicon 地址在国内加载失败，重算为可用源
+        for (const tab of state.tabs) {
+          if (tab.faviconUrl?.includes("google.com/s2/favicons") && tab.url) {
+            tab.faviconUrl = faviconForUrl(tab.url);
+          }
         }
         if (!state.tabs.some((t) => t.id === state.activeTabId)) {
           state.activeTabId = state.tabs[0]!.id;

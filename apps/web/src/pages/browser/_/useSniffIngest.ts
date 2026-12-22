@@ -7,6 +7,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@/lib/env";
 import { collectApi } from "@/api/assets";
 import type { CreateTaskRequest, ProbeResponseDTO } from "@/api/types";
+import { knownWebTabId } from "./tabGuards";
 
 interface SniffIngestRequest {
   label: string;
@@ -78,6 +79,8 @@ export function useSniffIngest() {
       listen<SniffIngestRequest>("sniff-ingest-request", (event) => {
         const payload = event.payload;
         if (!payload?.url || !payload.label) return;
+        // 只接受仍打开的浏览器标签发出的事件
+        if (!knownWebTabId(payload.label)) return;
         void ingest(payload).then((result) => {
           void invoke("eval_in_webview", {
             label: payload.label,
@@ -91,6 +94,7 @@ export function useSniffIngest() {
       listen<SniffProbeRequest>("sniff-probe-request", (event) => {
         const payload = event.payload;
         if (!payload?.url || !payload.label) return;
+        if (!knownWebTabId(payload.label)) return;
         void collectApi
           .probe({
             url: payload.url,

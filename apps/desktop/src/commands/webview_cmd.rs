@@ -18,30 +18,39 @@ use uuid::Uuid;
 /// 弹窗关闭后需要刷新的嵌入式 webview label（整页拦截场景）。
 type SourceWebviewLabel = Option<String>;
 
+fn is_http_url(url: &tauri::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
 fn should_open_as_popup(url: &tauri::Url, features: &NewWindowFeatures) -> bool {
-    if features.size().is_some() {
+    let href = url.as_str();
+    if href == "about:blank" {
         return true;
     }
-    let href = url.as_str();
-    if href.is_empty() || href == "about:blank" {
+    // 仅 http(s) 允许进弹窗；file:/ms-*: 等自定义协议一律拒绝
+    if !is_http_url(url) {
+        return false;
+    }
+    if features.size().is_some() {
         return true;
     }
     is_oauth_login_url(url)
 }
 
 fn is_oauth_login_url(url: &tauri::Url) -> bool {
+    if !is_http_url(url) {
+        return false;
+    }
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
-    let path = url.path().to_ascii_lowercase();
     let full = url.as_str().to_ascii_lowercase();
 
-    if host.is_empty() || url.scheme() == "about" {
+    if host.is_empty() {
         return false;
     }
 
     if host.contains("open.weixin.qq.com")
         || host.contains("open.weixin.qq")
-        || (host.contains("wx.qq.com")
-            && (path.contains("connect") || path.contains("qrconnect") || path.contains("oauth")))
+        || (host.contains("wx.qq.com") && url.path().to_ascii_lowercase().contains("connect"))
     {
         return true;
     }
@@ -61,14 +70,8 @@ fn is_oauth_login_url(url: &tauri::Url) -> bool {
         return true;
     }
 
-    if path.contains("/oauth")
-        || path.contains("/authorize")
-        || path.contains("/qrconnect")
-        || path.contains("/sns/oauth")
-    {
-        return true;
-    }
-
+    // 通用 OAuth 授权端点：必须同时带 response_type 与 client_id/appid 才判定，
+    // 不再只看路径里的 /oauth、/authorize，避免误伤普通页面。
     if full.contains("response_type=") && (full.contains("client_id=") || full.contains("appid=")) {
         return true;
     }
@@ -122,8 +125,12 @@ fn oauth_popup_init_script() -> &'static str {
     tries++;
     if (tries > 60) { clearInterval(timer); return; }
     try {
-      var t = ((document.body && document.body.innerText) || '') + (document.title || '');
-      if (/登录成功|授权成功|已授权|已确认登录|请关闭(此|本)?窗口|扫码成功|可以关闭/.test(t)) {
+      // 只认标题里的完成态；整页文案常含“登录成功后将跳转”等说明文字，会误关闭。
+      // 仍在输入密码/验证码的页面也不算完成。
+      if (document.querySelector && document.querySelector('input[type="password"]')) return;
+      var t = document.title || '';
+      if (/^(登录成功|授权成功|已授权|已确认登录|扫码成功)/.test(t) ||
+          /(登录|授权|扫码)成功/.test(t)) {
         clearInterval(timer);
         window.close();
       }
@@ -384,10 +391,7 @@ fn build_init_script(label: &str) -> String {
           host.indexOf('passport.bilibili.com') >= 0) {
         return true;
       }
-      if (path.indexOf('/oauth') >= 0 || path.indexOf('/authorize') >= 0 ||
-          path.indexOf('/qrconnect') >= 0 || path.indexOf('/sns/oauth') >= 0) {
-        return true;
-      }
+      // 通用 OAuth 授权端点：要求同时出现 response_type 与 client_id/appid
       if (full.indexOf('response_type=') >= 0 &&
           (full.indexOf('client_id=') >= 0 || full.indexOf('appid=') >= 0)) {
         return true;
@@ -537,7 +541,13 @@ fn inject_sniff_overlay_dev(webview: &Webview, label: &str) {
 fn inject_sniff_overlay_dev(_webview: &Webview, _label: &str) {}
 
 #[tauri::command]
-pub async fn eval_in_webview(app: AppHandle, label: String, script: String) -> Result<(), String> {
+pub async fn eval_in_webview(
+    caller: tauri::Webview,
+    app: AppHandle,
+    label: String,
+    script: String,
+) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| format!("webview not found: {label}"))?;
@@ -546,10 +556,12 @@ pub async fn eval_in_webview(app: AppHandle, label: String, script: String) -> R
 
 #[tauri::command]
 pub async fn set_embedded_webview_muted(
+    caller: tauri::Webview,
     app: AppHandle,
     label: String,
     muted: bool,
 ) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| format!("webview not found: {label}"))?;
@@ -560,8 +572,28 @@ pub async fn set_embedded_webview_muted(
     webview.eval(&script).map_err(|e| e.to_string())
 }
 
+/// 设置嵌入页缩放（1.0 = 100%），限制在 0.5x–3x。
+#[tauri::command]
+pub async fn set_embedded_webview_zoom(
+    caller: tauri::Webview,
+    app: AppHandle,
+    label: String,
+    zoom: f64,
+) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
+    let webview = app
+        .get_webview(&label)
+        .ok_or_else(|| format!("webview not found: {label}"))?;
+    if !zoom.is_finite() {
+        return Err("invalid zoom factor".to_string());
+    }
+    let clamped = zoom.clamp(0.5, 3.0);
+    webview.set_zoom(clamped).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn create_embedded_webview(
+    caller: tauri::Webview,
     app: AppHandle,
     label: String,
     url: String,
@@ -570,10 +602,14 @@ pub async fn create_embedded_webview(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let window = app
         .get_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
     let parsed_url: tauri::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
+    if !is_http_url(&parsed_url) {
+        return Err(format!("unsupported url scheme: {}", parsed_url.scheme()));
+    }
 
     // 已存在：只同步尺寸（切模块回来的 reattach）。不要 navigate，否则页面会重载。
     // 地址栏跳转请走 navigate_embedded_webview。
@@ -706,10 +742,7 @@ pub async fn create_embedded_webview(
                     }
                 } else {
                     let href = new_url.as_str();
-                    if !href.is_empty()
-                        && href != "about:blank"
-                        && !href.starts_with("javascript:")
-                    {
+                    if is_http_url(&new_url) && !href.is_empty() {
                         let _ = app_for_new.emit("new-window-request", href);
                     }
                     NewWindowResponse::Deny
@@ -729,19 +762,25 @@ pub async fn create_embedded_webview(
 
 #[tauri::command]
 pub async fn navigate_embedded_webview(
+    caller: tauri::Webview,
     app: AppHandle,
     label: String,
     url: String,
 ) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| format!("webview not found: {label}"))?;
     let parsed_url: tauri::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
+    if !is_http_url(&parsed_url) {
+        return Err(format!("unsupported url scheme: {}", parsed_url.scheme()));
+    }
     webview.navigate(parsed_url).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn resize_embedded_webview(
+    caller: tauri::Webview,
     app: AppHandle,
     label: String,
     x: f64,
@@ -749,6 +788,7 @@ pub async fn resize_embedded_webview(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| format!("webview not found: {label}"))?;
@@ -762,7 +802,12 @@ pub async fn resize_embedded_webview(
 }
 
 #[tauri::command]
-pub async fn show_embedded_webview(app: AppHandle, label: String) -> Result<(), String> {
+pub async fn show_embedded_webview(
+    caller: tauri::Webview,
+    app: AppHandle,
+    label: String,
+) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| format!("webview not found: {label}"))?;
@@ -770,7 +815,12 @@ pub async fn show_embedded_webview(app: AppHandle, label: String) -> Result<(), 
 }
 
 #[tauri::command]
-pub async fn hide_embedded_webview(app: AppHandle, label: String) -> Result<(), String> {
+pub async fn hide_embedded_webview(
+    caller: tauri::Webview,
+    app: AppHandle,
+    label: String,
+) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| format!("webview not found: {label}"))?;
@@ -778,7 +828,12 @@ pub async fn hide_embedded_webview(app: AppHandle, label: String) -> Result<(), 
 }
 
 #[tauri::command]
-pub async fn close_embedded_webview(app: AppHandle, label: String) -> Result<(), String> {
+pub async fn close_embedded_webview(
+    caller: tauri::Webview,
+    app: AppHandle,
+    label: String,
+) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| format!("webview not found: {label}"))?;
@@ -786,7 +841,12 @@ pub async fn close_embedded_webview(app: AppHandle, label: String) -> Result<(),
 }
 
 #[tauri::command]
-pub async fn emit_new_window(app: AppHandle, url: String) -> Result<(), String> {
+pub async fn emit_new_window(
+    caller: tauri::Webview,
+    app: AppHandle,
+    url: String,
+) -> Result<(), String> {
+    crate::commands::ensure_main_caller(&caller)?;
     app.emit("new-window-request", &url)
         .map_err(|e| e.to_string())
 }

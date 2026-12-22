@@ -1,13 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window and embedded browser webviews",
-  "windows": ["main", "oauth-popup-*"],
-  "webviews": ["embedded-webview-*", "oauth-popup-*", "burn-webget-*"],
-  "remote": {
-    "urls": ["https://*", "http://*"]
-  },
-  "url": "*",
+  "description": "仅主窗口自身的 WebView（label=main）：完整的前端能力。注意不能写 windows:[\"main\"]——同一窗口下的嵌入网页子 webview 也会被匹配到",
+  "webviews": ["main"],
   "permissions": [
     "core:default",
     "opener:default",

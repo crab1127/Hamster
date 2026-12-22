@@ -5,14 +5,38 @@ import {
   getDefaultSearchEngine,
   useSearchEngineStore,
 } from "./searchEngineStore";
-import { useShortcutStore } from "./shortcutStore";
+import { useShortcutStore, type SiteShortcut } from "./shortcutStore";
 import { isUrlLike, normalizeWebUrl, resolveNonUrlToSearch } from "./history/address";
+
+/** 快捷站点图标：加载失败时退回首字母块 */
+function ShortcutIcon({ item }: { item: SiteShortcut }) {
+  const [broken, setBroken] = useState(false);
+
+  if (item.faviconUrl && !broken) {
+    return (
+      <img
+        src={item.faviconUrl}
+        alt=""
+        className="size-6 shrink-0 rounded-md"
+        draggable={false}
+        onError={() => setBroken(true)}
+      />
+    );
+  }
+  return (
+    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-[11px] font-semibold text-primary">
+      {item.title.slice(0, 1)}
+    </span>
+  );
+}
 
 interface NewTabPageProps {
   onOpenUrl: (url: string) => void;
+  /** 是否当前激活的首页标签：激活时聚焦输入框，切走时清空搜索词 */
+  active?: boolean;
 }
 
-export function NewTabPage({ onOpenUrl }: NewTabPageProps) {
+export function NewTabPage({ onOpenUrl, active = true }: NewTabPageProps) {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const engines = useSearchEngineStore((s) => s.engines);
@@ -27,8 +51,12 @@ export function NewTabPage({ onOpenUrl }: NewTabPageProps) {
   );
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    if (active) {
+      inputRef.current?.focus();
+    } else {
+      setQuery("");
+    }
+  }, [active]);
 
   const submit = () => {
     const trimmed = query.trim();
@@ -89,18 +117,7 @@ export function NewTabPage({ onOpenUrl }: NewTabPageProps) {
               onClick={() => onOpenUrl(item.url)}
               className="flex h-11 max-w-[200px] items-center gap-2.5 rounded-xl bg-muted/60 px-3.5 text-left transition-colors hover:bg-muted"
             >
-              {item.faviconUrl ? (
-                <img
-                  src={item.faviconUrl}
-                  alt=""
-                  className="size-6 shrink-0 rounded-md"
-                  draggable={false}
-                />
-              ) : (
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-[11px] font-semibold text-primary">
-                  {item.title.slice(0, 1)}
-                </span>
-              )}
+              <ShortcutIcon item={item} />
               <span className="min-w-0 truncate text-[12.5px] text-foreground">
                 {item.title}
               </span>

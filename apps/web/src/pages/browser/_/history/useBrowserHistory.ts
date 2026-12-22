@@ -24,6 +24,8 @@ import {
 export interface BrowserHistory {
   address: string;
   setAddress: (value: string) => void;
+  /** 地址栏聚焦编辑中：此时页面自身跳转不再覆盖输入内容 */
+  setEditing: (editing: boolean) => void;
   canGoBack: boolean;
   canGoForward: boolean;
   url: string;
@@ -52,16 +54,24 @@ export function useBrowserHistory(options: Options): BrowserHistory {
   spineRef.current = spine;
   const skipSpinePushRef = useRef(false);
   const pendingRecordRef = useRef(false);
+  const editingRef = useRef(false);
 
   const commitUrl = useCallback(
     (next: string, _reason: UrlCommitReason | null) => {
       setUrl(next);
       updateWebviewUrl(tabId, next);
+      if (editingRef.current) return;
       const kw = keywordFromAddressUrl(next);
       setAddressDraft(kw ?? next);
     },
     [tabId, updateWebviewUrl],
   );
+
+  const setEditing = useCallback((editing: boolean) => {
+    editingRef.current = editing;
+    // 结束编辑（失焦且未提交）时丢弃草稿，地址栏回到真实 URL
+    if (!editing) setAddressDraft(null);
+  }, []);
 
   const navigateTo = useCallback(
     async (nextUrl: string) => {
@@ -81,36 +91,61 @@ export function useBrowserHistory(options: Options): BrowserHistory {
       const target = isUrlLike(trimmed)
         ? normalizeWebUrl(trimmed)
         : resolveNonUrlToSearch(trimmed);
-      void navigateTo(target);
+      // 提交即结束编辑态，让后续 commitUrl 正常回写地址栏
+      editingRef.current = false;
+      void navigateTo(target).catch((err) => {
+        console.warn("[browser] navigate failed:", err);
+      });
     },
     [navigateTo],
   );
 
   const back = useCallback(async () => {
-    if (!spineCanGoBack(spine)) return;
+    const cur = spine;
+    if (!spineCanGoBack(cur)) return;
     pendingRecordRef.current = false;
     skipSpinePushRef.current = true;
-    const next = spineBack(spine);
+    const next = spineBack(cur);
     setSpine(next);
     const nextUrl = spineCurrentUrl(next);
     if (nextUrl) commitUrl(nextUrl, "traverse");
-    await webviewHistoryBack(tabId);
+    try {
+      await webviewHistoryBack(tabId);
+    } catch (err) {
+      // 原生侧没退成功：回滚本地历史，避免地址栏与页面脱节
+      setSpine(cur);
+      const curUrl = spineCurrentUrl(cur);
+      if (curUrl) commitUrl(curUrl, null);
+      console.warn("[browser] back failed:", err);
+    }
   }, [commitUrl, spine, tabId]);
 
   const forward = useCallback(async () => {
-    if (!spineCanGoForward(spine)) return;
+    const cur = spine;
+    if (!spineCanGoForward(cur)) return;
     pendingRecordRef.current = false;
     skipSpinePushRef.current = true;
-    const next = spineForward(spine);
+    const next = spineForward(cur);
     setSpine(next);
     const nextUrl = spineCurrentUrl(next);
     if (nextUrl) commitUrl(nextUrl, "traverse");
-    await webviewHistoryForward(tabId);
+    try {
+      await webviewHistoryForward(tabId);
+    } catch (err) {
+      setSpine(cur);
+      const curUrl = spineCurrentUrl(cur);
+      if (curUrl) commitUrl(curUrl, null);
+      console.warn("[browser] forward failed:", err);
+    }
   }, [commitUrl, spine, tabId]);
 
   const reload = useCallback(async () => {
     if (!url) return;
-    await reloadEmbeddedWebview(tabId);
+    try {
+      await reloadEmbeddedWebview(tabId);
+    } catch (err) {
+      console.warn("[browser] reload failed:", err);
+    }
   }, [tabId, url]);
 
   const onWebviewUrlChanged = useCallback(
@@ -153,6 +188,7 @@ export function useBrowserHistory(options: Options): BrowserHistory {
   return {
     address,
     setAddress: setAddressDraft,
+    setEditing,
     canGoBack: spineCanGoBack(spine),
     canGoForward: spineCanGoForward(spine),
     url,

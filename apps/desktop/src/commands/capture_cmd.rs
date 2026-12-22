@@ -9,7 +9,12 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use tauri::{AppHandle, Manager};
 
 #[tauri::command]
-pub async fn capture_webview_png(app: AppHandle, label: String) -> Result<String, String> {
+pub async fn capture_webview_png(
+    caller: tauri::Webview,
+    app: AppHandle,
+    label: String,
+) -> Result<String, String> {
+    crate::commands::ensure_main_caller(&caller)?;
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| format!("webview not found: {label}"))?;

@@ -20,6 +20,8 @@ interface WebviewHostProps {
   url: string;
   tabId: string;
   pageLoading?: boolean;
+  /** 页面缩放比例，1 = 100% */
+  zoom?: number;
   /** 模块是否可见（切走模块时 hide，不销毁） */
   moduleActive: boolean;
 }
@@ -28,12 +30,14 @@ export function WebviewHost({
   url,
   tabId,
   pageLoading = false,
+  zoom = 1,
   moduleActive,
 }: WebviewHostProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [nativeReady, setNativeReady] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const activeTabId = useBrowserTabStore((s) => s.activeTabId);
   const isActiveTab = activeTabId === tabId;
   const label = buildWebviewLabel(tabId);
@@ -126,15 +130,20 @@ export function WebviewHost({
             () => {},
           );
         }
-        if (!cancelled) setError(null);
+        if (!cancelled) {
+          setError(null);
+          useBrowserTabStore.getState().setTabError(tabId, null);
+        }
       } catch (err) {
         console.error("[browser] create webview:", err);
         if (!cancelled) {
+          const message = translate("创建 webview 失败：{{p0}}", {
+            p0: err instanceof Error ? err.message : String(err),
+          });
           setRestoring(false);
           setNativeReady(false);
-          setError(
-            translate("创建 webview 失败：{{p0}}", { p0: err instanceof Error ? err.message : String(err) }),
-          );
+          setError(message);
+          useBrowserTabStore.getState().setTabError(tabId, message);
         }
       } finally {
         creatingRef.current = false;
@@ -146,7 +155,7 @@ export function WebviewHost({
     return () => {
       cancelled = true;
     };
-  }, [url, label, isActiveTab, tabId, moduleActive]);
+  }, [url, label, isActiveTab, tabId, moduleActive, retryTick]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -172,6 +181,12 @@ export function WebviewHost({
         });
     };
   }, [label, tabId]);
+
+  // 缩放：webview 就绪后以及比例变化时同步到原生侧
+  useEffect(() => {
+    if (!isTauri() || !nativeReady || !createdRef.current) return;
+    void invoke("set_embedded_webview_zoom", { label, zoom }).catch(() => {});
+  }, [zoom, nativeReady, label]);
 
   useEffect(() => {
     if (!isTauri() || !createdRef.current) return;
@@ -245,9 +260,11 @@ export function WebviewHost({
             className="text-sm text-foreground underline-offset-2 hover:underline"
             onClick={() => {
               setError(null);
+              useBrowserTabStore.getState().setTabError(tabId, null);
               void destroyNative().then(() => {
                 createdRef.current = false;
                 setNativeReady(false);
+                setRetryTick((n) => n + 1);
               });
             }}
           >
