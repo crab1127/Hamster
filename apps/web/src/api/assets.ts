@@ -22,6 +22,8 @@ import type {
   ClearTagAssociationsResponse,
   CreateTagRequest,
   CreateWatchRootRequest,
+  RenameWatchFolderRequest,
+  RenameWatchFolderResponse,
   MergeTagsRequest,
   MergeTagsResponse,
   DuplicateListResponse,
@@ -139,6 +141,8 @@ const PATHS = {
   searchIds: `${PREFIX}/search/ids`,
   watchRoots: `${PREFIX}/watch-roots`,
   watchRoot: (id: string) => `${PREFIX}/watch-roots/${encodeURIComponent(id)}`,
+  watchRootRename: (id: string) =>
+    `${PREFIX}/watch-roots/${encodeURIComponent(id)}/rename`,
   watchSubfolders: (id: string) =>
     `${PREFIX}/watch-roots/${encodeURIComponent(id)}/subfolders`,
   virtualFoldersTree: `${PREFIX}/virtual-folders/tree`,
@@ -366,6 +370,13 @@ export const watchRootsApi = {
     apiFetch<WatchRootDTO>(PATHS.watchRoots, { method: "POST", body: req }),
 
   remove: (id: string) => apiFetch<void>(PATHS.watchRoot(id), { method: "DELETE" }),
+
+  /** 重命名监控根或其中的磁盘子目录：真改磁盘目录名。 */
+  rename: (id: string, req: RenameWatchFolderRequest) =>
+    apiFetch<RenameWatchFolderResponse>(PATHS.watchRootRename(id), {
+      method: "PATCH",
+      body: req,
+    }),
 
   /** 已入库路径聚合的下一级子目录；`rel` 为相对监控根的路径。 */
   subfolders: (id: string, rel?: string) =>

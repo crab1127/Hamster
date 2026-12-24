@@ -592,6 +592,20 @@ export interface CreateWatchRootRequest {
   recursive?: boolean;
 }
 
+/** `PATCH /api/watch-roots/{id}/rename` 请求体；真改磁盘目录名。 */
+export interface RenameWatchFolderRequest {
+  /** 新的目录名（仅最后一段，不含路径分隔符）。 */
+  new_name: string;
+  /** 监控根下的相对子目录；省略/空串表示重命名监控根本身。 */
+  rel?: string;
+}
+
+export interface RenameWatchFolderResponse {
+  name: string;
+  /** 重命名后的规范化绝对路径。 */
+  path: string;
+}
+
 /** SSE `watch://changed` 的载荷。 */
 export interface WatchChangedPayload {
   path: string;

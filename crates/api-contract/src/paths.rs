@@ -126,6 +126,8 @@ pub const SEARCH_IDS_PATH: &str = "/api/search/ids";
 pub const WATCH_ROOTS_PATH: &str = "/api/watch-roots";
 pub const WATCH_ROOT_BY_ID_PATH: &str = "/api/watch-roots/{id}";
 pub const WATCH_ROOT_SUBFOLDERS_PATH: &str = "/api/watch-roots/{id}/subfolders";
+/// 重命名监控根或其中的磁盘子目录（真的改磁盘目录名）。
+pub const WATCH_ROOT_RENAME_PATH: &str = "/api/watch-roots/{id}/rename";
 
 // ============ 本地模型（迭代 13） ============
 pub const MODELS_PATH: &str = "/api/models";

@@ -21,6 +21,23 @@ pub struct CreateWatchRootRequest {
     pub recursive: Option<bool>,
 }
 
+/// `PATCH /api/watch-roots/{id}/rename` 请求体。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RenameWatchFolderRequest {
+    /// 新的目录名（仅最后一段，不含路径分隔符）。
+    pub new_name: String,
+    /// 监控根下的相对子目录；缺省/空串表示重命名监控根本身。
+    pub rel: Option<String>,
+}
+
+/// `PATCH /api/watch-roots/{id}/rename` 响应体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameWatchFolderResponse {
+    pub name: String,
+    /// 重命名后的规范化绝对路径（监控根本身或其子目录）。
+    pub path: String,
+}
+
 /// `GET /api/watch-roots/{id}/subfolders` 的下一级子目录。
 ///
 /// `path_prefix` 已是规范化绝对路径（可直接喂给 search 的 `path_prefix`）。

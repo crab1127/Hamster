@@ -1,6 +1,7 @@
 import { translate } from "@/i18n";
 import type { CSSProperties, DragEvent, ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import type { DraggableAttributes, DraggableSyntheticListeners } from "@dnd-kit/core";
+import { ChevronRight, FolderInput } from "lucide-react";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -34,13 +35,18 @@ export interface TreeRowProps {
   actions?: ReactNode;
   /** 右键菜单内容（ContextMenuItem 列表；不含 Root/Trigger/Content）。 */
   contextMenu?: ReactNode;
-  /** 拖拽落点高亮（整行，表示“放进去”）。 */
+  /** 拖拽落点为“放进去”：目标行整体激活成容器，不画插入线。 */
   dropActive?: boolean;
   /** 拖拽落点在行的上/下边缘，表示“插到这个位置之前/之后”。 */
   dropEdge?: "before" | "after";
-  draggable?: boolean;
-  onDragStart?: (event: DragEvent<HTMLDivElement>) => void;
-  onDragEnd?: (event: DragEvent<HTMLDivElement>) => void;
+  /** dnd-kit 的 sortable 注入项：节点 ref、位移样式与手势监听。 */
+  sortableRef?: (node: HTMLElement | null) => void;
+  sortableStyle?: CSSProperties;
+  sortableAttributes?: DraggableAttributes;
+  sortableListeners?: DraggableSyntheticListeners;
+  /** 正在被 dnd-kit 拖起（原位置半透明，浮层由 DragOverlay 渲染）。 */
+  sorting?: boolean;
+  /** 素材卡片通过原生 HTML5 拖入虚拟夹归类。 */
   onDragOver?: (event: DragEvent<HTMLDivElement>) => void;
   onDragLeave?: (event: DragEvent<HTMLDivElement>) => void;
   onDrop?: (event: DragEvent<HTMLDivElement>) => void;
@@ -69,41 +75,48 @@ export function TreeRow({
   contextMenu,
   dropActive,
   dropEdge,
-  draggable,
-  onDragStart,
-  onDragEnd,
+  sortableRef,
+  sortableStyle,
+  sortableAttributes,
+  sortableListeners,
+  sorting,
   onDragOver,
   onDragLeave,
   onDrop,
 }: TreeRowProps) {
-  const style: CSSProperties = { paddingLeft: 4 + depth * ROW_INDENT };
+  const style: CSSProperties = { paddingLeft: 4 + depth * ROW_INDENT, ...sortableStyle };
   const editing = Boolean(labelNode);
 
   const body = (
     <div
+      ref={sortableRef}
       className={cx(
         "group/row relative flex h-8 items-center rounded-md pr-1 transition-colors",
         active ? "bg-primary/10" : "hover:bg-sidebar-accent/60",
-        dropActive && "bg-primary/15 ring-2 ring-primary/60",
+        dropActive &&
+          "bg-primary/12 outline-2 -outline-offset-2 outline-dashed outline-primary/70",
+        sorting && "opacity-60",
         loading && "opacity-70",
       )}
       style={style}
-      draggable={draggable}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
+      {...sortableAttributes}
+      {...sortableListeners}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      {dropEdge && (
-        // 插入位指示线：起点对齐图标，避免看起来像“整行选中”。
+      {dropEdge && !dropActive && (
+        // 插入位指示线：只在排序时出现，画在行间空隙正中；嵌套时整行作为容器激活，不画线。
         <span
           aria-hidden
           className={cx(
-            "pointer-events-none absolute right-1 left-2 h-0.5 rounded-full bg-primary",
-            dropEdge === "before" ? "-top-px" : "-bottom-px",
+            "pointer-events-none absolute right-1 left-0.5 z-10 flex items-center",
+            dropEdge === "before" ? "-top-[3px]" : "-bottom-[3px]",
           )}
-        />
+        >
+          <span className="size-1.5 shrink-0 rounded-full bg-primary" />
+          <span className="h-0.5 flex-1 rounded-full bg-primary" />
+        </span>
       )}
       {expandable ? (
         <button
@@ -113,7 +126,10 @@ export function TreeRow({
             event.stopPropagation();
             onToggle?.();
           }}
-          className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-foreground"
+          className={cx(
+            "flex size-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-sidebar-accent hover:text-foreground",
+            dropActive ? "text-primary" : "text-muted-foreground/60",
+          )}
         >
           <ChevronRight
             className={cx(
@@ -130,7 +146,7 @@ export function TreeRow({
       {(() => {
         const labelClass = cx(
           "flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[5px] px-1.5 text-left text-[13px] transition-colors",
-          actions ? "pr-7" : "pr-1.5",
+          actions || dropActive ? "pr-7" : "pr-1.5",
           active
             ? "font-medium text-primary"
             : "text-muted-foreground group-hover/row:text-foreground",
@@ -139,10 +155,12 @@ export function TreeRow({
           <>
             <span
               className={cx(
-                "flex size-[18px] shrink-0 items-center justify-center rounded-[5px]",
-                kind === "physical"
-                  ? "bg-emerald-500/10 text-emerald-600"
-                  : "bg-sky-500/10 text-sky-600",
+                "flex size-[18px] shrink-0 items-center justify-center rounded-[5px] transition-colors",
+                dropActive
+                  ? "bg-primary/20 text-primary"
+                  : kind === "physical"
+                    ? "bg-emerald-500/10 text-emerald-600"
+                    : "bg-sky-500/10 text-sky-600",
               )}
             >
               {icon}
@@ -167,10 +185,20 @@ export function TreeRow({
         );
       })()}
 
-      {actions && (
-        <div className="absolute top-1/2 right-1 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100">
-          {actions}
-        </div>
+      {dropActive ? (
+        // 嵌入目标：用“放入”图标替换 ⋯ 菜单，明确松手后会成为该夹的子项。
+        <span
+          aria-hidden
+          className="pointer-events-none absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded bg-primary/15 text-primary"
+        >
+          <FolderInput className="size-3.5" />
+        </span>
+      ) : (
+        actions && (
+          <div className="absolute top-1/2 right-1 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100">
+            {actions}
+          </div>
+        )
       )}
     </div>
   );

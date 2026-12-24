@@ -11,6 +11,25 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  type SortingStrategy,
+} from "@dnd-kit/sortable";
+import {
   ChevronDown,
   ChevronsDownUp,
   ChevronUp,
@@ -68,6 +87,7 @@ import { describeError } from "@/lib/errors";
 import { folderDisplayName, useAssetsPaths } from "@assets/_paths";
 import {
   HDM_ASSET_IDS_MIME,
+  findVirtualFolder,
   flattenVirtualFolders,
   insertVirtualFolder,
   moveVirtualFolder,
@@ -78,7 +98,6 @@ import {
 import { Tree, type TreeRenderContext } from "./tree/Tree";
 import { TreeRow } from "./tree/TreeRow";
 import { RenameInput } from "./tree/RenameInput";
-import { FOLDER_MIME } from "./tree/types";
 
 /** 多出来的「新建」占位行：让输入框直接长在目标层级上，而不是弹一个表单。 */
 const DRAFT_KEY = "__new_folder__";
@@ -133,8 +152,123 @@ interface PhysicalRow {
   isRoot: boolean;
 }
 
-/** 虚拟树同时承载真实节点与「新建」占位行，保证插入位置就是层级位置。 */
-type VirtualItem = { kind: "folder"; node: VirtualFolderNodeDTO } | { kind: "draft" };
+/** 扁平化后的可见虚拟行：dnd-kit 的 SortableContext 需要一维 id 序列。 */
+interface VisibleVirtualRow {
+  id: string;
+  kind: "folder" | "draft";
+  node?: VirtualFolderNodeDTO;
+  depth: number;
+}
+
+/** 只展开 expandedVirtual 中的节点，并保留当前层级的「新建」占位行。 */
+function flattenVisibleVirtual(
+  nodes: VirtualFolderNodeDTO[],
+  expanded: ReadonlySet<string>,
+  draft: { parentId: string | null } | null,
+  depth = 0,
+): VisibleVirtualRow[] {
+  const out: VisibleVirtualRow[] = [];
+  if (draft?.parentId === null && depth === 0) {
+    out.push({ id: DRAFT_KEY, kind: "draft", depth });
+  }
+  for (const node of nodes) {
+    out.push({ id: node.id, kind: "folder", node, depth });
+    if (expanded.has(node.id)) {
+      const children: VisibleVirtualRow[] = [];
+      if (draft?.parentId === node.id) {
+        children.push({ id: DRAFT_KEY, kind: "draft", depth: depth + 1 });
+      }
+      children.push(...flattenVisibleVirtual(node.children, expanded, null, depth + 1));
+      out.push(...children);
+    }
+  }
+  return out;
+}
+
+type DropZone = "before" | "inside" | "after";
+interface VirtualDropTarget {
+  overId: string;
+  zone: DropZone;
+}
+
+/** 行内上/下 35% 为插入，中间 30% 才是嵌套；行间空隙与列表外一律按插入处理。 */
+const ZONE_BEFORE_RATIO = 0.35;
+const ZONE_AFTER_RATIO = 0.65;
+
+/** 关闭排序位移动画：树同时支持插入与嵌套，行位移会让指针和指示条错位。 */
+const noSortingStrategy: SortingStrategy = () => null;
+
+/**
+ * 按各行实时 DOM rect 判定落点，绕开 dnd-kit 拖拽起点的测量快照。
+ * 结果附带 zone，供 onDragOver / onDragEnd 复用，保证指示条与实际落库一致。
+ */
+const virtualCollisionDetection: CollisionDetection = (args) => {
+  const { active, droppableContainers, pointerCoordinates } = args;
+  const banned = active.data.current?.banned as ReadonlySet<string> | undefined;
+
+  // 键盘排序没有指针坐标：只做相邻插入，不触发嵌套。
+  if (!pointerCoordinates) {
+    const hits = closestCenter(args).filter((hit) => !banned?.has(String(hit.id)));
+    const first = hits[0];
+    if (!first) {
+      return [];
+    }
+    const activeIndex = droppableContainers.findIndex((item) => item.id === active.id);
+    const overIndex = droppableContainers.findIndex((item) => item.id === first.id);
+    const zone: DropZone = overIndex > activeIndex ? "after" : "before";
+    return [{ ...first, data: { zone } }];
+  }
+
+  const rows = droppableContainers
+    .filter((container) => !banned?.has(String(container.id)))
+    .map((container) => {
+      const node = container.node.current;
+      if (!node || container.disabled) {
+        return null;
+      }
+      const rect = node.getBoundingClientRect();
+      return { id: container.id, top: rect.top, bottom: rect.bottom, height: rect.height };
+    })
+    .filter((row): row is NonNullable<typeof row> => row !== null)
+    .sort((a, b) => a.top - b.top);
+
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const y = pointerCoordinates.y;
+  const hit = rows.find((row) => y >= row.top && y <= row.bottom);
+  if (hit) {
+    const ratio = (y - hit.top) / Math.max(hit.height, 1);
+    const zone: DropZone =
+      ratio < ZONE_BEFORE_RATIO ? "before" : ratio > ZONE_AFTER_RATIO ? "after" : "inside";
+    return [{ id: hit.id, data: { zone } }];
+  }
+
+  // 行间空隙或列表外：吸附到最近的行边缘，只做插入，绝不误判成「放进去」。
+  let nearest: { id: (typeof rows)[number]["id"]; zone: DropZone; distance: number } | null = null;
+  for (const row of rows) {
+    const toTop = Math.abs(y - row.top);
+    const toBottom = Math.abs(y - row.bottom);
+    if (!nearest || toTop < nearest.distance) {
+      nearest = { id: row.id, zone: "before", distance: toTop };
+    }
+    if (toBottom < nearest.distance) {
+      nearest = { id: row.id, zone: "after", distance: toBottom };
+    }
+  }
+  return nearest ? [{ id: nearest.id, data: { zone: nearest.zone } }] : [];
+};
+
+/** 指示条与最终落库共用碰撞检测产出的同一个 zone，杜绝“看到的是插入、落下变成嵌套”。 */
+function readDropTarget(event: DragOverEvent | DragEndEvent): VirtualDropTarget | null {
+  const collision = event.collisions?.[0];
+  if (!collision || collision.id === event.active.id) {
+    return null;
+  }
+  const zone = collision.data?.zone as DropZone | undefined;
+  return zone ? { overId: String(collision.id), zone } : null;
+}
 
 function physicalKey(rootId: string, rel: string): string {
   return rel ? `${rootId}|${normalizeRel(rel)}` : rootId;
@@ -274,7 +408,7 @@ function ContextCollapseItems({
   );
 }
 
-/** 虚拟夹行：承载展开、拖入素材、拖拽移动、行内重命名、⋯ 菜单与右键菜单。 */
+/** 虚拟夹行：承载展开、拖入素材、dnd-kit 排序/嵌套、行内重命名、⋯ 菜单与右键菜单。 */
 function VirtualFolderRow({
   node,
   depth,
@@ -282,6 +416,8 @@ function VirtualFolderRow({
   active,
   renaming,
   tree,
+  dropActive,
+  dropEdge,
   onToggle,
   onOpen,
   onCreateChild,
@@ -290,7 +426,6 @@ function VirtualFolderRow({
   onRenameCancel,
   onDelete,
   onMove,
-  onReorder,
   canMoveUp,
   canMoveDown,
   onMoveUp,
@@ -305,6 +440,8 @@ function VirtualFolderRow({
   active: boolean;
   renaming: boolean;
   tree: VirtualFolderNodeDTO[];
+  dropActive?: boolean;
+  dropEdge?: "before" | "after";
   onToggle: () => void;
   onOpen: () => void;
   onCreateChild: () => void;
@@ -314,8 +451,6 @@ function VirtualFolderRow({
   onDelete: () => void;
   /** 换父级（菜单「移动到」/ 拖进行中间）。 */
   onMove: (folderId: string, parentId: string | null) => void;
-  /** 插到目标行的前/后（同级重排）。 */
-  onReorder: (folderId: string, targetId: string, edge: "before" | "after") => void;
   canMoveUp: boolean;
   canMoveDown: boolean;
   onMoveUp: () => void;
@@ -324,8 +459,7 @@ function VirtualFolderRow({
   onCollapseAll: () => void;
   onDropAssets: (assetIds: string[]) => void;
 }) {
-  /** 拖拽落点：整行=放进去，上/下 20% 边缘=插到前/后。 */
-  const [dropTarget, setDropTarget] = useState<"before" | "inside" | "after" | null>(null);
+  const [assetDropActive, setAssetDropActive] = useState(false);
   const hasChildren = node.children.length > 0;
 
   const banned = useMemo(() => collectSubtreeIds(tree, node.id), [tree, node.id]);
@@ -334,67 +468,50 @@ function VirtualFolderRow({
     [tree, banned],
   );
 
-  const onDragStart = (event: DragEvent<HTMLDivElement>) => {
-    event.dataTransfer.setData(FOLDER_MIME, node.id);
-    event.dataTransfer.effectAllowed = "move";
-  };
+  // data.banned 供 collisionDetection 过滤自身与子孙，避免出现无效落点指示。
+  const { attributes, listeners, setNodeRef, isDragging } = useSortable({
+    id: node.id,
+    disabled: renaming,
+    data: { banned },
+  });
 
-  /**
-   * 按指针在行内的竖直位置判定落点：上/下边缘=插入，中间=放进去。
-   *
-   * 落点**由事件现算**，不读 state：`dragover` 到 `drop` 可能在同一帧内完成，
-   * 读 state 会拿到上一次渲染的旧值，落点就会变成“放进去”。
-   */
-  const zoneAt = (event: DragEvent<HTMLDivElement>): "before" | "inside" | "after" => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const ratio = (event.clientY - rect.top) / Math.max(rect.height, 1);
-    return ratio < 0.25 ? "before" : ratio > 0.75 ? "after" : "inside";
-  };
-
+  /** 素材卡片仍走原生 HTML5 拖入归类；文件夹自身的排序/嵌套由 dnd-kit 接管。 */
   const onDragOver = (event: DragEvent<HTMLDivElement>) => {
-    const types = [...event.dataTransfer.types];
-    const folderDrag = types.includes(FOLDER_MIME);
-    const assetDrag = types.includes(HDM_ASSET_IDS_MIME);
-    if (!folderDrag && !assetDrag) {
+    if (!event.dataTransfer.types.includes(HDM_ASSET_IDS_MIME)) {
       return;
     }
     event.preventDefault();
-    event.dataTransfer.dropEffect = folderDrag ? "move" : "copy";
-    setDropTarget(assetDrag ? "inside" : zoneAt(event));
+    event.dataTransfer.dropEffect = "copy";
+    setAssetDropActive(true);
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const folderId = event.dataTransfer.getData(FOLDER_MIME);
-    const zone = folderId ? zoneAt(event) : "inside";
-    setDropTarget(null);
-    if (folderId) {
-      if (folderId === node.id) {
-        return;
-      }
-      // 拖到自己的子孙上等于成环，本地先挡掉，别等后端报错。
-      if (banned.has(folderId)) {
-        toast.add({ title: translate("不能移动到自己的子文件夹下"), type: "error" });
-        return;
-      }
-      if (zone === "before" || zone === "after") {
-        onReorder(folderId, node.id, zone);
-      } else {
-        onMove(folderId, node.id);
-      }
+    const assetIds = parseAssetIdsTransfer(event.dataTransfer.getData(HDM_ASSET_IDS_MIME));
+    setAssetDropActive(false);
+    if (assetIds.length === 0) {
       return;
     }
-    const assetIds = parseAssetIdsTransfer(event.dataTransfer.getData(HDM_ASSET_IDS_MIME));
-    if (assetIds.length > 0) {
-      onDropAssets(assetIds);
-    }
+    event.preventDefault();
+    onDropAssets(assetIds);
   };
+
+  const nestTarget = dropActive || assetDropActive;
 
   return (
     <TreeRow
+      sortableRef={setNodeRef}
+      sortableAttributes={attributes}
+      sortableListeners={listeners}
+      sorting={isDragging}
       depth={depth}
       kind="virtual"
-      icon={<Folder className="size-3.5" aria-hidden />}
+      icon={
+        nestTarget ? (
+          <FolderInput className="size-3.5" aria-hidden />
+        ) : (
+          <Folder className="size-3.5" aria-hidden />
+        )
+      }
       label={node.name}
       labelNode={
         renaming ? (
@@ -417,14 +534,11 @@ function VirtualFolderRow({
       expanded={expanded}
       onToggle={onToggle}
       onOpen={renaming ? undefined : onOpen}
-      draggable={!renaming}
-      onDragStart={onDragStart}
-      onDragEnd={() => setDropTarget(null)}
       onDragOver={onDragOver}
-      onDragLeave={() => setDropTarget(null)}
+      onDragLeave={() => setAssetDropActive(false)}
       onDrop={onDrop}
-      dropActive={dropTarget === "inside"}
-      dropEdge={dropTarget === "before" ? "before" : dropTarget === "after" ? "after" : undefined}
+      dropActive={nestTarget}
+      dropEdge={dropEdge}
       actions={
         <RowMenu label={translate("{{p0}} 的操作", { p0: node.name })}>
           <DropdownMenuItem onClick={onCreateChild}>
@@ -582,6 +696,14 @@ export function FolderTree() {
   const [draftName, setDraftName] = useState(translate("未命名文件夹"));
   const [draftKey, setDraftKey] = useState(0);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renamingPhysicalKey, setRenamingPhysicalKey] = useState<string | null>(null);
+  const [activeVirtualId, setActiveVirtualId] = useState<string | null>(null);
+  const [virtualDrop, setVirtualDrop] = useState<VirtualDropTarget | null>(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   const refreshWatch = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.watchRoots() });
@@ -657,6 +779,53 @@ export function FolderTree() {
     },
   });
 
+  const renamePhysicalMutation = useMutation({
+    mutationFn: (payload: { rootId: string; rel: string; newName: string }) =>
+      watchRootsApi.rename(payload.rootId, {
+        new_name: payload.newName,
+        ...(payload.rel ? { rel: payload.rel } : {}),
+      }),
+    onSuccess: async (result, variables) => {
+      setRenamingPhysicalKey(null);
+      setError(null);
+      const oldRel = normalizeRel(variables.rel);
+      const parentRel = oldRel.includes("/") ? oldRel.slice(0, oldRel.lastIndexOf("/")) : "";
+      const nextRel = parentRel ? `${parentRel}/${result.name}` : result.name;
+      // 展开态的键是按相对路径存的，改名后同步迁移，避免子级突然收起。
+      const oldKey = physicalKey(variables.rootId, oldRel);
+      const newKey = physicalKey(variables.rootId, nextRel);
+      setExpandedPhysical((previous) => {
+        const next = new Set<string>();
+        for (const key of previous) {
+          if (key === oldKey) {
+            next.add(newKey);
+          } else if (key.startsWith(`${oldKey}/`)) {
+            next.add(`${newKey}${key.slice(oldKey.length)}`);
+          } else {
+            next.add(key);
+          }
+        }
+        return next;
+      });
+      // 正在浏览被改名目录（或其子目录）时，把 ?sub= 同步为真实的新路径。
+      if (location.pathname === paths.folder(variables.rootId)) {
+        if (currentSub === oldRel || currentSub.startsWith(`${oldRel}/`)) {
+          navigate(paths.folder(variables.rootId, `${nextRel}${currentSub.slice(oldRel.length)}`), {
+            replace: true,
+          });
+        }
+      }
+      await refreshWatch();
+      await queryClient.invalidateQueries({ queryKey: ["assets"] });
+    },
+    onError: (cause) => {
+      setRenamingPhysicalKey(null);
+      const message = describeError(cause);
+      setError(message);
+      toast.add({ title: translate("重命名失败"), description: message, type: "error" });
+    },
+  });
+
   const putVirtualTree = async (
     transform: (tree: VirtualFolderNodeDTO[]) => VirtualFolderNodeDTO[],
   ): Promise<VirtualFolderTreeDTO> => {
@@ -704,9 +873,9 @@ export function FolderTree() {
           parentId,
         ),
       );
-      return { result, id };
+      return result;
     },
-    onSuccess: ({ result, id }, variables) => {
+    onSuccess: (result, variables) => {
       queryClient.setQueryData(queryKeys.virtualFolders(), result);
       setDraft(null);
       setError(null);
@@ -714,7 +883,6 @@ export function FolderTree() {
         const parentId = variables.parent_id;
         setExpandedVirtual((previous) => new Set(previous).add(parentId));
       }
-      navigate(paths.virtualFolder(id));
     },
     onError: (cause) => {
       if (onTreeConflict(cause, translate("新建失败"))) {
@@ -803,16 +971,19 @@ export function FolderTree() {
     },
   });
 
-  const refreshRoot = async (root: WatchRootDTO) => {
-    setError(null);
-    try {
-      // 重新扫描监控根永远是原位索引：这里文件本来就在原地，
-      // 跟随 `scan.default_mode` 会在用户把默认设成 copy 时把整棵目录重复拷进库。
-      await startScan([root.path], "index");
-    } catch (cause) {
-      setError(describeError(cause));
-    }
-  };
+  const refreshRoot = useCallback(
+    async (root: WatchRootDTO) => {
+      setError(null);
+      try {
+        // 重新扫描监控根永远是原位索引：这里文件本来就在原地，
+        // 跟随 `scan.default_mode` 会在用户把默认设成 copy 时把整棵目录重复拷进库。
+        await startScan([root.path], "index");
+      } catch (cause) {
+        setError(describeError(cause));
+      }
+    },
+    [startScan],
+  );
 
   const commitDraft = (name: string) => {
     if (createVirtualMutation.isPending) {
@@ -867,10 +1038,17 @@ export function FolderTree() {
         currentSub === normalizeRel(row.rel);
       const root = row.isRoot ? roots.find((item) => item.id === row.rootId) : undefined;
       const expanded = expandedPhysical.has(row.key);
+      const renaming = renamingPhysicalKey === row.key;
 
       const openRow = () => {
         clearTarget();
         navigate(paths.folder(row.rootId, row.rel || undefined));
+      };
+      const startRename = () => {
+        setRenamingPhysicalKey(row.key);
+        setRenamingId(null);
+        setDraft(null);
+        setError(null);
       };
       const collapseSelf = () => {
         setExpandedPhysical((previous) => {
@@ -886,6 +1064,22 @@ export function FolderTree() {
           kind="physical"
           icon={<FolderOpen className="size-3.5" aria-hidden />}
           label={row.label}
+          labelNode={
+            renaming ? (
+              <RenameInput
+                initialValue={row.label}
+                placeholder={translate("文件夹名称")}
+                onCommit={(name) =>
+                  renamePhysicalMutation.mutate({
+                    rootId: row.rootId,
+                    rel: row.rel,
+                    newName: name,
+                  })
+                }
+                onCancel={() => setRenamingPhysicalKey(null)}
+              />
+            ) : undefined
+          }
           hint={row.hint}
           count={row.count}
           badge={
@@ -899,25 +1093,35 @@ export function FolderTree() {
           expanded={expanded}
           loading={scanning && row.isRoot}
           onToggle={() => togglePhysical(row.key)}
-          onOpen={openRow}
+          onOpen={renaming ? undefined : openRow}
           actions={
-            root ? (
-              <RowMenu label={translate("{{p0}} 的操作", { p0: row.label })}>
-                <DropdownMenuItem disabled={scanning} onClick={() => void refreshRoot(root)}>
-                  <RefreshCw className="size-3.5" aria-hidden />
-                  {" "}{translate("刷新扫描")}{" "}</DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem variant="destructive" onClick={() => setPendingRemove(root)}>
-                  <Trash2 className="size-3.5" aria-hidden />
-                  {" "}{translate("停止监控")}{" "}</DropdownMenuItem>
-              </RowMenu>
-            ) : undefined
+            <RowMenu label={translate("{{p0}} 的操作", { p0: row.label })}>
+              <DropdownMenuItem onClick={startRename}>
+                <Pencil className="size-3.5" aria-hidden />
+                {" "}{translate("重命名")}{" "}</DropdownMenuItem>
+              {root && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem disabled={scanning} onClick={() => void refreshRoot(root)}>
+                    <RefreshCw className="size-3.5" aria-hidden />
+                    {" "}{translate("刷新扫描")}{" "}</DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" onClick={() => setPendingRemove(root)}>
+                    <Trash2 className="size-3.5" aria-hidden />
+                    {" "}{translate("停止监控")}{" "}</DropdownMenuItem>
+                </>
+              )}
+            </RowMenu>
           }
           contextMenu={
             <>
               <ContextMenuItem onClick={openRow}>
                 <FolderOpen className="size-3.5" aria-hidden />
                 {" "}{translate("打开")}{" "}</ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={startRename}>
+                <Pencil className="size-3.5" aria-hidden />
+                {" "}{translate("重命名")}{" "}</ContextMenuItem>
               {root && (
                 <ContextMenuItem disabled={scanning} onClick={() => void refreshRoot(root)}>
                   <RefreshCw className="size-3.5" aria-hidden />
@@ -948,6 +1152,9 @@ export function FolderTree() {
       location.pathname,
       navigate,
       paths,
+      refreshRoot,
+      renamePhysicalMutation,
+      renamingPhysicalKey,
       roots,
       scanning,
       togglePhysical,
@@ -1001,37 +1208,50 @@ export function FolderTree() {
     [moveVirtualMutation, virtualRoots],
   );
 
-  const virtualItems = useMemo<VirtualItem[]>(
-    () => virtualRoots.map((node) => ({ kind: "folder" as const, node })),
-    [virtualRoots],
-  );
+  const onVirtualDragStart = (event: DragStartEvent) => {
+    setActiveVirtualId(String(event.active.id));
+  };
 
-  const getVirtualChildren = useCallback(
-    (item: VirtualItem): VirtualItem[] => {
-      if (item.kind === "draft") {
-        return [];
-      }
-      const children: VirtualItem[] = item.node.children.map((node) => ({
-        kind: "folder",
-        node,
-      }));
-      if (draft?.parentId === item.node.id) {
-        children.unshift({ kind: "draft" });
-      }
-      return children;
-    },
-    [draft],
-  );
+  const onVirtualDragOver = (event: DragOverEvent) => {
+    setVirtualDrop(readDropTarget(event));
+  };
 
-  const isVirtualExpandable = useCallback(
-    (item: VirtualItem): boolean => {
-      if (item.kind === "draft") {
-        return false;
-      }
-      return item.node.children.length > 0 || draft?.parentId === item.node.id;
-    },
-    [draft],
+  const onVirtualDragEnd = (event: DragEndEvent) => {
+    const activeId = String(event.active.id);
+    const target = readDropTarget(event);
+    setActiveVirtualId(null);
+    setVirtualDrop(null);
+    if (!target) {
+      return;
+    }
+    if (target.zone === "inside") {
+      moveVirtual(activeId, target.overId);
+      setExpandedVirtual((previous) => new Set(previous).add(target.overId));
+      return;
+    }
+    reorderVirtual(activeId, target.overId, target.zone);
+    const targetSpot = locateSibling(virtualRoots, target.overId);
+    const sourceSpot = locateSibling(virtualRoots, activeId);
+    const nextParent = targetSpot?.parent?.id ?? null;
+    if (nextParent && nextParent !== (sourceSpot?.parent?.id ?? null)) {
+      setExpandedVirtual((previous) => new Set(previous).add(nextParent));
+    }
+  };
+
+  const visibleVirtualRows = useMemo(
+    () => flattenVisibleVirtual(virtualRoots, expandedVirtual, draft),
+    [virtualRoots, expandedVirtual, draft],
   );
+  const sortableVirtualIds = useMemo(
+    () =>
+      visibleVirtualRows
+        .filter((row) => row.kind === "folder")
+        .map((row) => row.id),
+    [visibleVirtualRows],
+  );
+  const activeVirtualNode = activeVirtualId
+    ? findVirtualFolder(virtualRoots, activeVirtualId)
+    : undefined;
 
   const folderCount = roots.length + flattenVirtualFolders(virtualRoots).length;
   const nothingYet = !rootsQuery.isLoading && roots.length === 0 && virtualRoots.length === 0;
@@ -1088,7 +1308,7 @@ export function FolderTree() {
         )}
 
         {/* 物理与虚拟合成一条列表：不加分组标题，靠「监 / 虚」角标区分。 */}
-        {rootRows.length > 0 && (virtualItems.length > 0 || draft?.parentId === null) && (
+        {rootRows.length > 0 && (visibleVirtualRows.length > 0 || draft?.parentId === null) && (
           <div className="my-1 border-t border-border/60" aria-hidden />
         )}
 
@@ -1096,79 +1316,106 @@ export function FolderTree() {
           <p className="px-2 py-1 text-[11px] text-muted-foreground">{translate("加载文件夹…")}</p>
         )}
 
-        {virtualItems.length > 0 && (
-          <Tree
-            items={virtualItems}
-            getKey={(item) => (item.kind === "draft" ? DRAFT_KEY : item.node.id)}
-            getChildren={getVirtualChildren}
-            getExpandable={isVirtualExpandable}
-            expanded={expandedVirtual}
-            onToggle={toggleVirtual}
-            renderRow={(item, ctx) =>
-              item.kind === "draft" ? (
-                <DraftRow
-                  key={draftKey}
-                  depth={ctx.depth}
-                  name={draftName}
-                  onCommit={commitDraft}
-                  onCancel={() => setDraft(null)}
-                />
-              ) : (
-                <VirtualFolderRow
-                  node={item.node}
-                  depth={ctx.depth}
-                  expanded={ctx.expanded}
-                  active={location.pathname === paths.virtualFolder(item.node.id)}
-                  renaming={renamingId === item.node.id}
-                  tree={virtualRoots}
-                  onToggle={() => toggleVirtual(item.node.id)}
-                  onOpen={() => {
-                    clearTarget();
-                    navigate(paths.virtualFolder(item.node.id));
-                  }}
-                  onCreateChild={() => startChildDraft(item.node.id)}
-                  onStartRename={() => {
-                    setRenamingId(item.node.id);
-                    setDraft(null);
-                    setError(null);
-                  }}
-                  onRenameCommit={(name) =>
-                    renameVirtualMutation.mutate({ id: item.node.id, name })
-                  }
-                  onRenameCancel={() => setRenamingId(null)}
-                  onDelete={() => setPendingVirtualDelete(item.node)}
-                  onMove={moveVirtual}
-                  onReorder={reorderVirtual}
-                  canMoveUp={locateSibling(virtualRoots, item.node.id)?.index !== 0}
-                  canMoveDown={(() => {
-                    const spot = locateSibling(virtualRoots, item.node.id);
-                    return Boolean(spot && spot.index < spot.siblings.length - 1);
-                  })()}
-                  onMoveUp={() => shiftVirtual(item.node.id, -1)}
-                  onMoveDown={() => shiftVirtual(item.node.id, 1)}
-                  onCollapseSelf={() => collapseVirtualSelf(item.node.id)}
-                  onCollapseAll={collapseVirtualAll}
-                  onDropAssets={(assetIds) =>
-                    dropMembersMutation.mutate({ folderId: item.node.id, assetIds })
-                  }
-                />
-              )
-            }
-          />
-        )}
-
-        {draft?.parentId === null && (
-          <ul role="tree" className="space-y-0.5">
-            <li role="treeitem">
-              <DraftRow
-                key={draftKey}
-                depth={0}
-                name={draftName}
-                onCommit={commitDraft}
-                onCancel={() => setDraft(null)}
-              />
-            </li>
-          </ul>
+        {visibleVirtualRows.length > 0 && (
+          <DndContext
+            sensors={sensors}
+            collisionDetection={virtualCollisionDetection}
+            onDragStart={onVirtualDragStart}
+            onDragOver={onVirtualDragOver}
+            onDragEnd={onVirtualDragEnd}
+            onDragCancel={() => {
+              setActiveVirtualId(null);
+              setVirtualDrop(null);
+            }}
+          >
+            <SortableContext items={sortableVirtualIds} strategy={noSortingStrategy}>
+              <ul role="tree" className="space-y-0.5">
+                {visibleVirtualRows.map((row) => {
+                  const drop = virtualDrop?.overId === row.id ? virtualDrop.zone : null;
+                  const node = row.node;
+                  return (
+                    <li
+                      key={row.id}
+                      role="treeitem"
+                      aria-expanded={
+                        node && (node.children.length > 0 || draft?.parentId === node.id)
+                          ? expandedVirtual.has(row.id)
+                          : undefined
+                      }
+                    >
+                      {!node ? (
+                        <DraftRow
+                          key={draftKey}
+                          depth={row.depth}
+                          name={draftName}
+                          onCommit={commitDraft}
+                          onCancel={() => setDraft(null)}
+                        />
+                      ) : (
+                        <VirtualFolderRow
+                          node={node}
+                          depth={row.depth}
+                          expanded={expandedVirtual.has(row.id)}
+                          active={location.pathname === paths.virtualFolder(node.id)}
+                          renaming={renamingId === node.id}
+                          tree={virtualRoots}
+                          dropActive={drop === "inside"}
+                          dropEdge={drop === "before" || drop === "after" ? drop : undefined}
+                          onToggle={() => toggleVirtual(node.id)}
+                          onOpen={() => {
+                            clearTarget();
+                            navigate(paths.virtualFolder(node.id));
+                          }}
+                          onCreateChild={() => startChildDraft(node.id)}
+                          onStartRename={() => {
+                            setRenamingId(node.id);
+                            setDraft(null);
+                            setError(null);
+                          }}
+                          onRenameCommit={(name) =>
+                            renameVirtualMutation.mutate({ id: node.id, name })
+                          }
+                          onRenameCancel={() => setRenamingId(null)}
+                          onDelete={() => setPendingVirtualDelete(node)}
+                          onMove={moveVirtual}
+                          canMoveUp={locateSibling(virtualRoots, node.id)?.index !== 0}
+                          canMoveDown={(() => {
+                            const spot = locateSibling(virtualRoots, node.id);
+                            return Boolean(spot && spot.index < spot.siblings.length - 1);
+                          })()}
+                          onMoveUp={() => shiftVirtual(node.id, -1)}
+                          onMoveDown={() => shiftVirtual(node.id, 1)}
+                          onCollapseSelf={() => collapseVirtualSelf(node.id)}
+                          onCollapseAll={collapseVirtualAll}
+                          onDropAssets={(assetIds) =>
+                            dropMembersMutation.mutate({ folderId: node.id, assetIds })
+                          }
+                        />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </SortableContext>
+            <DragOverlay dropAnimation={null}>
+              {activeVirtualNode && (
+                <div className="rounded-md bg-background/95 shadow-md ring-1 ring-border">
+                  <TreeRow
+                    depth={0}
+                    kind="virtual"
+                    icon={<Folder className="size-3.5" aria-hidden />}
+                    label={activeVirtualNode.name}
+                    count={activeVirtualNode.asset_count}
+                    badge={
+                      <span className="shrink-0 rounded bg-sky-500/10 px-1 text-[9px] leading-4 font-medium text-sky-600">
+                        {" "}{translate("虚")}{" "}</span>
+                    }
+                    active
+                  />
+                </div>
+              )}
+            </DragOverlay>
+          </DndContext>
         )}
       </div>
 

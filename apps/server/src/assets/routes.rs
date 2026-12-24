@@ -25,7 +25,8 @@ use hdm_api_contract::{
     CreateBoardRequest, CreateClipRequest, CreateLinkRequest, CreateTagRequest, CreateTextRequest,
     CreateWatchRootRequest, CreateWebAssetResponse, DuplicateListResponse, ExportAssetsRequest,
     ExportAssetsResponse, FetchSubtitleResponse, ImportUrlRequest, ImportUrlResponse,
-    MergeTagsRequest, MergeTagsResponse, PutVirtualFolderTreeRequest, ScanFilterResponse,
+    MergeTagsRequest, MergeTagsResponse, PutVirtualFolderTreeRequest, RenameWatchFolderRequest,
+    RenameWatchFolderResponse, ScanFilterResponse,
     ScanFilterWarning, ScanRequest, ScanResponse, ScanStatusResponse, ScreenshotCreateResponse,
     ScreenshotQuery, SearchIdsResponse, SearchRequest, SearchResultKind, SemanticEngine,
     SubtitleSearchResponse, SubtitleSegmentsDTO, SubtitleTrackDTO, TagDTO, ThumbnailSize,
@@ -40,7 +41,7 @@ use hdm_api_contract::{
     EVENTS_PATH, IMPORT_URL_PATH, SCAN_CANCEL_PATH, SCAN_FILTER_PATH, SCAN_PATH, SCAN_STATUS_PATH,
     SEARCH_IDS_PATH, SEARCH_PATH, TAGS_MERGE_PATH, TAGS_PATH, TAG_ASSOCIATIONS_PATH,
     TAG_BY_ID_PATH, TRASH_EMPTY_PATH, TRASH_ITEM_PATH, TRASH_PATH, VIRTUAL_FOLDERS_TREE_PATH,
-    VIRTUAL_FOLDER_MEMBERS_PATH, WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH,
+    VIRTUAL_FOLDER_MEMBERS_PATH,     WATCH_ROOTS_PATH, WATCH_ROOT_BY_ID_PATH, WATCH_ROOT_RENAME_PATH,
     WATCH_ROOT_SUBFOLDERS_PATH,
 };
 use model_runtime::ToolId;
@@ -133,6 +134,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(WATCH_ROOT_BY_ID_PATH, delete(delete_watch_root))
         .route(WATCH_ROOT_SUBFOLDERS_PATH, get(list_watch_subfolders))
+        .route(WATCH_ROOT_RENAME_PATH, patch(rename_watch_folder))
         // ============ 虚拟文件夹（整树 GET/PUT；成员另写） ============
         .route(
             VIRTUAL_FOLDERS_TREE_PATH,
@@ -908,6 +910,16 @@ async fn create_watch_root(
     Ok((StatusCode::CREATED, Json(dto)))
 }
 
+/// `PATCH /api/watch-roots/{id}/rename`：真改磁盘目录名，并同步库内路径。
+async fn rename_watch_folder(
+    state: LibState,
+    Path(id): Path<String>,
+    payload: Result<Json<RenameWatchFolderRequest>, JsonRejection>,
+) -> Result<Json<RenameWatchFolderResponse>, ApiError> {
+    let Json(request) = payload.map_err(invalid_json)?;
+    Ok(Json(watcher::rename_folder(&state.watch, &id, request).await?))
+}
+
 /// `DELETE /api/watch-roots/{id}`：只停监控，不动已入库素材，幂等返回 204。
 async fn delete_watch_root(
     state: LibState,
@@ -1099,6 +1111,7 @@ mod tests {
             MODEL_CANCEL_PATH,
             MODEL_STATUS_PATH,
             WATCH_ROOT_BY_ID_PATH,
+            WATCH_ROOT_RENAME_PATH,
             WATCH_ROOT_SUBFOLDERS_PATH,
             ASSET_LINKS_PATH,
             ASSET_TEXTS_PATH,

@@ -15,7 +15,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use hdm_api_contract::{CreateWatchRootRequest, WatchChangeKind, WatchRootDTO};
+use hdm_api_contract::{
+    CreateWatchRootRequest, RenameWatchFolderRequest, RenameWatchFolderResponse, WatchChangeKind,
+    WatchRootDTO,
+};
 use notify::{event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::{
     sync::{broadcast, mpsc, Mutex},
@@ -720,6 +723,168 @@ pub async fn remove_root(service: &Arc<WatchService>, id: &str) -> Result<(), Ap
     Ok(())
 }
 
+/// 校验单个目录名，避免路径分隔符、`..` 与 Windows 保留名落到磁盘操作里。
+fn validate_folder_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 120 {
+        return Err(ApiError::InvalidRequest("文件夹名称不能为空且不能超过 120 字符".to_string()));
+    }
+    if name.contains(['/', '\\', '\0']) || name == "." || name == ".." {
+        return Err(ApiError::InvalidPath("文件夹名称不能包含路径分隔符".to_string()));
+    }
+    let upper = name.to_ascii_uppercase();
+    let stem = upper.split('.').next().unwrap_or("");
+    if matches!(
+        stem,
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6"
+            | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6"
+            | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        return Err(ApiError::InvalidPath("不能使用系统保留名称".to_string()));
+    }
+    Ok(name.to_string())
+}
+
+/// 把请求里的相对子路径解析成安全的 PathBuf（拒绝 `..` 逃逸）。
+fn parse_relative_subfolder(rel: Option<&str>) -> Result<PathBuf, ApiError> {
+    let mut out = PathBuf::new();
+    for segment in rel.unwrap_or("").split(['/', '\\']) {
+        let segment = segment.trim();
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." || segment.contains('\0') {
+            return Err(ApiError::InvalidPath("相对路径不能包含 ..".to_string()));
+        }
+        out.push(segment);
+    }
+    Ok(out)
+}
+
+/// 重命名监控根或其下的磁盘子目录：真改磁盘目录名，并同步 watch_roots / assets 路径与 watcher。
+pub async fn rename_folder(
+    service: &Arc<WatchService>,
+    root_id: &str,
+    request: RenameWatchFolderRequest,
+) -> Result<RenameWatchFolderResponse, ApiError> {
+    let new_name = validate_folder_name(&request.new_name)?;
+    let rel = parse_relative_subfolder(request.rel.as_deref())?;
+    let is_root = rel.as_os_str().is_empty();
+
+    let root: Option<(String,)> = sqlx::query_as("SELECT path FROM watch_roots WHERE id = ?")
+        .bind(root_id)
+        .fetch_optional(service.db.pool())
+        .await
+        .map_err(anyhow::Error::from)?;
+    let Some((root_path,)) = root else {
+        return Err(ApiError::InvalidRequest("监控目录不存在".to_string()));
+    };
+
+    let old_dir = if is_root {
+        PathBuf::from(&root_path)
+    } else {
+        PathBuf::from(&root_path).join(&rel)
+    };
+    let old_dir = path_utils::normalize_for_db(&old_dir);
+    let old_fs = PathBuf::from(&old_dir);
+    if !std::fs::symlink_metadata(&old_fs)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+    {
+        return Err(ApiError::InvalidPath(format!("目录不存在或不可访问: {old_dir}")));
+    }
+
+    let parent = old_fs
+        .parent()
+        .ok_or_else(|| ApiError::InvalidPath("无法定位父目录".to_string()))?;
+    let new_fs = parent.join(&new_name);
+    let new_dir = path_utils::normalize_for_db(&new_fs);
+    if path_utils::is_path_within(&old_dir, &new_dir)
+        && path_utils::is_path_within(&new_dir, &old_dir)
+    {
+        // 大小写不同但指向同一目录（Windows 常见）：无需改动。
+        return Ok(RenameWatchFolderResponse {
+            name: new_name,
+            path: old_dir,
+        });
+    }
+    if new_fs.symlink_metadata().is_ok() {
+        return Err(ApiError::Conflict(format!("目标目录已存在: {new_dir}")));
+    }
+
+    // 目标不能落进数据目录，且与其它监控根不能构成父子覆盖（与 add_root 一致）。
+    if path_utils::is_within_root(&new_fs, &service.config.data_dir) {
+        return Err(ApiError::InvalidPath(
+            "不能监控数据目录（缩略图写入会自我触发）".to_string(),
+        ));
+    }
+    let roots: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, path FROM watch_roots")
+            .fetch_all(service.db.pool())
+            .await
+            .map_err(anyhow::Error::from)?;
+    for (other_id, other_path) in roots {
+        if other_id == root_id {
+            continue;
+        }
+        if path_utils::is_path_within(&other_path, &new_dir)
+            || path_utils::is_path_within(&new_dir, &other_path)
+        {
+            return Err(ApiError::WatchRootOverlap {
+                detail: format!("目录已被其它监控根「{other_path}」覆盖"),
+            });
+        }
+    }
+
+    // 磁盘上先改名，失败（被占用 / 权限不足）时数据库保持原状。
+    std::fs::rename(&old_fs, &new_fs).map_err(|error| {
+        tracing::warn!(old = old_dir, new = new_dir, %error, "重命名磁盘目录失败");
+        ApiError::Conflict(format!("目录重命名失败（可能被占用）: {error}"))
+    })?;
+
+    let root_id_owned = root_id.to_string();
+    let new_root = new_dir.clone();
+    let db_result: Result<(), anyhow::Error> = async {
+        if is_root {
+            service
+                .db
+                .write(move |pool| async move {
+                    sqlx::query("UPDATE watch_roots SET path = ? WHERE id = ?")
+                        .bind(&new_root)
+                        .bind(&root_id_owned)
+                        .execute(&pool)
+                        .await?;
+                    Ok(())
+                })
+                .await?;
+        }
+        // 同步所有指向旧目录的绝对路径（素材、缩略图、字幕侧车）。
+        asset_db::rebase_library_paths(
+            &service.db,
+            old_dir.trim_end_matches(['/', '\\']),
+            new_dir.trim_end_matches(['/', '\\']),
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(error) = db_result {
+        // 数据库写失败时把磁盘目录名改回去，避免出现「磁盘已改、库里还是旧路径」。
+        let _ = std::fs::rename(&new_fs, &old_fs);
+        return Err(ApiError::Internal(error.context("重命名目录后同步路径失败")));
+    }
+
+    if let Err(error) = service.restart().await {
+        tracing::warn!(error = %format!("{error:#}"), "重命名目录后重启 watcher 失败");
+    }
+
+    Ok(RenameWatchFolderResponse {
+        name: new_name,
+        path: new_dir,
+    })
+}
+
 fn map_insert_error(error: anyhow::Error) -> ApiError {
     match error.downcast_ref::<sqlx::Error>() {
         Some(sql_error) if is_unique_violation(sql_error) => ApiError::DuplicateWatchRoot,
@@ -1184,6 +1349,89 @@ mod tests {
 
         remove_root(&service, &dto.id).await.unwrap();
         remove_root(&service, "not-a-real-id").await.unwrap();
+        service.stop().await;
+    }
+
+    #[tokio::test]
+    async fn rename_folder_changes_disk_and_syncs_db_paths() {
+        let fx = fixture().await;
+        let service = service(&fx);
+        let watched = fx.dir.path().join("media");
+        std::fs::create_dir_all(&watched).unwrap();
+        let file = watched.join("a.png");
+        std::fs::write(&file, b"x").unwrap();
+        insert_asset(&fx.db, &file).await;
+
+        let dto = add_root(
+            &service,
+            CreateWatchRootRequest {
+                path: watched.to_string_lossy().to_string(),
+                recursive: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let renamed = rename_folder(
+            &service,
+            &dto.id,
+            RenameWatchFolderRequest {
+                new_name: "media-new".to_string(),
+                rel: None,
+            },
+        )
+        .await
+        .unwrap();
+        let expected = fx.dir.path().join("media-new");
+        assert_eq!(renamed.path, path_utils::normalize_for_db(&expected));
+        assert!(expected.is_dir());
+        assert!(!watched.exists());
+        assert!(expected.join("a.png").is_file());
+        assert_eq!(list_roots(&fx.db).await.unwrap()[0].path, renamed.path);
+        let stored: String =
+            sqlx::query_scalar("SELECT file_path FROM assets").fetch_one(fx.db.pool()).await.unwrap();
+        assert_eq!(stored, path_utils::normalize_for_db(&expected.join("a.png")));
+
+        // 子目录改名：只改磁盘最后一段，并同步该前缀下的素材路径。
+        let sub = expected.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let sub_file = sub.join("b.png");
+        std::fs::write(&sub_file, b"y").unwrap();
+        insert_asset(&fx.db, &sub_file).await;
+        let renamed_sub = rename_folder(
+            &service,
+            &dto.id,
+            RenameWatchFolderRequest {
+                new_name: "sub2".to_string(),
+                rel: Some("sub".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(renamed_sub.name, "sub2");
+        assert!(expected.join("sub2").is_dir());
+        let stored_sub: String =
+            sqlx::query_scalar("SELECT file_path FROM assets WHERE file_name = 'b.png'")
+                .fetch_one(fx.db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            stored_sub,
+            path_utils::normalize_for_db(&expected.join("sub2").join("b.png"))
+        );
+
+        let invalid = rename_folder(
+            &service,
+            &dto.id,
+            RenameWatchFolderRequest {
+                new_name: "../escape".to_string(),
+                rel: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(invalid, ApiError::InvalidPath(_)));
+
         service.stop().await;
     }
 }
