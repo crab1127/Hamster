@@ -16,8 +16,8 @@ use std::{
 };
 
 use hdm_api_contract::{
-    CreateWatchRootRequest, RenameWatchFolderRequest, RenameWatchFolderResponse, WatchChangeKind,
-    WatchRootDTO,
+    CreateWatchRootRequest, CreateWatchRootResponse, RenameWatchFolderRequest,
+    RenameWatchFolderResponse, WatchChangeKind, WatchRootCreateOutcome, WatchRootDTO,
 };
 use notify::{event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::{
@@ -496,15 +496,17 @@ pub async fn list_roots(db: &Db) -> anyhow::Result<Vec<WatchRootDTO>> {
     .fetch_all(db.pool())
     .await?;
 
-    Ok(rows
-        .into_iter()
-        .map(|(id, path, recursive, created_at)| WatchRootDTO {
-            id,
-            path,
-            recursive: recursive != 0,
-            created_at,
-        })
-        .collect())
+    Ok(rows.into_iter().map(watch_root_dto).collect())
+}
+
+fn watch_root_dto(row: (String, String, i64, String)) -> WatchRootDTO {
+    let (id, path, recursive, created_at) = row;
+    WatchRootDTO {
+        id,
+        path,
+        recursive: recursive != 0,
+        created_at,
+    }
 }
 
 /// 侧栏懒展开：用已入库 `file_path` 聚合某前缀下的下一级子目录（不扫磁盘）。
@@ -597,13 +599,20 @@ fn escape_like_literal(value: &str) -> String {
         .replace('_', "\\_")
 }
 
-/// 添加监控目录：校验路径 → 落库 → 重启 watcher。
+/// 添加监控目录：校验路径 → 与已有根合并 → 落库 → 重启 watcher。
 ///
-/// watcher 启动失败时回滚这条记录：接口说成功就必须真的在监控。
+/// 监控根集合始终维护为「互不包含的极大根」，因此结果不依赖添加顺序：
+/// - 先加子再加父：父目录自动吸收（替换）已有子根，返回 `replaced`；
+/// - 先加父再加子：已有祖先根覆盖新路径，幂等返回 `already_covered`；
+/// - 完全相同：幂等返回 `already_added`；
+/// - 互不重叠：直接新增，返回 `added`。
+///
+/// 判定与写入在同一把写锁内完成，避免并发添加看到过期的根集合。
+/// watcher 启动失败时回滚：删掉新根并恢复被吸收的子根——接口说成功就必须真的在监控。
 pub async fn add_root(
     service: &Arc<WatchService>,
     request: CreateWatchRootRequest,
-) -> Result<WatchRootDTO, ApiError> {
+) -> Result<CreateWatchRootResponse, ApiError> {
     let raw = request.path.trim();
     if raw.is_empty() {
         return Err(ApiError::InvalidPath("路径不能为空".to_string()));
@@ -624,82 +633,137 @@ pub async fn add_root(
 
     let path = path_utils::normalize_for_db(&canonical);
     let recursive = request.recursive.unwrap_or(true);
-
-    // 先查一次给出友好的 409；唯一索引仍作为并发兜底。
-    let existing: Option<(String,)> = sqlx::query_as("SELECT id FROM watch_roots WHERE path = ?")
-        .bind(&path)
-        .fetch_optional(service.db.pool())
-        .await
-        .map_err(anyhow::Error::from)?;
-    if existing.is_some() {
-        return Err(ApiError::DuplicateWatchRoot);
-    }
-
-    // 父子包含也要拦：并存会重复扫同一批文件、侧栏父子重复，删父根后子根还在，
-    // 用户会以为“删了还能看到”。想单独监控子目录属于排除规则，不该用重复根表达。
-    let roots: Vec<(String,)> = sqlx::query_as("SELECT path FROM watch_roots")
-        .fetch_all(service.db.pool())
-        .await
-        .map_err(anyhow::Error::from)?;
-    for (other,) in roots {
-        if path_utils::is_path_within(&other, &path) {
-            return Err(ApiError::WatchRootOverlap {
-                detail: format!("该目录已被「{other}」覆盖，无需重复添加"),
-            });
-        }
-        if path_utils::is_path_within(&path, &other) {
-            return Err(ApiError::WatchRootOverlap {
-                detail: format!("已监控其子目录「{other}」，请先停止监控该子目录"),
-            });
-        }
-    }
-
     let id = Uuid::now_v7().to_string();
     let created_at = utils::now_rfc3339();
-    let insert_id = id.clone();
-    let insert_path = path.clone();
-    let insert_created_at = created_at.clone();
-    service
+
+    let (response, replaced_rows) = service
         .db
-        .write(move |pool| async move {
-            sqlx::query(
-                "INSERT INTO watch_roots (id, path, recursive, created_at) VALUES (?, ?, ?, ?)",
-            )
-            .bind(&insert_id)
-            .bind(&insert_path)
-            .bind(if recursive { 1_i64 } else { 0_i64 })
-            .bind(&insert_created_at)
-            .execute(&pool)
-            .await?;
-            Ok(())
+        .write({
+            let path = path.clone();
+            let id = id.clone();
+            let created_at = created_at.clone();
+            move |pool| async move {
+                let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+                    "SELECT id, path, recursive, created_at FROM watch_roots ORDER BY created_at",
+                )
+                .fetch_all(&pool)
+                .await?;
+
+                let mut coverer: Option<WatchRootDTO> = None;
+                let mut descendants: Vec<WatchRootDTO> = Vec::new();
+                for row in rows {
+                    let dto = watch_root_dto(row);
+                    if dto.path == path {
+                        coverer = Some(dto);
+                        break;
+                    }
+                    // is_path_within(outer, inner) 表示 inner 位于 outer 之内。
+                    if path_utils::is_path_within(&path, &dto.path) {
+                        descendants.push(dto);
+                    } else if path_utils::is_path_within(&dto.path, &path) {
+                        coverer = Some(dto);
+                    }
+                }
+
+                // 极大根集合下，祖先覆盖与后代集合不会同时非空。
+                if let Some(existing) = coverer {
+                    let outcome = if existing.path == path {
+                        WatchRootCreateOutcome::AlreadyAdded
+                    } else {
+                        WatchRootCreateOutcome::AlreadyCovered
+                    };
+                    return Ok((
+                        CreateWatchRootResponse {
+                            root: existing,
+                            outcome,
+                            replaced_roots: Vec::new(),
+                        },
+                        Vec::new(),
+                    ));
+                }
+
+                let outcome = if descendants.is_empty() {
+                    WatchRootCreateOutcome::Added
+                } else {
+                    WatchRootCreateOutcome::Replaced
+                };
+
+                let mut tx = pool.begin().await?;
+                for old in &descendants {
+                    sqlx::query("DELETE FROM watch_roots WHERE id = ?")
+                        .bind(&old.id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query(
+                    "INSERT INTO watch_roots (id, path, recursive, created_at) VALUES (?, ?, ?, ?)",
+                )
+                .bind(&id)
+                .bind(&path)
+                .bind(if recursive { 1_i64 } else { 0_i64 })
+                .bind(&created_at)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+
+                Ok((
+                    CreateWatchRootResponse {
+                        root: WatchRootDTO {
+                            id,
+                            path,
+                            recursive,
+                            created_at,
+                        },
+                        outcome,
+                        replaced_roots: descendants.clone(),
+                    },
+                    descendants,
+                ))
+            }
         })
         .await
         .map_err(map_insert_error)?;
 
+    if matches!(
+        response.outcome,
+        WatchRootCreateOutcome::AlreadyAdded | WatchRootCreateOutcome::AlreadyCovered
+    ) {
+        return Ok(response);
+    }
+
     if let Err(error) = service.restart().await {
-        // 记录留着但没挂上监控，等于接口撒谎：删掉再报错。
-        let rollback_id = id.clone();
+        // 记录留着但没挂上监控，等于接口撒谎：删新根、恢复被吸收的子根。
+        let rollback_id = response.root.id.clone();
+        let restore = replaced_rows;
         let _ = service
             .db
             .write(move |pool| async move {
+                let mut tx = pool.begin().await?;
                 sqlx::query("DELETE FROM watch_roots WHERE id = ?")
                     .bind(&rollback_id)
-                    .execute(&pool)
+                    .execute(&mut *tx)
                     .await?;
+                for old in restore {
+                    sqlx::query(
+                        "INSERT INTO watch_roots (id, path, recursive, created_at) VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(&old.id)
+                    .bind(&old.path)
+                    .bind(if old.recursive { 1_i64 } else { 0_i64 })
+                    .bind(&old.created_at)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                tx.commit().await?;
                 Ok(())
             })
             .await;
         return Err(ApiError::Internal(
-            error.context(format!("监控目录已保存但 watcher 启动失败: {path}")),
+            error.context(format!("监控目录已保存但 watcher 启动失败: {}", response.root.path)),
         ));
     }
 
-    Ok(WatchRootDTO {
-        id,
-        path,
-        recursive,
-        created_at,
-    })
+    Ok(response)
 }
 
 /// 删除监控目录：只停监控，不动已入库素材。幂等，id 不存在也返回 204。
@@ -1285,8 +1349,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(dto.recursive, "缺省递归");
-        assert_eq!(dto.path, path_utils::normalize_for_db(&watched));
+        assert_eq!(dto.outcome, WatchRootCreateOutcome::Added);
+        assert!(dto.root.recursive, "缺省递归");
+        assert_eq!(dto.root.path, path_utils::normalize_for_db(&watched));
 
         let roots = list_roots(&fx.db).await.unwrap();
         assert_eq!(roots.len(), 1);
@@ -1299,8 +1364,9 @@ mod tests {
             },
         )
         .await
-        .unwrap_err();
-        assert!(matches!(duplicate, ApiError::DuplicateWatchRoot));
+        .unwrap();
+        assert_eq!(duplicate.outcome, WatchRootCreateOutcome::AlreadyAdded);
+        assert_eq!(duplicate.root.path, dto.root.path);
 
         let missing = add_root(
             &service,
@@ -1328,6 +1394,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn add_root_parent_absorbs_existing_child_roots() {
+        let fx = fixture().await;
+        let service = service(&fx);
+        let parent = fx.dir.path().join("pictures");
+        let child = parent.join("screenshots");
+        let sibling = parent.join("camera_roll");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let asset = child.join("shot.png");
+        std::fs::write(&asset, b"png").unwrap();
+        insert_asset(&fx.db, &asset).await;
+
+        let first = add_root(
+            &service,
+            CreateWatchRootRequest {
+                path: child.to_string_lossy().to_string(),
+                recursive: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.outcome, WatchRootCreateOutcome::Added);
+
+        let second = add_root(
+            &service,
+            CreateWatchRootRequest {
+                path: sibling.to_string_lossy().to_string(),
+                recursive: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.outcome, WatchRootCreateOutcome::Added);
+
+        // 先子后父：父根一次性吸收全部子根，已入库素材不受影响
+        let upgraded = add_root(
+            &service,
+            CreateWatchRootRequest {
+                path: parent.to_string_lossy().to_string(),
+                recursive: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(upgraded.outcome, WatchRootCreateOutcome::Replaced);
+        assert_eq!(upgraded.replaced_roots.len(), 2);
+        let roots = list_roots(&fx.db).await.unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].path, upgraded.root.path);
+        assert!(upgraded.root.recursive);
+        assert_eq!(count(fx.db.pool(), "SELECT COUNT(*) FROM assets").await, 1);
+
+        // 吸收后再加子根：幂等返回已有的父根
+        let covered = add_root(
+            &service,
+            CreateWatchRootRequest {
+                path: child.to_string_lossy().to_string(),
+                recursive: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(covered.outcome, WatchRootCreateOutcome::AlreadyCovered);
+        assert_eq!(covered.root.path, upgraded.root.path);
+        assert_eq!(list_roots(&fx.db).await.unwrap().len(), 1);
+
+        service.stop().await;
+    }
+
+    #[tokio::test]
+    async fn add_root_under_existing_parent_is_idempotent() {
+        let fx = fixture().await;
+        let service = service(&fx);
+        let parent = fx.dir.path().join("pictures");
+        let child = parent.join("screenshots");
+        std::fs::create_dir_all(&child).unwrap();
+
+        let first = add_root(
+            &service,
+            CreateWatchRootRequest {
+                path: parent.to_string_lossy().to_string(),
+                recursive: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.outcome, WatchRootCreateOutcome::Added);
+
+        // 先父后子：与反向顺序收敛到同一个 {parent} 状态
+        let second = add_root(
+            &service,
+            CreateWatchRootRequest {
+                path: child.to_string_lossy().to_string(),
+                recursive: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.outcome, WatchRootCreateOutcome::AlreadyCovered);
+        assert_eq!(second.root.id, first.root.id);
+        let roots = list_roots(&fx.db).await.unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].path, first.root.path);
+
+        service.stop().await;
+    }
+
+    #[tokio::test]
     async fn remove_root_is_idempotent() {
         let fx = fixture().await;
         let service = service(&fx);
@@ -1344,10 +1518,10 @@ mod tests {
         .await
         .unwrap();
 
-        remove_root(&service, &dto.id).await.unwrap();
+        remove_root(&service, &dto.root.id).await.unwrap();
         assert!(list_roots(&fx.db).await.unwrap().is_empty());
 
-        remove_root(&service, &dto.id).await.unwrap();
+        remove_root(&service, &dto.root.id).await.unwrap();
         remove_root(&service, "not-a-real-id").await.unwrap();
         service.stop().await;
     }
@@ -1374,7 +1548,7 @@ mod tests {
 
         let renamed = rename_folder(
             &service,
-            &dto.id,
+            &dto.root.id,
             RenameWatchFolderRequest {
                 new_name: "media-new".to_string(),
                 rel: None,
@@ -1400,7 +1574,7 @@ mod tests {
         insert_asset(&fx.db, &sub_file).await;
         let renamed_sub = rename_folder(
             &service,
-            &dto.id,
+            &dto.root.id,
             RenameWatchFolderRequest {
                 new_name: "sub2".to_string(),
                 rel: Some("sub".to_string()),
@@ -1422,7 +1596,7 @@ mod tests {
 
         let invalid = rename_folder(
             &service,
-            &dto.id,
+            &dto.root.id,
             RenameWatchFolderRequest {
                 new_name: "../escape".to_string(),
                 rel: None,

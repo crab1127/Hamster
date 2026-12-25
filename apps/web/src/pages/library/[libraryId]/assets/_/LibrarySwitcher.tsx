@@ -48,7 +48,6 @@ import {
 } from "@hdm/ui/components/dropdown-menu";
 import { toast } from "@hdm/ui/components/toast";
 import { librariesApi, watchRootsApi } from "@/api/assets";
-import { ApiError } from "@/api/client";
 import { useCurrentLibrary } from "@/api/useCurrentLibrary";
 import type { LibraryDTO, LibraryMetadata } from "@/api/types";
 import { queryKeys } from "@assets/_/hooks";
@@ -121,17 +120,33 @@ export function LibrarySwitcher() {
     if (mode === "index") {
       for (const path of picked) {
         try {
-          await watchRootsApi.create({ path, recursive: true });
-        } catch (cause) {
-          // 已在监控中不算失败：目录可能还没入库，继续扫描即可。
-          if (!(cause instanceof ApiError && cause.code === "DUPLICATE_WATCH_ROOT")) {
+          const result = await watchRootsApi.create({ path, recursive: true });
+          // 父目录自动吸收子根、子目录已被祖先覆盖都不是错误：不阻断后面的扫描。
+          if (result.outcome === "replaced") {
             toast.add({
-              title: translate("添加文件夹失败"),
-              description: describeError(cause),
-              type: "error",
+              title: translate("已自动升级为父目录"),
+              description: translate("已自动替换 {{p0}} 个子目录：{{p1}}", {
+                p0: result.replaced_roots.length,
+                p1: result.root.path,
+              }),
+              type: "success",
             });
-            return;
+          } else if (result.outcome === "already_covered") {
+            toast.add({
+              title: translate("已在监控范围内"),
+              description: translate("由「{{p0}}」覆盖，无需重复添加", {
+                p0: result.root.path,
+              }),
+              type: "success",
+            });
           }
+        } catch (cause) {
+          toast.add({
+            title: translate("添加文件夹失败"),
+            description: describeError(cause),
+            type: "error",
+          });
+          return;
         }
       }
     }

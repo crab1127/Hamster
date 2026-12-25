@@ -39,6 +39,19 @@ export function formatDate(iso?: string): string {
   return date.toISOString().slice(0, 10);
 }
 
+/** ISO 时间转 `YYYY-MM-DD HHmmss`（本地时间），用于 Windows 图标视图的导入时间行。 */
+export function formatImportStamp(iso?: string): string {
+  if (!iso) {
+    return "";
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
 /** 语义相似度：0~1 的余弦值保留两位；非语义结果（无分数）返回 undefined。 */
 export function formatScore(score?: number): string | undefined {
   if (score === undefined || !Number.isFinite(score)) {

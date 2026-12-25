@@ -18,7 +18,6 @@ import { Inspector } from "./_/Inspector"
 import { LibrarySidebar } from "./_/LibrarySidebar"
 import { LibrarySwitcher } from "./_/LibrarySwitcher"
 import { ScanProvider, useScanContext } from "./_/ScanProvider"
-import { useAssetsUiStore } from "./_/selectionStore"
 import { AssetsModuleSearch } from "./_/search/AssetsModuleSearch"
 
 /** 模块级缓存：侧栏切走后再回来，保留侧栏/列表滚动与扫描态。 */
@@ -166,10 +165,8 @@ function LiveHint() {
  * 信息面板与侧栏同属壳层，切换子路由不卸载 → 面板不消失、选中态保留。
  */
 export default function AssetsLayout() {
-  const inspectorOpen = useAssetsUiStore((state) => state.inspectorOpen)
-  const panelIds = inspectorOpen
-    ? ["assets-sidebar", "assets-main", "assets-inspector"]
-    : ["assets-sidebar", "assets-main"]
+  // 信息面板常驻：只保留三栏布局，不再提供显隐开关。
+  const panelIds = ["assets-sidebar", "assets-main", "assets-inspector"]
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "hdm-assets-shell",
     panelIds,
@@ -184,9 +181,7 @@ export default function AssetsLayout() {
         </div>
       </ModuleHeader>
       <Content className="relative flex min-h-0 flex-1">
-        {/* 不能给 Group 加随 panelIds 变化的 key：那样每次收/展 Inspector 都会整组卸载重建，
-            侧栏、列表滚动、KeepAlive 页面全部重置。库本身支持条件渲染 Panel（面板注册/注销时
-            重新挂载轴并保留内存布局），多套布局由 useDefaultLayout 的 panelIds 区分。 */}
+        {/* 三栏固定常驻，不给 Group 加 key：避免切换/刷新时整组卸载重建导致滚动与 KeepAlive 丢失。 */}
         <ResizablePanelGroup
           orientation="horizontal"
           className="h-full min-h-0 w-full"
@@ -211,20 +206,16 @@ export default function AssetsLayout() {
               <LiveHint />
             </div>
           </ResizablePanel>
-          {inspectorOpen && (
-            <>
-              <ResizableHandle withHandle />
-              <ResizablePanel
-                id="assets-inspector"
-                defaultSize={360}
-                minSize={280}
-                groupResizeBehavior="preserve-pixel-size"
-                className="min-h-0"
-              >
-                <Inspector />
-              </ResizablePanel>
-            </>
-          )}
+          <ResizableHandle withHandle />
+          <ResizablePanel
+            id="assets-inspector"
+            defaultSize={360}
+            minSize={280}
+            groupResizeBehavior="preserve-pixel-size"
+            className="min-h-0"
+          >
+            <Inspector />
+          </ResizablePanel>
         </ResizablePanelGroup>
         <FileDropLayer />
       </Content>

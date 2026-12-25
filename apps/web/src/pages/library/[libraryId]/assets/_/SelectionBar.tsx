@@ -1,7 +1,7 @@
 import { translate } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Download, FolderPlus, Trash2 } from "lucide-react";
+import { Download, FolderPlus, MousePointerClick, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,6 +35,10 @@ interface SelectionBarProps {
   onDone: () => void;
 }
 
+/**
+ * 多选批量操作面板：常驻在右侧信息面板内（不浮在主区底部）。
+ * 打标 / 移标 / 状态 / 虚拟夹 / 导出 / 删除，全部按选中集合分批执行。
+ */
 export function SelectionBar({
   selectedIds,
   tags,
@@ -75,7 +79,7 @@ export function SelectionBar({
     await queryClient.invalidateQueries({ queryKey: ["assets"] });
     const summary = `${translate("已处理 {{p0}} 项", { p0: affected })}${skipped > 0 ? translate("，跳过 {{p0}} 项", { p0: skipped }) : ""}`;
     setResult(summary);
-    // 选择条会随选择清空而卸载，提示改走 toast，否则用户看不到结果。
+    // 面板会随选择清空而卸载，提示改走 toast，否则用户看不到结果。
     toast.add({ title: translate("批量操作完成"), description: summary, type: "success" });
     onDone();
   };
@@ -193,124 +197,163 @@ export function SelectionBar({
   }, [keepAliveActive]);
 
   return (
-    <footer className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-border bg-popover/95 px-3.5 py-2 text-xs shadow-float backdrop-blur-md">
-      <span className="shrink-0 font-medium">{translate("已选 {{p0}} 项", { p0: selectedIds.length })}</span>
-
-      <div className="ml-2 flex items-center gap-1.5">
-        <TagPicker
-          tags={tags}
-          value={[]}
-          label={translate("打标")}
-          hint={translate("给所有选中项加上这些标签。")}
-          disabled={busy}
-          onChange={(ids) => {
-            if (ids.length > 0) {
-              mutation.mutate({ action: "add_tags", extra: { tag_ids: ids } });
-            }
-          }}
-        />
-        <TagPicker
-          tags={tags}
-          value={[]}
-          label={translate("移标")}
-          hint={translate("从所有选中项上移除这些标签。")}
-          disabled={busy}
-          onChange={(ids) => {
-            if (ids.length > 0) {
-              mutation.mutate({ action: "remove_tags", extra: { tag_ids: ids } });
-            }
-          }}
-        />
-        <select
-          aria-label={translate("批量设置使用状态")}
-          disabled={busy}
-          defaultValue=""
-          onChange={(event) => {
-            if (event.target.value === "") {
-              return;
-            }
-            mutation.mutate({
-              action: "update",
-              extra: { usage_status: Number(event.target.value) },
-            });
-            event.target.value = "";
-          }}
-          className="h-8 rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring disabled:opacity-50"
-        >
-          <option value="">{translate("使用状态…")}</option>
-          <option value="0">{translate("标为未使用")}</option>
-          <option value="1">{translate("标为已使用")}</option>
-          <option value="2">{translate("标为已导出")}</option>
-        </select>
-
-        <label className="flex h-8 items-center gap-1 rounded-md border border-input bg-background px-2">
-          <FolderPlus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <select
-            aria-label={translate("添加到虚拟文件夹")}
-            disabled={busy || folderOptions.length === 0}
-            value=""
-            onChange={(event) => {
-              const folderId = event.target.value;
-              if (folderId) {
-                addToFolder.mutate(folderId);
-              }
-              event.target.value = "";
-            }}
-            className="max-w-[140px] bg-transparent text-xs outline-none disabled:opacity-50"
-            title={folderOptions.length === 0 ? translate("先在侧栏新建虚拟文件夹") : translate("添加到虚拟文件夹")}
-          >
-            <option value="">{translate("加入虚拟夹…")}</option>
-            {folderOptions.map((folder) => (
-              <option key={folder.id} value={folder.id}>
-                {"··".repeat(folder.depth)}
-                {folder.depth > 0 ? " " : ""}
-                {folder.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        {currentVirtualFolderId && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => removeFromFolder.mutate(currentVirtualFolderId)}
-          >
-            {" "}{translate("移出当前夹")}{" "}</Button>
-        )}
-
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || !isDesktop()}
-          title={
-            isDesktop()
-              ? translate("导出到文件夹（按虚拟夹分层，成功的自动标为已导出）")
-              : translate("浏览器端不支持导出到文件夹，请在桌面端使用")
-          }
-          onClick={() => void handleExport()}
-        >
-          <Download className="size-3.5" aria-hidden />
-          {" "}{translate("导出")}{" "}</Button>
-
+    <aside className="flex h-full min-h-0 w-full flex-col bg-card">
+      <header className="flex h-[60px] shrink-0 items-center gap-2 border-b border-border px-3">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-semibold leading-tight">
+            {translate("已选 {{p0}} 项", { p0: selectedIds.length })}
+          </p>
+          <p className="mt-0.5 text-[10px] leading-tight text-muted-foreground">
+            {" "}{translate("多选 · 在右侧面板批量操作")}{" "}
+          </p>
+        </div>
         <Button
           variant="ghost"
-          size="sm"
-          className="text-destructive hover:text-destructive"
-          disabled={busy}
-          onClick={() => setDeleteOpen(true)}
+          size="icon-sm"
+          aria-label={translate("取消选择")}
+          title={translate("清空选择")}
+          onClick={onClear}
         >
-          <Trash2 className="size-3.5" aria-hidden />
-          {" "}{translate("删除")}{" "}</Button>
-      </div>
+          <MousePointerClick className="size-4" aria-hidden />
+        </Button>
+      </header>
 
-      <div className="ml-auto flex items-center gap-3">
-        {busy && <span className="text-muted-foreground">{translate("处理中…")}</span>}
-        {result && <span className="text-muted-foreground">{result}</span>}
-        {error && <span className="text-destructive">{error}</span>}
-        <Button variant="ghost" size="sm" onClick={onClear}>
-          {" "}{translate("清空选择")}{" "}</Button>
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 text-xs">
+        <section className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">{translate("标签")}</p>
+          <div className="grid grid-cols-2 gap-1.5">
+            <TagPicker
+              tags={tags}
+              value={[]}
+              label={translate("打标")}
+              hint={translate("给所有选中项加上这些标签。")}
+              disabled={busy}
+              onChange={(ids) => {
+                if (ids.length > 0) {
+                  mutation.mutate({ action: "add_tags", extra: { tag_ids: ids } });
+                }
+              }}
+            />
+            <TagPicker
+              tags={tags}
+              value={[]}
+              label={translate("移标")}
+              hint={translate("从所有选中项上移除这些标签。")}
+              disabled={busy}
+              onChange={(ids) => {
+                if (ids.length > 0) {
+                  mutation.mutate({ action: "remove_tags", extra: { tag_ids: ids } });
+                }
+              }}
+            />
+          </div>
+        </section>
+
+        <section className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">{translate("使用状态")}</p>
+          <select
+            aria-label={translate("批量设置使用状态")}
+            disabled={busy}
+            defaultValue=""
+            onChange={(event) => {
+              if (event.target.value === "") {
+                return;
+              }
+              mutation.mutate({
+                action: "update",
+                extra: { usage_status: Number(event.target.value) },
+              });
+              event.target.value = "";
+            }}
+            className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none transition-colors focus-visible:border-ring disabled:opacity-50"
+          >
+            <option value="">{translate("使用状态…")}</option>
+            <option value="0">{translate("标为未使用")}</option>
+            <option value="1">{translate("标为已使用")}</option>
+            <option value="2">{translate("标为已导出")}</option>
+          </select>
+        </section>
+
+        <section className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">{translate("虚拟文件夹")}</p>
+          <label className="flex h-8 w-full items-center gap-1.5 rounded-md border border-input bg-background px-2">
+            <FolderPlus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <select
+              aria-label={translate("添加到虚拟文件夹")}
+              disabled={busy || folderOptions.length === 0}
+              value=""
+              onChange={(event) => {
+                const folderId = event.target.value;
+                if (folderId) {
+                  addToFolder.mutate(folderId);
+                }
+                event.target.value = "";
+              }}
+              className="min-w-0 flex-1 bg-transparent text-xs outline-none disabled:opacity-50"
+              title={folderOptions.length === 0 ? translate("先在侧栏新建虚拟文件夹") : translate("添加到虚拟文件夹")}
+            >
+              <option value="">{translate("加入虚拟夹…")}</option>
+              {folderOptions.map((folder) => (
+                <option key={folder.id} value={folder.id}>
+                  {"··".repeat(folder.depth)}
+                  {folder.depth > 0 ? " " : ""}
+                  {folder.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {currentVirtualFolderId && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full"
+              disabled={busy}
+              onClick={() => removeFromFolder.mutate(currentVirtualFolderId)}
+            >
+              {" "}{translate("移出当前夹")}{" "}</Button>
+          )}
+        </section>
+
+        <section className="space-y-1.5 border-t border-border/70 pt-3">
+          <p className="text-[11px] font-medium text-muted-foreground">{translate("其他操作")}</p>
+          <div className="flex flex-col gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full"
+              disabled={busy || !isDesktop()}
+              title={
+                isDesktop()
+                  ? translate("导出到文件夹（按虚拟夹分层，成功的自动标为已导出）")
+                  : translate("浏览器端不支持导出到文件夹，请在桌面端使用")
+              }
+              onClick={() => void handleExport()}
+            >
+              <Download className="size-3.5" aria-hidden />
+              {" "}{translate("导出")}{" "}</Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full text-destructive hover:text-destructive"
+              disabled={busy}
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2 className="size-3.5" aria-hidden />
+              {" "}{translate("删除")}{" "}</Button>
+          </div>
+        </section>
+
+        {(busy || result || error) && (
+          <p className={"text-[11px] leading-4 " + (error ? "text-destructive" : "text-muted-foreground")}>
+            {busy ? translate("处理中…") : (error || result)}
+          </p>
+        )}
+
+        <div className="border-t border-border/70 pt-3">
+          <Button variant="outline" size="sm" className="w-full" onClick={onClear}>
+            {" "}{translate("清空选择")}{" "}</Button>
+        </div>
       </div>
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
@@ -344,6 +387,6 @@ export function SelectionBar({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </footer>
+    </aside>
   );
 }

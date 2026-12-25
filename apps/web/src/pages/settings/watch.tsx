@@ -6,7 +6,6 @@ import { FolderPlus, FolderTree, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
 import { toast } from "@hdm/ui/components/toast";
 import { watchRootsApi } from "@/api/assets";
-import { ApiError } from "@/api/client";
 import { useLibraries } from "@/api/useCurrentLibrary";
 import type { LibraryDTO, WatchRootDTO } from "@/api/types";
 import { describeError } from "@/lib/errors";
@@ -70,22 +69,27 @@ export function WatchRootsSettings() {
     const api = watchRootsApi.forLibrary(selectedId);
     try {
       let added = 0;
+      let replacedCount = 0;
       for (const path of paths) {
-        try {
-          await api.create({ path, recursive });
+        // 重复登记、已被祖先覆盖、父目录吸收子根都由服务端幂等处理，不再报错。
+        const result = await api.create({ path, recursive });
+        if (result.outcome === "added" || result.outcome === "replaced") {
           added += 1;
-        } catch (cause) {
-          // 已登记不算失败：目录可能还没入库，继续处理下一个。
-          if (!(cause instanceof ApiError && cause.code === "DUPLICATE_WATCH_ROOT")) {
-            throw cause;
-          }
         }
+        replacedCount += result.replaced_roots.length;
       }
       setPathInput("");
       await refresh();
       toast.add({
         title: added > 0 ? translate("已登记 {{p0}} 个监控目录", { p0: added }) : translate("这些目录已在监控中"),
-        description: added > 0 ? translate("watcher 会持续跟踪；存量文件请到库内扫描一次") : undefined,
+        description:
+          replacedCount > 0
+            ? translate("已自动用父目录替换 {{p0}} 个子目录；watcher 会持续跟踪，存量文件请到库内扫描一次", {
+                p0: replacedCount,
+              })
+            : added > 0
+              ? translate("watcher 会持续跟踪；存量文件请到库内扫描一次")
+              : undefined,
         type: "success",
       });
     } catch (cause) {

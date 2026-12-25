@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// `GET /api/watch-roots` 的元素，也是 `POST` 的响应体。
+/// `GET /api/watch-roots` 的元素。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchRootDTO {
     pub id: String,
@@ -19,6 +19,35 @@ pub struct WatchRootDTO {
 pub struct CreateWatchRootRequest {
     pub path: String,
     pub recursive: Option<bool>,
+}
+
+/// `POST /api/watch-roots` 的处理结果。
+///
+/// 监控根集合始终维护为「互不包含的极大根」：添加父目录会自动吸收已有子根，
+/// 添加已被覆盖的子目录则幂等返回，不再报 `WATCH_ROOT_OVERLAP`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchRootCreateOutcome {
+    /// 新增了一条互不包含的根。
+    Added,
+    /// 完全相同的根已存在。
+    AlreadyAdded,
+    /// 已有祖先根覆盖了本次路径，保持原根不变。
+    AlreadyCovered,
+    /// 本次路径是已有子根的父目录，已自动替换（吸收）这些子根。
+    Replaced,
+}
+
+/// `POST /api/watch-roots` 的响应体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateWatchRootResponse {
+    /// 生效的监控根：`added`/`replaced` 时是本次新增的根，
+    /// `already_added`/`already_covered` 时是已存在的那条根。
+    pub root: WatchRootDTO,
+    pub outcome: WatchRootCreateOutcome,
+    /// `replaced` 时被自动合并掉的原有子根，按创建时间排序。
+    #[serde(default)]
+    pub replaced_roots: Vec<WatchRootDTO>,
 }
 
 /// `PATCH /api/watch-roots/{id}/rename` 请求体。

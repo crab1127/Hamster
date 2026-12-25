@@ -525,10 +525,6 @@ function VirtualFolderRow({
       }
       hint={translate("虚拟文件夹 · 拖入素材可归类，不改磁盘路径")}
       count={node.asset_count}
-      badge={
-        <span className="shrink-0 rounded bg-sky-500/10 px-1 text-[9px] leading-4 font-medium text-sky-600">
-          {" "}{translate("虚")}{" "}</span>
-      }
       active={active}
       expandable={hasChildren}
       expanded={expanded}
@@ -1082,12 +1078,6 @@ export function FolderTree() {
           }
           hint={row.hint}
           count={row.count}
-          badge={
-            row.isRoot ? (
-              <span className="shrink-0 rounded bg-emerald-500/10 px-1 text-[9px] leading-4 font-medium text-emerald-600">
-                {" "}{translate("监")}{" "}</span>
-            ) : undefined
-          }
           active={active}
           expandable
           expanded={expanded}
@@ -1406,10 +1396,6 @@ export function FolderTree() {
                     icon={<Folder className="size-3.5" aria-hidden />}
                     label={activeVirtualNode.name}
                     count={activeVirtualNode.asset_count}
-                    badge={
-                      <span className="shrink-0 rounded bg-sky-500/10 px-1 text-[9px] leading-4 font-medium text-sky-600">
-                        {" "}{translate("虚")}{" "}</span>
-                    }
                     active
                   />
                 </div>

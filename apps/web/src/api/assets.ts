@@ -22,6 +22,7 @@ import type {
   ClearTagAssociationsResponse,
   CreateTagRequest,
   CreateWatchRootRequest,
+  CreateWatchRootResponse,
   RenameWatchFolderRequest,
   RenameWatchFolderResponse,
   MergeTagsRequest,
@@ -367,7 +368,7 @@ export const watchRootsApi = {
   list: () => apiFetch<WatchRootDTO[]>(PATHS.watchRoots),
 
   create: (req: CreateWatchRootRequest) =>
-    apiFetch<WatchRootDTO>(PATHS.watchRoots, { method: "POST", body: req }),
+    apiFetch<CreateWatchRootResponse>(PATHS.watchRoots, { method: "POST", body: req }),
 
   remove: (id: string) => apiFetch<void>(PATHS.watchRoot(id), { method: "DELETE" }),
 
@@ -394,7 +395,11 @@ export const watchRootsApi = {
   forLibrary: (libraryId: string) => ({
     list: () => apiFetch<WatchRootDTO[]>(PATHS.watchRoots, { libraryId }),
     create: (req: CreateWatchRootRequest) =>
-      apiFetch<WatchRootDTO>(PATHS.watchRoots, { method: "POST", body: req, libraryId }),
+      apiFetch<CreateWatchRootResponse>(PATHS.watchRoots, {
+        method: "POST",
+        body: req,
+        libraryId,
+      }),
     remove: (id: string) =>
       apiFetch<void>(PATHS.watchRoot(id), { method: "DELETE", libraryId }),
   }),

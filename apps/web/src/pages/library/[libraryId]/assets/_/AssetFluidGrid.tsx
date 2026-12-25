@@ -7,6 +7,7 @@ import {
 } from "@/components/fluidGrid";
 import type { AssetDTO } from "@/api/types";
 import { AssetImmersiveCard } from "./AssetImmersiveCard";
+import { DEFAULT_ICON_SIZE } from "./selectionStore";
 
 /** 与 AssetGridProps 对齐，LibraryView 可原样透传。 */
 export interface AssetFluidGridProps {
@@ -18,6 +19,8 @@ export interface AssetFluidGridProps {
   hasNextPage: boolean;
   onLoadMore: () => void;
   baseUrl?: string;
+  /** 图标大小滑块值（px）：缩放自适应与瀑布流布局的卡片尺寸。 */
+  iconSize?: number;
   selectedIds: ReadonlySet<string>;
   activeId?: string | null;
   onSelect: (id: string, event: MouseEvent) => void;
@@ -58,6 +61,7 @@ export function AssetFluidGrid({
   hasNextPage,
   onLoadMore,
   baseUrl,
+  iconSize = DEFAULT_ICON_SIZE,
   selectedIds,
   activeId,
   onSelect,
@@ -69,6 +73,13 @@ export function AssetFluidGrid({
   filtered = false,
   onClearFilter,
 }: AssetFluidGridProps) {
+  // 图标大小与图标网格共用同一滑块：映射为自适应目标行高、瀑布流列宽与紧凑间距。
+  // 112px（默认）→ 行高 202 / 列宽 210 / 间距 12，与原有流体布局观感一致。
+  const targetRowHeight = Math.round(iconSize * 1.8);
+  const columnWidth = Math.round(iconSize * 1.875);
+  const gap = Math.max(8, Math.round(iconSize * 0.11));
+  const paddingX = 16;
+
   const renderItem = useCallback(
     (
       asset: AssetDTO,
@@ -92,9 +103,19 @@ export function AssetFluidGrid({
   );
 
   const skeleton = (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
+    <div
+      className="grid"
+      style={{
+        gridTemplateColumns: `repeat(auto-fill, minmax(${columnWidth}px, 1fr))`,
+        gap,
+      }}
+    >
       {Array.from({ length: 12 }, (_, index) => (
-        <Skeleton key={index} className="h-[200px] w-full rounded-xl" />
+        <Skeleton
+          key={index}
+          className="w-full rounded-xl"
+          style={{ height: targetRowHeight }}
+        />
       ))}
     </div>
   );
@@ -132,9 +153,10 @@ export function AssetFluidGrid({
       getKey={getKey}
       getAspect={getAspect}
       renderItem={renderItem}
-      targetRowHeight={200}
-      columnWidth={210}
-      gap={12}
+      targetRowHeight={targetRowHeight}
+      columnWidth={columnWidth}
+      gap={gap}
+      paddingX={paddingX}
       minAspect={0.45}
       maxAspect={2.4}
       selectedIds={selectedIds}

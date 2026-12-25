@@ -37,7 +37,6 @@ export function TrashView() {
   const baseUrl = useApiBaseUrl();
   const queryClient = useQueryClient();
   const setTarget = useAssetsUiStore((state) => state.setTarget);
-  const setInspectorOpen = useAssetsUiStore((state) => state.setInspectorOpen);
   const target = useAssetsUiStore((state) => state.target);
   const activeTrashId = target.kind === "trash" ? target.asset.id : null;
   const [page, setPage] = useState(1);
@@ -174,15 +173,11 @@ export function TrashView() {
             role="button"
             tabIndex={0}
             aria-pressed={activeTrashId === asset.id}
-            onClick={() => {
-              setTarget({ kind: "trash", asset });
-              setInspectorOpen(true);
-            }}
+            onClick={() => setTarget({ kind: "trash", asset })}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 setTarget({ kind: "trash", asset });
-                setInspectorOpen(true);
               }
             }}
             className={

@@ -23,7 +23,8 @@ use hdm_api_contract::{
     AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
     BoardDTO, BoardDetailDTO, CaptureKind, ClearTagAssociationsResponse, ClipCreateResponse,
     CreateBoardRequest, CreateClipRequest, CreateLinkRequest, CreateTagRequest, CreateTextRequest,
-    CreateWatchRootRequest, CreateWebAssetResponse, DuplicateListResponse, ExportAssetsRequest,
+    CreateWatchRootRequest, CreateWatchRootResponse, CreateWebAssetResponse, DuplicateListResponse,
+    ExportAssetsRequest,
     ExportAssetsResponse, FetchSubtitleResponse, ImportUrlRequest, ImportUrlResponse,
     MergeTagsRequest, MergeTagsResponse, PutVirtualFolderTreeRequest, RenameWatchFolderRequest,
     RenameWatchFolderResponse, ScanFilterResponse,
@@ -900,14 +901,22 @@ async fn list_watch_roots(state: LibState) -> Result<Json<Vec<WatchRootDTO>>, Ap
     Ok(Json(watcher::list_roots(&state.db).await?))
 }
 
-/// `POST /api/watch-roots`：路径校验 → 落库 → 立即挂载，成功返回 201。
+/// `POST /api/watch-roots`：路径校验 → 与已有根合并（父吸子 / 子幂等） → 落库 → 立即挂载。
+///
+/// 新增或替换返回 201；已被精确登记或已被祖先根覆盖时幂等返回 200。
 async fn create_watch_root(
     state: LibState,
     payload: Result<Json<CreateWatchRootRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<WatchRootDTO>), ApiError> {
+) -> Result<(StatusCode, Json<CreateWatchRootResponse>), ApiError> {
     let Json(request) = payload.map_err(invalid_json)?;
-    let dto = watcher::add_root(&state.watch, request).await?;
-    Ok((StatusCode::CREATED, Json(dto)))
+    let response = watcher::add_root(&state.watch, request).await?;
+    let status = match response.outcome {
+        hdm_api_contract::WatchRootCreateOutcome::AlreadyAdded
+        | hdm_api_contract::WatchRootCreateOutcome::AlreadyCovered => StatusCode::OK,
+        hdm_api_contract::WatchRootCreateOutcome::Added
+        | hdm_api_contract::WatchRootCreateOutcome::Replaced => StatusCode::CREATED,
+    };
+    Ok((status, Json(response)))
 }
 
 /// `PATCH /api/watch-roots/{id}/rename`：真改磁盘目录名，并同步库内路径。

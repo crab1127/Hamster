@@ -32,6 +32,10 @@ export interface MarqueeOptions {
    * 传入后 columns/cardHeight/rowCount/idAt 等网格参数全部忽略。
    */
   rects?: readonly MarqueeItemRect[];
+  /** 在 mousedown 时即时测量矩形；适合非虚拟化的动态布局（如标签 chip），优先级高于 rects。 */
+  measureRects?: () => readonly MarqueeItemRect[];
+  /** 允许在这些交互元素上按下并启动框选（如 `<button data-tag-chip>`）。 */
+  allowStartSelector?: string;
   /** 规则网格模式参数（旧网格用）。 */
   columns?: number;
   cardHeight?: number;
@@ -89,6 +93,10 @@ export function useMarqueeSelection(options: MarqueeOptions): MarqueeResult {
   const hitRef = useRef<string[]>([]);
   /** 命中结果的指纹，避免每帧无变化时重建 Set。 */
   const hitKeyRef = useRef("");
+  /** 本次拖拽开始时测量好的矩形快照。 */
+  const measuredRectsRef = useRef<readonly MarqueeItemRect[] | null>(null);
+  /** 本次按下是否落在允许框选的交互元素上（此时不触发「点空白」）。 */
+  const startedOnAllowedRef = useRef(false);
   const rafRef = useRef<number | null>(null);
   /** 当前挂在 window 上的监听器。存在 ref 里，避免 handler 引用自身。 */
   const listenersRef = useRef<{
@@ -105,10 +113,11 @@ export function useMarqueeSelection(options: MarqueeOptions): MarqueeResult {
   const computeHit = useCallback((rect: MarqueeRect): string[] => {
     const opts = optionsRef.current;
 
-    // 模式 1：预计算矩形。
-    if (opts.rects) {
+    // 模式 1：预计算矩形（或本次按下时即时测量的矩形）。
+    const rects = measuredRectsRef.current ?? opts.rects;
+    if (rects) {
       const ids: string[] = [];
-      for (const item of opts.rects) {
+      for (const item of rects) {
         if (overlaps(rect, item)) {
           ids.push(item.id);
         }
@@ -269,14 +278,19 @@ export function useMarqueeSelection(options: MarqueeOptions): MarqueeResult {
     const hits = hitRef.current;
     const additive = additiveRef.current;
 
+    const startedOnAllowed = startedOnAllowedRef.current;
     activeRef.current = false;
     hitRef.current = [];
     hitKeyRef.current = "";
+    measuredRectsRef.current = null;
+    startedOnAllowedRef.current = false;
     setMarquee(null);
     setPreviewIds(EMPTY);
 
     if (!wasActive) {
-      optionsRef.current.onTapEmpty?.();
+      if (!startedOnAllowed) {
+        optionsRef.current.onTapEmpty?.();
+      }
       return;
     }
     optionsRef.current.onSelect(hits, additive);
@@ -291,17 +305,22 @@ export function useMarqueeSelection(options: MarqueeOptions): MarqueeResult {
         return;
       }
       const target = event.target as Element | null;
-      // 在卡片 / 交互元素上按下，交给原有逻辑（点选、拖到虚拟夹、右键菜单）。
-      if (
+      const allowStartSelector = optionsRef.current.allowStartSelector;
+      const allowed = allowStartSelector ? target?.closest(allowStartSelector) : null;
+      // 在卡片 / 交互元素上按下，交给原有逻辑（点选、拖到虚拟夹、右键菜单）；
+      // 但显式放行的元素（如标签 chip）可以从自身开始框选。
+      if (!allowed && (
         target?.closest("[data-asset-id]") ||
         target?.closest("button,a,input,select,textarea,[role='button'],[role='checkbox']")
-      ) {
+      )) {
         return;
       }
       const content = optionsRef.current.contentRef.current;
       if (!content) {
         return;
       }
+      measuredRectsRef.current = optionsRef.current.measureRects?.() ?? null;
+      startedOnAllowedRef.current = Boolean(allowed);
       event.preventDefault();
 
       const origin = content.getBoundingClientRect();

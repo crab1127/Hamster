@@ -5,18 +5,35 @@ import { assetsApi } from "@/api/assets";
 import type { AssetDTO } from "@/api/types";
 import { FileIcon } from "@/components/FileIcon";
 import { HDM_ASSET_IDS_MIME } from "@assets/_/virtualFolderTree";
-import { formatBytes, formatDuration, formatScore } from "@/lib/format";
+import {
+  formatBytes,
+  formatDuration,
+  formatImportStamp,
+  formatScore,
+} from "@/lib/format";
 
-/** 卡片总高固定，虚拟滚动才能按固定行高估算。 */
-export const CARD_HEIGHT = 196;
-export const CARD_GAP = 14;
-/** 图片区高度：卡片高减去底部两行文字。 */
-const PREVIEW_HEIGHT = 136;
+/** 文件名 + 导入时间两行文案的固定高度，虚拟滚动按固定行高估算。 */
+export const ICON_LABEL_HEIGHT = 46;
+/** Windows 图标视图的紧凑间距。 */
+export const ICON_GAP = 10;
+
+/** 由图标滑块统一派生缩略图高、卡片总高、网格间距与最小列宽。 */
+export function getCardMetrics(iconSize: number) {
+  const thumbHeight = Math.max(64, Math.min(240, iconSize));
+  return {
+    thumbHeight,
+    cardHeight: thumbHeight + ICON_LABEL_HEIGHT,
+    gap: ICON_GAP,
+    minCellWidth: Math.max(104, thumbHeight + 44),
+  };
+}
 
 interface AssetCardProps {
   asset: AssetDTO;
   /** 服务端基址；未就绪时不渲染 `<img>`，避免拼出无效 URL。 */
   baseUrl?: string;
+  /** 缩略图槽高度（px），由图标大小滑块驱动。 */
+  thumbHeight: number;
   selected: boolean;
   /** 右侧详情栏正在预览这张（与“选中”区分：单选预览不进入批量选择）。 */
   active?: boolean;
@@ -59,9 +76,15 @@ function sourceBadge(asset: AssetDTO): string | null {
   return null;
 }
 
+/**
+ * Windows 资源管理器「图标」视图风格的素材格：
+ * 上方居中完整显示缩略图（object-contain 不裁切），下方居中两行文件名与导入时间，
+ * 无边框/阴影；选中态用浅蓝底与细蓝描边。
+ */
 export function AssetCard({
   asset,
   baseUrl,
+  thumbHeight,
   selected,
   active,
   dragIds,
@@ -77,6 +100,13 @@ export function AssetCard({
   const badge = sourceBadge(asset);
   // 只有语义检索结果带分数；关键词搜索 / 普通列表不显示徽标。
   const score = formatScore(asset.score);
+  const meta =
+    formatImportStamp(asset.created_at) ||
+    (kind === "file"
+      ? `${(asset.extension ?? translate("未知")).toUpperCase()} · ${formatBytes(asset.file_size)}`
+      : kind === "link"
+        ? `${asset.has_content ? translate("剪藏") : translate("链接")} · ${host}`
+        : translate("摘录 · {{p0}} 字", { p0: (asset.description ?? "").replace(/\s/g, "").length }));
 
   const onDragStart = (event: DragEvent) => {
     const ids = dragIds && dragIds.length > 0 ? dragIds : [asset.id];
@@ -91,32 +121,32 @@ export function AssetCard({
       aria-pressed={selected}
       data-active={active ? "true" : undefined}
       aria-label={`${asset.file_name}${selected ? translate("（已选中）") : ""}`}
+      title={asset.file_name}
       onClick={(event) => onSelect(asset.id, event)}
       onDoubleClick={() => onOpen?.(asset.id)}
       onDragStart={onDragStart}
       className={
-        "group relative flex h-full flex-col overflow-hidden rounded-xl border bg-card text-left shadow-card transition-[box-shadow,transform,border-color] duration-200 " +
-        "hover:-translate-y-0.5 hover:shadow-card-hover " +
+        "group relative flex h-full w-full flex-col items-center overflow-hidden rounded-md text-left transition-colors " +
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 " +
         (selected
-          ? "border-primary/70 ring-1 ring-primary/50"
+          ? "bg-primary/10 outline outline-1 -outline-offset-1 outline-primary/70"
           : active
-            ? "border-primary/45 ring-1 ring-primary/25"
-            : "border-border hover:border-primary/35")
+            ? "bg-muted/60 outline outline-1 -outline-offset-1 outline-primary/35"
+            : "hover:bg-muted/40")
       }
     >
       <div
-        className="relative w-full shrink-0 overflow-hidden bg-muted/60"
-        style={{ height: PREVIEW_HEIGHT }}
+        className="relative flex w-full shrink-0 items-center justify-center overflow-hidden"
+        style={{ height: thumbHeight }}
       >
         {kind === "link" ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-muted/40 to-muted px-3 text-muted-foreground">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-muted/20 px-2 text-muted-foreground">
             <Globe2 className="size-7 opacity-70" aria-hidden />
-            <span className="line-clamp-2 break-all text-center text-[11px] leading-4">{host}</span>
+            <span className="line-clamp-2 break-all text-center text-[10px] leading-3">{host}</span>
           </div>
         ) : kind === "text" ? (
-          <div className="h-full w-full overflow-hidden bg-gradient-to-br from-muted/30 to-muted/70 p-3">
-            <p className="line-clamp-5 whitespace-pre-wrap break-all text-[11px] leading-[1.55] text-muted-foreground">
+          <div className="h-full w-full overflow-hidden bg-muted/20 p-2">
+            <p className="line-clamp-5 whitespace-pre-wrap break-all text-[10px] leading-[1.45] text-muted-foreground">
               {asset.description}
             </p>
           </div>
@@ -126,27 +156,27 @@ export function AssetCard({
             alt={asset.file_name}
             loading="lazy"
             decoding="async"
-            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.04]"
+            className="h-full w-full object-contain"
             onError={() => setBroken(true)}
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center text-muted-foreground/70">
             {asset.has_thumbnail && broken ? (
-              <ImageOff className="size-8 opacity-70" aria-hidden />
+              <ImageOff className="size-7 opacity-70" aria-hidden />
             ) : (
-              <FileIcon asset={asset} className="size-14" />
+              <FileIcon asset={asset} className="size-11" />
             )}
           </div>
         )}
 
         {badge && (
-          <span className="absolute bottom-1.5 left-1.5 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground shadow-sm backdrop-blur-sm">
+          <span className="absolute bottom-1 left-1 rounded bg-background/85 px-1 py-0.5 text-[9px] font-medium leading-none text-foreground shadow-sm backdrop-blur-sm">
             {badge}
           </span>
         )}
 
         {duration && (
-          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] leading-none text-white backdrop-blur-sm">
+          <span className="absolute bottom-1 right-1 rounded bg-black/65 px-1 py-0.5 font-mono text-[9px] leading-none text-white backdrop-blur-sm">
             {duration}
           </span>
         )}
@@ -154,32 +184,28 @@ export function AssetCard({
         {score && (
           <span
             title={translate("相似度 {{p0}}（越大越相似）", { p0: score })}
-            className="absolute left-1.5 top-1.5 rounded-md bg-background/85 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none tabular-nums text-foreground shadow-sm backdrop-blur-sm"
+            className="absolute left-1 top-1 rounded bg-background/85 px-1 py-0.5 font-mono text-[9px] font-medium leading-none tabular-nums text-foreground shadow-sm backdrop-blur-sm"
           >
             {score}
           </span>
         )}
 
         {selected && (
-          <>
-            <span className="pointer-events-none absolute inset-0 bg-primary/5" />
-            <span className="absolute right-1.5 top-1.5 flex size-[18px] items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
-              <Check className="size-3" strokeWidth={3} aria-hidden />
-            </span>
-          </>
+          <span className="absolute right-1 top-1 flex size-[18px] items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
+            <Check className="size-3" strokeWidth={3} aria-hidden />
+          </span>
         )}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-0.5 px-2.5 py-2">
-        <span className="line-clamp-2 text-xs font-medium leading-4 break-all text-foreground/90">
+      <div
+        className="flex w-full shrink-0 flex-col items-center justify-center gap-0.5 px-1 text-center"
+        style={{ height: ICON_LABEL_HEIGHT }}
+      >
+        <span className="line-clamp-2 w-full break-all text-[11px] font-medium leading-[14px] text-foreground/90">
           {asset.file_name}
         </span>
-        <span className="mt-auto truncate text-[11px] leading-3 text-muted-foreground/90">
-          {kind === "file"
-            ? `${(asset.extension ?? translate("未知")).toUpperCase()} · ${formatBytes(asset.file_size)}`
-            : kind === "link"
-              ? `${asset.has_content ? translate("剪藏") : translate("链接")} · ${host}`
-              : translate("摘录 · {{p0}} 字", { p0: (asset.description ?? "").replace(/\s/g, "").length })}
+        <span className="w-full truncate text-[10px] leading-[13px] text-muted-foreground/90">
+          {meta}
         </span>
       </div>
     </button>

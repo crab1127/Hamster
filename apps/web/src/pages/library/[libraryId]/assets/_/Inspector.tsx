@@ -1,5 +1,6 @@
 import { translate } from "@/i18n";
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   Frame,
@@ -11,12 +12,19 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@hdm/ui/components/button";
-import { assetsApi } from "@/api/assets";
-import type { AssetDTO } from "@/api/types";
+import { toast } from "@hdm/ui/components/toast";
+import { assetsApi, tagsApi } from "@/api/assets";
+import type { AssetDTO, TagDTO } from "@/api/types";
 import { useApiBaseUrl } from "@/api/useApiBaseUrl";
 import { AssetDetailDrawer } from "@assets/_/AssetDetailDrawer";
+import { SelectionBar } from "@assets/_/SelectionBar";
 import { findVirtualFolder } from "@assets/_/virtualFolderTree";
+import { ColorSwatches } from "@assets/_/tags/ColorSwatches";
+import { TagBatchActions } from "@assets/_/tags/TagBatchActions";
+import { TagBatchPanel } from "@assets/_/tags/TagBatchPanel";
+import { DEFAULT_COLOR } from "@assets/_/tags/tagColors";
 import {
+  queryKeys,
   useBoards,
   useTags,
   useVirtualFolderTree,
@@ -25,12 +33,13 @@ import {
 import { useAssetsPaths } from "@assets/_paths";
 import { useAssetsUiStore } from "@assets/_/selectionStore";
 import { formatBytes, formatDate } from "@/lib/format";
+import { describeError } from "@/lib/errors";
 
 /**
  * 素材模块右侧 Inspector：始终挂在三栏壳里，按「选中上下文 + 当前路由」决定内容。
  *
  * 分发顺序（有选中优先，否则回落到路由汇总）：
- *   assets → 详情 / 多选汇总；tag → 标签详情；trash → 回收站详情；
+ *   assets → 详情 / 多选汇总；tags → 标签编辑 / 多选批量；trash → 回收站详情；
  *   none → 依据当前路由给库 / 标签 / 回收站 / 文件夹 / 画布的汇总。
  * 这样切菜单时面板不消失，选中态也保留。
  */
@@ -51,14 +60,21 @@ export function Inspector() {
 
   // 选中类型必须与当前路由匹配才显示详情；否则回落到视图汇总。
   // 这样切到标签/回收站/画布页面时，不会把另一页遗留的选中当成本页上下文。
-  if (route === "tags" && target.kind === "tag") {
-    return <TagInspector tagId={target.tagId} />;
+  if (route === "tags" && target.kind === "tags") {
+    return (
+      <TagBranch
+        ids={target.ids}
+        primary={target.primary}
+        filteredIds={target.filteredIds ?? target.ids}
+      />
+    );
   }
   if (route === "trash" && target.kind === "trash") {
     return <TrashInspector asset={target.asset} />;
   }
   if (route === "library" && target.kind === "assets") {
-    if (target.ids.length > 1 && !target.primary) {
+    // 批量选中（含 Ctrl/框选只选 1 项）都进右侧批量面板；单条详情仍走 AssetBranch。
+    if (target.ids.length > 0 && !target.primary) {
       return <MultiSelectInspector ids={target.ids} />;
     }
     const primary = target.primary ?? (target.ids.length === 1 ? target.ids[0] : null);
@@ -101,41 +117,65 @@ function AssetBranch({
   );
 }
 
-/** 多选汇总：不逐条拉详情，只给数量与操作提示；批量操作仍在底部选择条。 */
+/** 多选汇总：把批量操作直接放进右侧信息面板。 */
 function MultiSelectInspector({ ids }: { ids: string[] }) {
+  const tags = useTags().data ?? [];
+  const virtualFolders = useVirtualFolderTree().data?.tree ?? [];
+  const { pathname } = useLocation();
   const setTarget = useAssetsUiStore((state) => state.setTarget);
+  const clear = () => setTarget({ kind: "none" });
+
   return (
-    <aside className="flex h-full min-h-0 w-full flex-col bg-card">
-      <header className="flex h-[60px] shrink-0 items-center gap-2 border-b border-border px-3">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] font-semibold leading-tight">{translate("已选 {{p0}} 项", { p0: ids.length })}</p>
-          <p className="mt-0.5 text-[10px] leading-tight text-muted-foreground">
-            {" "}{translate("多选 · 批量操作在底部选择条")}{" "}</p>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={translate("取消选择")}
-          onClick={() => setTarget({ kind: "none" })}
-        >
-          <MousePointerClick className="size-4" aria-hidden />
-        </Button>
-      </header>
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
-        <div className="grid size-12 place-items-center rounded-full bg-muted text-muted-foreground/50">
-          <LayoutGrid className="size-5" aria-hidden />
-        </div>
-        <p className="text-[11px] leading-4 text-muted-foreground">
-          {" "}{translate("已选中")}{" "}{ids.length} {" "}{translate("项素材。用底部选择条批量打标、移动或删除；想查看详情请单击单条素材。")}{" "}</p>
-      </div>
-    </aside>
+    <SelectionBar
+      selectedIds={ids}
+      tags={tags}
+      virtualFolders={virtualFolders}
+      currentVirtualFolderId={virtualFolderIdFromPath(pathname)}
+      onClear={clear}
+      onDone={clear}
+    />
   );
 }
 
-/** 标签详情：名称 / 颜色 / 关联数 + 跳到「全部素材」按该标签筛选。 */
+/** 从路由路径取当前虚拟夹 id（Inspector 位于布局层，useParams 拿不到子路由参数）。 */
+function virtualFolderIdFromPath(pathname: string): string | undefined {
+  const segments = assetPathSegments(pathname);
+  return segments[0] === "folders" && segments[1] === "v"
+    ? segments[2]
+    : undefined;
+}
+
+/** 标签分支：多选进批量面板，单选进可编辑详情。 */
+function TagBranch({
+  ids,
+  primary,
+  filteredIds,
+}: {
+  ids: string[];
+  primary: string | null;
+  filteredIds: string[];
+}) {
+  const tags = useTags().data ?? [];
+  const setTarget = useAssetsUiStore((state) => state.setTarget);
+  const clear = () => setTarget({ kind: "none" });
+
+  if (ids.length > 0 && !primary) {
+    return (
+      <TagBatchPanel
+        selectedIds={ids}
+        tags={tags}
+        filteredIds={filteredIds}
+        onSelect={(next) => setTarget({ kind: "tags", ids: next, primary: null, filteredIds })}
+        onClear={clear}
+      />
+    );
+  }
+  const tagId = primary ?? (ids.length === 1 ? ids[0] : null);
+  return tagId ? <TagInspector tagId={tagId} /> : <ViewSummaryInspector />;
+}
+
+/** 标签详情：名称 / 颜色可编辑 + 关联数 + 跳到「全部素材」按该标签筛选。 */
 function TagInspector({ tagId }: { tagId: string }) {
-  const navigate = useNavigate();
-  const paths = useAssetsPaths();
   const tagsQuery = useTags();
   const setTarget = useAssetsUiStore((state) => state.setTarget);
   const tag = (tagsQuery.data ?? []).find((item) => item.id === tagId);
@@ -150,6 +190,39 @@ function TagInspector({ tagId }: { tagId: string }) {
       />
     );
   }
+
+  // 切换标签或服务端改名后用 key 重建草稿，避免在 effect 里同步 setState。
+  return (
+    <TagInspectorForm
+      key={`${tag.id}:${tag.name}:${tag.color}`}
+      tag={tag}
+      tags={tagsQuery.data ?? []}
+    />
+  );
+}
+
+function TagInspectorForm({ tag, tags }: { tag: TagDTO; tags: TagDTO[] }) {
+  const navigate = useNavigate();
+  const paths = useAssetsPaths();
+  const queryClient = useQueryClient();
+  const setTarget = useAssetsUiStore((state) => state.setTarget);
+  const [draftName, setDraftName] = useState(tag.name);
+  const [draftColor, setDraftColor] = useState(tag.color || DEFAULT_COLOR);
+
+  const updateMutation = useMutation({
+    mutationFn: (payload: { id: string; name: string; color: string }) =>
+      tagsApi.update(payload.id, { name: payload.name, color: payload.color }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.tags() });
+      await queryClient.invalidateQueries({ queryKey: ["assets"] });
+      toast.add({ title: translate("标签已保存"), type: "success" });
+    },
+    onError: (cause) => {
+      toast.add({ title: translate("更新失败"), description: describeError(cause), type: "error" });
+    },
+  });
+
+  const dirty = draftName.trim() !== tag.name || draftColor.toLowerCase() !== tag.color.toLowerCase();
 
   return (
     <aside className="flex h-full min-h-0 w-full flex-col bg-card">
@@ -168,27 +241,62 @@ function TagInspector({ tagId }: { tagId: string }) {
         </Button>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        <div className="flex items-center gap-2">
-          <span
-            className="size-4 rounded-full border border-border/60"
-            style={{ backgroundColor: tag.color }}
-            aria-hidden
-          />
-          <span className="text-xs font-medium">{tag.name}</span>
-        </div>
-        <dl className="mt-3 space-y-1 text-[11px] leading-5">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 text-xs">
+        <dl className="space-y-1 text-[11px] leading-5">
           <div className="flex gap-3">
             <dt className="w-[68px] shrink-0 text-muted-foreground/80">{translate("关联素材")}</dt>
             <dd className="min-w-0 flex-1">{translate("{{p0}} 个", { p0: tag.asset_count ?? 0 })}</dd>
           </div>
-          <div className="flex gap-3">
-            <dt className="w-[68px] shrink-0 text-muted-foreground/80">{translate("颜色")}</dt>
-            <dd className="min-w-0 flex-1 break-all">{tag.color}</dd>
-          </div>
         </dl>
 
-        <div className="mt-4 border-t border-border/70 pt-3">
+        <section className="space-y-1.5 border-t border-border/70 pt-3">
+          <p className="text-[11px] font-medium text-muted-foreground">{translate("标签名称")}</p>
+          <input
+            value={draftName}
+            aria-label={translate("标签名称")}
+            onChange={(event) => setDraftName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && draftName.trim() && dirty) {
+                updateMutation.mutate({ id: tag.id, name: draftName.trim(), color: draftColor });
+              }
+            }}
+            className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+          />
+        </section>
+
+        <section className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">{translate("颜色")}</p>
+          <ColorSwatches
+            value={draftColor}
+            onChange={setDraftColor}
+            label={translate("编辑 {{p0}} 颜色", { p0: tag.name })}
+          />
+        </section>
+
+        <div className="flex items-center gap-2 border-t border-border/70 pt-3">
+          <Button
+            size="sm"
+            disabled={!draftName.trim() || !dirty || updateMutation.isPending}
+            onClick={() =>
+              updateMutation.mutate({ id: tag.id, name: draftName.trim(), color: draftColor })
+            }
+          >
+            {updateMutation.isPending ? translate("保存中…") : translate("保存")}</Button>
+          {dirty && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={updateMutation.isPending}
+              onClick={() => {
+                setDraftName(tag.name);
+                setDraftColor(tag.color || DEFAULT_COLOR);
+              }}
+            >
+              {" "}{translate("取消")}{" "}</Button>
+            )}
+        </div>
+
+        <div className="border-t border-border/70 pt-3">
           <Button
             variant="outline"
             size="sm"
@@ -200,6 +308,14 @@ function TagInspector({ tagId }: { tagId: string }) {
             }}
           >
             {" "}{translate("查看该标签下的素材")}{" "}</Button>
+        </div>
+
+        <div className="space-y-4 border-t border-border/70 pt-3">
+          <TagBatchActions
+            selectedIds={[tag.id]}
+            tags={tags}
+            onDone={() => setTarget({ kind: "none" })}
+          />
         </div>
       </div>
     </aside>
@@ -362,7 +478,7 @@ function ViewSummaryInspector() {
         title={translate("标签管理")}
         subtitle={translate("全部标签")}
         rows={[[translate("标签数"), translate("{{p0}} 个", { p0: (tagsQuery.data ?? []).length })]]}
-        hint={translate("单击标签看详情/改名，双击跳转到该标签下的素材。")}
+        hint={translate("单击标签在右侧编辑，Ctrl 点击或框选多选后批量操作；双击跳转筛选。")}
       />
     );
   }

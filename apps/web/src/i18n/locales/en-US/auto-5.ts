@@ -104,6 +104,28 @@ const part: ResourceNode = {
   "停止录制": "Stop recording",
   "取消「{{p0}}」？已录内容将被丢弃。":
     "Cancel \"{{p0}}\"? Recorded footage will be discarded.",
+  // 监控目录：父吸收子 / 已被覆盖的幂等提示
+  "已自动升级为父目录": "Upgraded to parent folder",
+  "已自动替换 {{p0}} 个子目录：{{p1}}":
+    "Automatically replaced {{p0}} child folder(s) with {{p1}}",
+  "已在监控范围内": "Already within a watched folder",
+  "由「{{p0}}」覆盖，无需重复添加":
+    "Covered by \"{{p0}}\"; no need to add again",
+  "已自动用父目录替换 {{p0}} 个子目录；watcher 会持续跟踪，存量文件请到库内扫描一次":
+    "Replaced {{p0}} child folder(s) with their parent; watcher will track changes, and existing files need one scan in the library",
+  // 图标布局与右侧批量操作面板
+  "图标大小": "Icon size",
+  "小": "Small",
+  "大": "Large",
+  "多选 · 在右侧面板批量操作": "Multi-select · bulk actions in the right panel",
+  "其他操作": "More actions",
+  // 标签管理多选与右侧编辑
+  "Ctrl 点击或框选多选": "Ctrl-click or drag to multi-select",
+  "单击在右侧编辑；双击查看该标签下的全部素材；Ctrl 点击或框选多选":
+    "Click to edit in the right panel, double-click to view assets, Ctrl-click or drag to multi-select",
+  "单击标签在右侧编辑，Ctrl 点击或框选多选后批量操作；双击跳转筛选。":
+    "Click a tag to edit it in the right panel; Ctrl-click or drag to multi-select for bulk actions; double-click to filter assets.",
+  "标签已保存": "Tag saved",
 };
 
 export default part;

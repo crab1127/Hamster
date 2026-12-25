@@ -35,7 +35,6 @@ import { useAssetsUiStore } from "@assets/_/selectionStore"
 import { AssetGrid } from "@assets/_/AssetGrid"
 import { AssetFluidGrid } from "@assets/_/AssetFluidGrid"
 import { AssetList } from "@assets/_/AssetList"
-import { SelectionBar } from "@assets/_/SelectionBar"
 import { LibraryToolbar } from "@assets/_/LibraryToolbar"
 import {
   AssetContextMenu,
@@ -323,9 +322,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const setTarget = useAssetsUiStore((state) => state.setTarget)
   const setSeek = useAssetsUiStore((state) => state.setSeek)
   const target = useAssetsUiStore((state) => state.target)
-  const setInspectorOpen = useAssetsUiStore((state) => state.setInspectorOpen)
-  const inspectorOpen = useAssetsUiStore((state) => state.inspectorOpen)
-  const toggleInspector = useAssetsUiStore((state) => state.toggleInspector)
+  const iconSize = useAssetsUiStore((state) => state.iconSize)
+  const setIconSize = useAssetsUiStore((state) => state.setIconSize)
 
   /** 统一选中态：ids=批量选中集合，primary=详情聚焦项。两者都从 store 派生，切视图不丢。 */
   const selectedIds = useMemo<ReadonlySet<string>>(
@@ -419,9 +417,8 @@ export function LibraryView({ scope }: LibraryViewProps) {
         primary: id,
         orderedIds: assetsRef.current.map((asset) => asset.id),
       })
-      setInspectorOpen(true)
     },
-    [commitSelection, setInspectorOpen, setTarget, target]
+    [commitSelection, setTarget, target]
   )
 
   /** 列表复选框：只切选中，不动 anchor，也不开详情。 */
@@ -506,7 +503,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
             return
           case "detail":
             commitSelection([asset.id], asset.id)
-            setInspectorOpen(true)
             return
           case "openExternal": {
             const opened = await openPath(asset.file_path)
@@ -645,7 +641,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
     [
       setPreviewId,
       commitSelection,
-      setInspectorOpen,
       virtualFolderId,
       queryClient,
       clearSelection,
@@ -844,11 +839,11 @@ export function LibraryView({ scope }: LibraryViewProps) {
             view={view}
             sort={sort}
             order={order}
+            iconSize={iconSize}
             onViewChange={storeSetView}
             onSortChange={changeSort}
+            onIconSizeChange={setIconSize}
             semanticRanked={semanticRanked}
-            inspectorOpen={inspectorOpen}
-            onToggleInspector={toggleInspector}
           />
         </div>
       </header>
@@ -878,7 +873,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
         onPick={(assetId, startMs) => {
           commitSelection([assetId], assetId)
           setSeek({ assetId, ms: startMs, token: Date.now() })
-          setInspectorOpen(true)
         }}
       />
 
@@ -945,6 +939,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             hasNextPage={Boolean(query.hasNextPage)}
             onLoadMore={() => void query.fetchNextPage()}
             baseUrl={baseUrl}
+            iconSize={iconSize}
             selectedIds={selectedIds}
             activeId={detailId}
             wrapAssetMenu={wrapAssetMenu}
@@ -967,6 +962,7 @@ export function LibraryView({ scope }: LibraryViewProps) {
             onRetry={() => void query.refetch()}
             error={errorText}
             baseUrl={baseUrl}
+            iconSize={iconSize}
             selectedIds={selectedIds}
             activeId={detailId}
             wrapAssetMenu={wrapAssetMenu}
@@ -980,17 +976,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
           />
         )}
       </div>
-
-      {selectedIds.size > 0 && (
-        <SelectionBar
-          selectedIds={[...selectedIds]}
-          tags={tags}
-          virtualFolders={virtualTree}
-          currentVirtualFolderId={virtualFolderId}
-          onClear={clearSelection}
-          onDone={clearSelection}
-        />
-      )}
 
       <AlertDialog
         open={menuConfirm !== null}

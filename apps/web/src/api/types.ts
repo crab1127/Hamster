@@ -592,6 +592,22 @@ export interface CreateWatchRootRequest {
   recursive?: boolean;
 }
 
+/** POST /api/watch-roots 的处理结果；监控根集合始终保持互不包含的极大根。 */
+export type WatchRootCreateOutcome =
+  | "added"
+  | "already_added"
+  | "already_covered"
+  | "replaced";
+
+/** POST /api/watch-roots 响应体。 */
+export interface CreateWatchRootResponse {
+  /** 生效的监控根：已覆盖/已存在时是原有那条根。 */
+  root: WatchRootDTO;
+  outcome: WatchRootCreateOutcome;
+  /** outcome = replaced 时被自动合并掉的原有子根。 */
+  replaced_roots: WatchRootDTO[];
+}
+
 /** `PATCH /api/watch-roots/{id}/rename` 请求体；真改磁盘目录名。 */
 export interface RenameWatchFolderRequest {
   /** 新的目录名（仅最后一段，不含路径分隔符）。 */

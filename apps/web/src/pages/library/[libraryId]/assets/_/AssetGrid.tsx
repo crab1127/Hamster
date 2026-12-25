@@ -10,14 +10,13 @@ import {
 } from "@hdm/ui/components/empty";
 import { Skeleton } from "@hdm/ui/components/skeleton";
 import type { AssetDTO } from "@/api/types";
-import { AssetCard, CARD_GAP, CARD_HEIGHT } from "./AssetCard";
+import { AssetCard, getCardMetrics } from "./AssetCard";
+import { DEFAULT_ICON_SIZE } from "./selectionStore";
 import { useMarqueeSelection } from "./useMarqueeSelection";
 
-/** 卡片最小宽度：决定一行放几列（1200 宽窗口约 5 列）。 */
-const MIN_CARD_WIDTH = 180;
-/** 行高 = 卡片高 + 行间距，虚拟滚动按这个固定值估算。 */
-const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
 const SKELETON_COUNT = 12;
+/** 左右各 16px 内边距。 */
+const HORIZONTAL_PADDING = 16;
 
 interface AssetGridProps {
   assets: AssetDTO[];
@@ -30,6 +29,8 @@ interface AssetGridProps {
   onRetry?: () => void;
   error?: string | null;
   baseUrl?: string;
+  /** 图标大小滑块值（缩略图高度，px）；同时驱动列数、行高与框选几何。 */
+  iconSize?: number;
   selectedIds: ReadonlySet<string>;
   /** 详情栏正在预览的素材 id（可选，用于卡片描边提示）。 */
   activeId?: string | null;
@@ -59,6 +60,7 @@ export function AssetGrid({
   onRetry,
   error,
   baseUrl,
+  iconSize = DEFAULT_ICON_SIZE,
   selectedIds,
   activeId,
   onSelect,
@@ -90,18 +92,28 @@ export function AssetGrid({
     return () => observer.disconnect();
   }, []);
 
-  // 左右各 20px 的内边距要减掉，否则最后一个卡片会被挤出可视区。
-  const usableWidth = Math.max(0, contentWidth - 40);
-  const columns = Math.max(1, Math.floor((usableWidth + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP)));
+  // 缩略图高、行高、间距与列宽同源：滑块一动，虚拟滚动和框选几何一起更新。
+  const { thumbHeight, cardHeight, gap, minCellWidth } = getCardMetrics(iconSize);
+  const rowHeight = cardHeight + gap;
+  const usableWidth = Math.max(0, contentWidth - HORIZONTAL_PADDING * 2);
+  const columns = Math.max(
+    1,
+    Math.floor((usableWidth + gap) / (minCellWidth + gap))
+  );
   const rowCount = Math.ceil(assets.length / columns);
 
   // oxlint-disable-next-line react/incompatible-library -- useVirtualizer 内部可变，属已知误报
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 3,
   });
+
+  // 图标尺寸变化后重新测量虚拟行高，避免沿用旧行高造成空白或重叠。
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [rowHeight, rowVirtualizer]);
 
   const virtualRows = rowVirtualizer.getVirtualItems();
 
@@ -112,8 +124,8 @@ export function AssetGrid({
     scrollRef,
     contentRef,
     columns,
-    cardHeight: CARD_HEIGHT,
-    gap: CARD_GAP,
+    cardHeight,
+    gap,
     contentWidth: usableWidth,
     rowCount,
     idAt: (index) => assets[index]?.id,
@@ -134,11 +146,21 @@ export function AssetGrid({
   }, [virtualRows, rowCount, hasNextPage, isFetchingNextPage, onLoadMore]);
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto px-5 py-5" onMouseDown={onMouseDown}>
+    <div
+      ref={scrollRef}
+      className="h-full overflow-y-auto px-4 py-3"
+      onMouseDown={onMouseDown}
+    >
       {isLoading && (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3.5">
+        <div
+          className="grid"
+          style={{
+            gridTemplateColumns: `repeat(${Math.max(1, columns)}, minmax(0, 1fr))`,
+            gap,
+          }}
+        >
           {Array.from({ length: SKELETON_COUNT }, (_, index) => (
-            <Skeleton key={index} className="h-[196px] w-full rounded-xl" />
+            <Skeleton key={index} className="w-full rounded-md" style={{ height: cardHeight }} />
           ))}
         </div>
       )}
@@ -205,10 +227,10 @@ export function AssetGrid({
                   key={row.key}
                   className="absolute left-0 top-0 grid w-full"
                   style={{
-                    height: CARD_HEIGHT,
+                    height: cardHeight,
                     transform: `translateY(${row.start}px)`,
                     gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-                    gap: CARD_GAP,
+                    gap,
                   }}
                 >
                   {rowAssets.map((asset) => {
@@ -220,6 +242,7 @@ export function AssetGrid({
                       <AssetCard
                         asset={asset}
                         baseUrl={baseUrl}
+                        thumbHeight={thumbHeight}
                         selected={selected}
                         active={asset.id === activeId}
                         dragIds={dragIds}

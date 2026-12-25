@@ -46,7 +46,7 @@ pub enum ApiError {
     DuplicateTag,
     #[error("watch root already exists")]
     DuplicateWatchRoot,
-    /// 新增的监控根与已有根是父子关系：要么已被覆盖，要么已经监控着它的子目录。
+    /// 重命名监控根后与已有根构成父子包含（重命名不能自动替换，仍返回 409）。
     #[error("{detail}")]
     WatchRootOverlap { detail: String },
     #[error("asset path conflict: another active asset occupies the same path")]

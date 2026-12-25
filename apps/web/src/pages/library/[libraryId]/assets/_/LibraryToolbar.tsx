@@ -1,6 +1,6 @@
 import { translate } from "@/i18n";
 /**
- * 素材库操作条：排序菜单 + 视图切换 + 布局面板 + 右侧信息面板开关。
+ * 素材库操作条：排序菜单 + 视图切换 + 常驻图标大小滑块。
  * 从 LibraryView 抽出的纯展示组件，状态由上层（搜索 store / UI store）传入与回写。
  */
 
@@ -9,11 +9,9 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  ChevronDown,
   Columns3,
   LayoutGrid,
   List,
-  PanelRight,
   Rows3,
   type LucideIcon,
 } from "lucide-react"
@@ -22,7 +20,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@hdm/ui/components/popover"
+import { Slider } from "@hdm/ui/components/slider"
 import type { SortField, SortOrder } from "@/api/types"
+import { ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP } from "./selectionStore"
 import type { LibraryViewMode } from "./search/filters"
 
 /** 后端 `SortField` 支持的全部排序字段（与服务端白名单一致）。 */
@@ -62,26 +62,26 @@ interface LibraryToolbarProps {
   view: LibraryViewMode
   sort: SortField
   order: SortOrder
+  /** 图标大小滑块值（缩略图高度，px）。 */
+  iconSize: number
   onViewChange: (view: LibraryViewMode) => void
   onSortChange: (sort: SortField, order: SortOrder) => void
+  onIconSizeChange: (size: number) => void
   /** 语义检索结果固定按相似度排序，此时用提示徽标替换排序菜单。 */
   semanticRanked?: boolean
-  inspectorOpen: boolean
-  onToggleInspector: () => void
 }
 
 export function LibraryToolbar({
   view,
   sort,
   order,
+  iconSize,
   onViewChange,
   onSortChange,
+  onIconSizeChange,
   semanticRanked = false,
-  inspectorOpen,
-  onToggleInspector,
 }: LibraryToolbarProps) {
   const [sortOpen, setSortOpen] = useState(false)
-  const [layoutOpen, setLayoutOpen] = useState(false)
 
   const sortLabel =
     SORT_FIELD_OPTIONS.find((option) => option.value === sort)?.label ?? sort
@@ -219,69 +219,30 @@ export function LibraryToolbar({
             </button>
           )
         })}
-        <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
-          <PopoverTrigger
-            aria-label={translate("布局选项")}
-            title={translate("布局")}
-            className={`flex size-7 items-center justify-center rounded-md transition-colors ${
-              layoutOpen
-                ? "bg-card text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <ChevronDown className="size-3.5" aria-hidden />
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-72 gap-0 p-0">
-            <div className="border-b border-border px-3 py-2.5 text-[13px] font-medium">
-              {" "}{translate("布局")}{" "}</div>
-            <div className="p-2.5">
-              <div className="grid grid-cols-4 gap-1 rounded-lg bg-muted/60 p-1">
-                {VIEW_OPTIONS.map((option) => {
-                  const Icon = option.icon
-                  const active = view === option.value
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      aria-pressed={active}
-                      title={option.hint}
-                      onClick={() => {
-                        onViewChange(option.value)
-                        setLayoutOpen(false)
-                      }}
-                      className={
-                        "flex flex-col items-center gap-1 rounded-md px-1.5 py-2 text-[11px] transition-colors " +
-                        (active
-                          ? "bg-card font-medium text-foreground shadow-sm"
-                          : "text-muted-foreground hover:text-foreground")
-                      }
-                    >
-                      <Icon className="size-4" aria-hidden />
-                      {option.label}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </PopoverContent>
-        </Popover>
       </div>
 
-      <button
-        type="button"
-        aria-label={inspectorOpen ? translate("隐藏信息面板") : translate("显示信息面板")}
-        aria-pressed={inspectorOpen}
-        title={inspectorOpen ? translate("隐藏信息面板") : translate("显示信息面板")}
-        onClick={onToggleInspector}
-        className={
-          "flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors " +
-          (inspectorOpen
-            ? "border-border/70 bg-muted text-foreground"
-            : "hover:bg-muted")
-        }
-      >
-        <PanelRight className="size-4" aria-hidden />
-      </button>
+      <div className="flex h-8 items-center gap-2 rounded-lg border border-border/70 bg-muted/60 px-2.5">
+        <span className="shrink-0 text-[11px] text-muted-foreground">
+          {" "}{translate("图标大小")}{" "}</span>
+        <div className="w-20 shrink-0">
+          <Slider
+            aria-label={translate("图标大小")}
+            min={ICON_SIZE_MIN}
+            max={ICON_SIZE_MAX}
+            step={ICON_SIZE_STEP}
+            value={[iconSize]}
+            onValueChange={(values) => {
+              const next = typeof values === "number" ? values : values[0];
+              if (next !== undefined) {
+                onIconSizeChange(next);
+              }
+            }}
+          />
+        </div>
+        <span className="w-7 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
+          {iconSize}
+        </span>
+      </div>
     </div>
   )
 }
