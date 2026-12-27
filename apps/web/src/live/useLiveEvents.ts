@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { systemApi } from "@/api/assets";
 import { getApiBaseUrl } from "@/api/client";
-import { useLibraryStore } from "@/store/libraryStore";
+import { useCurrentLibraryId } from "@/api/useCurrentLibrary";
 import { NOTIFICATIONS_QUERY_KEY } from "@/pages/notifications/_/useNotifications";
 import {
   subscribeLiveEvents,
@@ -23,7 +23,7 @@ const FLUSH_MS = 500;
  */
 export function useLiveEvents(): LiveStatus {
   const queryClient = useQueryClient();
-  const libraryId = useLibraryStore((state) => state.id);
+  const libraryId = useCurrentLibraryId();
   const [status, setStatus] = useState<LiveStatus>("connecting");
   const [serverBase, setServerBase] = useState<string>();
 

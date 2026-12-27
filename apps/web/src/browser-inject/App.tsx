@@ -218,11 +218,9 @@ export function App({ label }: AppProps) {
     [label, pageUrl],
   );
 
-  const restartSniff = useCallback(() => {
+  /** 只负责启停外部嗅探订阅，不触碰组件 state（effect 挂载时调用）。 */
+  const startSniff = useCallback(() => {
     stopSniffRef.current?.();
-    setItems([]);
-    setStatus({});
-    setSelected(new Set());
     stopSniffRef.current = startSniffer((item) => {
       setItems((prev) => {
         if (prev.some((x) => x.url === item.url)) return prev;
@@ -239,13 +237,21 @@ export function App({ label }: AppProps) {
     });
   }, [label]);
 
+  /** 用户点「重新嗅探」：清空旧结果后重启订阅。 */
+  const restartSniff = useCallback(() => {
+    setItems([]);
+    setStatus({});
+    setSelected(new Set());
+    startSniff();
+  }, [startSniff]);
+
   useEffect(() => {
-    restartSniff();
+    startSniff();
     return () => {
       stopSniffRef.current?.();
       stopSniffRef.current = null;
     };
-  }, [restartSniff]);
+  }, [startSniff]);
 
   const showToast = useCallback((ok: boolean, message: string) => {
     setToast({ ok, message });

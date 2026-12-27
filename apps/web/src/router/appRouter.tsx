@@ -1,12 +1,10 @@
-import { useLayoutEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   Navigate,
   Route,
   Routes,
   useLocation,
-  useNavigate,
   useParams,
-  type NavigateFunction,
 } from "react-router-dom";
 import {
   generateRoutes,
@@ -125,8 +123,6 @@ function renderNestedRoute(route: AppRoute, index: number) {
   );
 }
 
-export let go: NavigateFunction;
-
 /**
  * 应用路由器组件
  * defaultPage.index: 默认首页
@@ -139,10 +135,6 @@ export function AppRouter({
   pages: Record<string, PageLoader>;
   defaultPage?: DefaultPage;
 }) {
-  const navigate = useNavigate();
-  useLayoutEffect(() => {
-    go = navigate;
-  }, [navigate]);
   const routes = generateRoutes(pages, defaultPage?.index);
   return (
     <Routes>
@@ -150,12 +142,4 @@ export function AppRouter({
     </Routes>
   );
 }
-
-export const back = () => {
-  if (window.history.length > 2) {
-    go(-1);
-  } else {
-    go("/");
-  }
-};
 

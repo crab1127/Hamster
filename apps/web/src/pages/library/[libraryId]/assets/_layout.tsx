@@ -19,6 +19,7 @@ import { LibrarySidebar } from "./_/LibrarySidebar"
 import { LibrarySwitcher } from "./_/LibrarySwitcher"
 import { ScanProvider, useScanContext } from "./_/ScanProvider"
 import { AssetsModuleSearch } from "./_/search/AssetsModuleSearch"
+import { useAssetsUrlSync } from "./_/search/useAssetsUrlSync"
 
 /** 模块级缓存：侧栏切走后再回来，保留侧栏/列表滚动与扫描态。 */
 export const meta: PageMeta = {
@@ -165,6 +166,9 @@ function LiveHint() {
  * 信息面板与侧栏同属壳层，切换子路由不卸载 → 面板不消失、选中态保留。
  */
 export default function AssetsLayout() {
+  // URL ↔ 搜索 store 的唯一同步点：菜单页不再各自维护闸门与写回 effect。
+  useAssetsUrlSync()
+
   // 信息面板常驻：只保留三栏布局，不再提供显隐开关。
   const panelIds = ["assets-sidebar", "assets-main", "assets-inspector"]
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({

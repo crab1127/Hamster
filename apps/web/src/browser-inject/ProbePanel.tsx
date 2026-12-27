@@ -1,4 +1,5 @@
 import { translate } from "@/i18n";
+import { createExternalStore } from "@hdm/shared/hook";
 import {
   useCallback,
   useEffect,
@@ -28,24 +29,10 @@ interface ProbeStore {
   expanded: string[];
 }
 
-let store: ProbeStore = { entries: [], expanded: [] };
-const listeners = new Set<() => void>();
-
-function subscribeProbe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function getProbeStore(): ProbeStore {
-  return store;
-}
-
-function updateProbeStore(next: (prev: ProbeStore) => ProbeStore): void {
-  store = next(store);
-  for (const listener of listeners) listener();
-}
+const probeStore = createExternalStore<ProbeStore>({ entries: [], expanded: [] });
+const subscribeProbe = probeStore.subscribe;
+const getProbeStore = probeStore.getSnapshot;
+const updateProbeStore = probeStore.update;
 
 /** 供 App 在收到主窗 probe 结果时回填（与模块 store 同步）。 */
 export function applyProbeResult(

@@ -55,30 +55,10 @@ import { useAssetsSearchStore } from "@assets/_/search/assetsSearchStore"
 import {
   buildSearchRequest,
   isFilterEmpty,
-  readUrlState,
-  urlStateToParams,
 } from "@assets/_/search/filters"
 import { describeError } from "@/lib/errors"
 import { useKeepAliveActive } from "@/router/keepAlive"
 import { toast } from "@hdm/ui/components/toast"
-
-/** URL 是否带了浏览筛选/排序/视图参数（忽略文件夹 sub/deep）。 */
-function browseSearchMeaningful(search: string): boolean {
-  const params = new URLSearchParams(search)
-  params.delete("sub")
-  params.delete("deep")
-  return [...params.keys()].length > 0
-}
-
-/**
- * 整个页面生命周期里只允许 **一次** 从 URL 灌 store（深链 / 刷新）。
- *
- * 之前每个 LibraryView 实例挂载时都 hydrate 一次，各页 URL 又各自残留着
- * 不同时刻的快照；切到一个首次访问的页时，它那份旧快照就会把共用的
- * `useAssetsSearchStore` 覆盖掉——表现就是「切个菜单，排序/视图/搜索就变一下」。
- * 用模块级闸门后：store 是唯一真相源，URL 只是它的投影。
- */
-let moduleHydrated = false
 
 export type LibraryScope = "all" | "unclassified" | "folder" | "virtualFolder"
 
@@ -110,8 +90,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
   const storeResetFilter = useAssetsSearchStore((state) => state.resetFilter)
   const storeSetSort = useAssetsSearchStore((state) => state.setSort)
   const storeSetView = useAssetsSearchStore((state) => state.setView)
-  const replaceFromUrl = useAssetsSearchStore((state) => state.replaceFromUrl)
-  const toUrlState = useAssetsSearchStore((state) => state.toUrlState)
 
   const folderId = scope === "folder" ? params.id : undefined
   const virtualFolderId = scope === "virtualFolder" ? params.id : undefined
@@ -208,82 +186,6 @@ export function LibraryView({ scope }: LibraryViewProps) {
     }
     return []
   }, [scope, folderRoot, folderSub, paths, virtualTrail])
-
-  const searchRef = useRef(location.search)
-  /**
-   * 深链灌进 store 后，store → URL 的回写 effect 会立刻再跑一次 replace：
-   * URL 本来就是它要写的样子，这次跳转纯属多渲染一轮（可见的重排）。
-   * 用一次性闸门挡掉。
-   */
-  const skipUrlWriteRef = useRef(false)
-
-  // 深链 / 刷新：只有整页第一次挂载才用 URL 灌 store；后续页面只对齐基准。
-  useEffect(() => {
-    if (moduleHydrated) {
-      searchRef.current = location.search
-      return
-    }
-    moduleHydrated = true
-    if (browseSearchMeaningful(location.search)) {
-      replaceFromUrl(readUrlState(location.search))
-      skipUrlWriteRef.current = true
-    }
-    searchRef.current = location.search
-  }, [location.search, replaceFromUrl])
-
-  /**
-   * keepAlive 激活瞬间：location 从「离开时的冻结快照」切回实时，search 会变回
-   * 本页自己的干净值。这不是用户导航，绝不能拿它回填共用 store —— 否则切回
-   * 任一菜单页都会把排序/视图/搜索重置。这里先把基准对齐，让下面的 effect 跳过。
-   */
-  const wasActiveRef = useRef(keepAliveActive)
-  useEffect(() => {
-    if (!wasActiveRef.current && keepAliveActive) {
-      searchRef.current = location.search
-    }
-    wasActiveRef.current = keepAliveActive
-  }, [keepAliveActive, location.search])
-
-  // 浏览器前进/后退：外部改了 search 才回填 store（激活瞬间已由上面挡掉）。
-  useEffect(() => {
-    if (location.search === searchRef.current) {
-      return
-    }
-    searchRef.current = location.search
-    replaceFromUrl(readUrlState(location.search))
-  }, [location.search, replaceFromUrl])
-
-  // store → URL（文件夹 sub/deep 与筛选共存）。
-  useEffect(() => {
-    // 后台页（被 keepAlive 隐藏）不能改写 URL：useNavigate 指向真实 router，
-    // 一改就会把用户从当前页踢走。
-    if (!keepAliveActive) return
-    if (skipUrlWriteRef.current) {
-      skipUrlWriteRef.current = false
-      return
-    }
-    const paramsOut = urlStateToParams(toUrlState())
-    if (scope === "folder" && folderSub) {
-      paramsOut.set("sub", folderSub)
-    }
-    const next = `?${paramsOut.toString()}`.replace(/\?$/, "")
-    if (next === searchRef.current) {
-      return
-    }
-    searchRef.current = next
-    void navigate(`${location.pathname}${next}`, { replace: true })
-  }, [
-    filter,
-    folderSub,
-    keepAliveActive,
-    location.pathname,
-    navigate,
-    order,
-    scope,
-    sort,
-    toUrlState,
-    view,
-  ])
 
   const forcedUnclassified = scope === "unclassified"
 

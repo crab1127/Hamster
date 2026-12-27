@@ -433,22 +433,28 @@ export interface FilterCondition {
 
 // ============ 画布（替代智能合集的入口） ============
 // 节点模型对齐 Obsidian Canvas / JSON Canvas：
-// `type` 只有四种，坐标与尺寸都显式存储，前端与服务端都不做自动布局。
+// `text` / `file` / `link` / `group` 四值与规范一致，另扩 `shape` 标注图形；
+// 坐标与尺寸都显式存储，前端与服务端都不做自动布局。
 
-/** 节点类型：与 JSON Canvas 一致，只有这四种。 */
-export type BoardNodeType = "text" | "file" | "link" | "group";
+/** 节点类型：前四值对齐 JSON Canvas，`shape` 是标注图形扩展。 */
+export type BoardNodeType = "text" | "file" | "link" | "group" | "shape";
 
 /** 连线锚点：节点的四条边。 */
 export type BoardEdgeSide = "top" | "right" | "bottom" | "left";
 /** 连线端点样式。 */
 export type BoardEdgeEnd = "none" | "arrow";
+/** 自由端点坐标：自由箭头允许两端不挂节点。 */
+export interface BoardPoint {
+  x: number;
+  y: number;
+}
 
 export interface BoardDTO {
   id: string;
   name: string;
   /** 画板描述，可空串。 */
   description: string;
-  /** 节点数（不含 group 分组框）。 */
+  /** 节点数（不含 group 分组框与 shape 标注图形）。 */
   item_count: number;
   created_at: string;
   updated_at: string;
@@ -471,18 +477,33 @@ export interface BoardContentNode {
   height: number;
   z?: number;
   color?: string;
+  /** text 节点外观：card / note / plain。 */
+  variant?: string;
+  /** shape 节点形态：rect / ellipse / diamond。 */
+  shape_kind?: string;
+  fill?: string;
+  stroke?: string;
+  stroke_width?: number;
+  locked?: boolean;
 }
 
 export interface BoardContentEdge {
   id: string;
-  source_node_id: string;
-  target_node_id: string;
+  source_node_id?: string;
+  target_node_id?: string;
   from_side?: BoardEdgeSide;
   to_side?: BoardEdgeSide;
   from_end?: BoardEdgeEnd;
   to_end?: BoardEdgeEnd;
   label?: string;
   color?: string;
+  from_point?: BoardPoint;
+  to_point?: BoardPoint;
+  /** edge（默认）或 arrow（自由箭头）。 */
+  kind?: string;
+  /** smoothstep（默认）/ straight / step。 */
+  style?: string;
+  stroke_width?: number;
 }
 
 /** 节点引用的素材摘要：画布渲染用，随节点一起返回。 */
@@ -501,7 +522,7 @@ export interface BoardNodeDTO {
   id: string;
   /** 服务端序列化成 `type`，与 JSON Canvas 的字段名一致。 */
   type: BoardNodeType;
-  /** text 节点是正文；group 节点是分组标签；其余为空。 */
+  /** text 节点是正文；group 节点是分组标签；shape 是图形内文字；其余为空。 */
   text?: string;
   /** file / link 节点才带。 */
   asset?: BoardAssetSummary;
@@ -511,24 +532,43 @@ export interface BoardNodeDTO {
   height: number;
   z: number;
   color?: string;
+  variant?: string;
+  shape_kind?: string;
+  fill?: string;
+  stroke?: string;
+  stroke_width?: number;
+  locked?: boolean;
 }
 
 export interface BoardEdgeDTO {
   id: string;
-  source_node_id: string;
-  target_node_id: string;
+  source_node_id?: string;
+  target_node_id?: string;
   from_side?: BoardEdgeSide;
   to_side?: BoardEdgeSide;
   from_end?: BoardEdgeEnd;
   to_end?: BoardEdgeEnd;
   label?: string;
   color?: string;
+  from_point?: BoardPoint;
+  to_point?: BoardPoint;
+  kind?: string;
+  style?: string;
+  stroke_width?: number;
 }
 
 export interface BoardDetailDTO {
   board: BoardDTO;
   nodes: BoardNodeDTO[];
   edges: BoardEdgeDTO[];
+}
+
+/** 素材反查画布引用：一个素材在同一张画布可能出现多次。 */
+export interface AssetBoardRefDTO {
+  board_id: string;
+  board_name: string;
+  node_id: string;
+  node_type: string;
 }
 
 export interface CreateBoardRequest {

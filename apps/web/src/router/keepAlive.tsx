@@ -7,12 +7,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  UNSAFE_LocationContext,
-  UNSAFE_RouteContext,
-  useLocation,
-  useOutlet,
-} from "react-router-dom";
+import { useLocation, useOutlet } from "react-router-dom";
+import { FrozenRouterProvider } from "./frozenContext";
 
 type KeepAliveContextValue = {
   /** 叶子页在 meta.keepAlive 时登记/撤销（按 reporter id）。 */
@@ -273,18 +269,10 @@ function KeepAliveBranch({
   outlet: ReactNode;
   parent: KeepAliveContextValue;
 }) {
-  const savedOutlet = useRef(outlet);
-  if (outlet) {
-    savedOutlet.current = outlet;
-  }
-
-  const routeCtx = useContext(UNSAFE_RouteContext);
-  const locationCtx = useContext(UNSAFE_LocationContext);
-  const savedRoute = useRef(routeCtx);
-  const savedLocation = useRef(locationCtx);
-  if (active) {
-    savedRoute.current = routeCtx;
-    savedLocation.current = locationCtx;
+  // 前台时同步渲染树，后台时保留最后一次的 outlet（渲染期状态调整，不写 ref）。
+  const [savedOutlet, setSavedOutlet] = useState<ReactNode>(outlet);
+  if (outlet && savedOutlet !== outlet) {
+    setSavedOutlet(outlet);
   }
 
   const value = useMemo<KeepAliveContextValue>(
@@ -292,26 +280,22 @@ function KeepAliveBranch({
     [parent, active],
   );
 
-  if (!savedOutlet.current) return null;
+  if (!savedOutlet) return null;
 
   return (
     <KeepAliveContext.Provider value={value}>
-      <UNSAFE_LocationContext.Provider
-        value={active ? locationCtx : savedLocation.current}
-      >
-        <UNSAFE_RouteContext.Provider value={active ? routeCtx : savedRoute.current}>
-          <div
-            className={
-              active
-                ? "flex h-full min-h-0 min-w-0 flex-1 flex-col"
-                : "pointer-events-none invisible absolute inset-0 -z-10"
-            }
-            aria-hidden={!active}
-          >
-            {savedOutlet.current}
-          </div>
-        </UNSAFE_RouteContext.Provider>
-      </UNSAFE_LocationContext.Provider>
+      <FrozenRouterProvider active={active}>
+        <div
+          className={
+            active
+              ? "flex h-full min-h-0 min-w-0 flex-1 flex-col"
+              : "pointer-events-none invisible absolute inset-0 -z-10"
+          }
+          aria-hidden={!active}
+        >
+          {savedOutlet}
+        </div>
+      </FrozenRouterProvider>
     </KeepAliveContext.Provider>
   );
 }

@@ -4,8 +4,9 @@
 //! 节点/边由前端改完后经 `PATCH /api/boards/{id}` 的 `content` 整份写回。
 
 use hdm_api_contract::{
-    BoardAssetSummary, BoardContent, BoardContentEdge, BoardDTO, BoardDetailDTO, BoardEdgeDTO,
-    BoardNodeDTO, CreateBoardRequest, UpdateBoardRequest, EMPTY_BOARD_CONTENT_JSON,
+    AssetBoardRefDTO, BoardAssetSummary, BoardContent, BoardContentEdge, BoardDTO, BoardDetailDTO,
+    BoardEdgeDTO, BoardNodeDTO, CreateBoardRequest, UpdateBoardRequest,
+    EMPTY_BOARD_CONTENT_JSON,
 };
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -63,7 +64,7 @@ fn item_count(content: &BoardContent) -> i64 {
     content
         .nodes
         .iter()
-        .filter(|n| n.node_type != "group")
+        .filter(|n| n.node_type != "group" && n.node_type != "shape")
         .count() as i64
 }
 
@@ -89,6 +90,11 @@ fn edge_dto(edge: &BoardContentEdge) -> BoardEdgeDTO {
         to_end: edge.to_end.clone(),
         label: edge.label.clone(),
         color: edge.color.clone(),
+        from_point: edge.from_point.clone(),
+        to_point: edge.to_point.clone(),
+        kind: edge.kind.clone(),
+        style: edge.style.clone(),
+        stroke_width: edge.stroke_width,
     }
 }
 
@@ -180,6 +186,12 @@ async fn hydrate_nodes(db: &Db, content: &BoardContent) -> Result<Vec<BoardNodeD
             height: node.height,
             z: node.z,
             color: node.color.clone(),
+            variant: node.variant.clone(),
+            shape_kind: node.shape_kind.clone(),
+            fill: node.fill.clone(),
+            stroke: node.stroke.clone(),
+            stroke_width: node.stroke_width,
+            locked: node.locked,
         });
     }
     Ok(nodes)
@@ -209,14 +221,21 @@ async fn get_board(db: &Db, id: &str) -> Result<(BoardRow, BoardContent), ApiErr
 pub async fn get_board_detail(db: &Db, id: &str) -> Result<BoardDetailDTO, ApiError> {
     let (row, content) = get_board(db, id).await?;
     let nodes = hydrate_nodes(db, &content).await?;
-    // 悬空连线（端点节点已因素材软删被过滤）一并丢掉，避免前端画到空气里。
+    // 悬空连线（挂接的节点已因素材软删被过滤）一并丢掉；自由箭头的空端点不参与判定。
     let visible: std::collections::HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
     let edges = content
         .edges
         .iter()
         .filter(|e| {
-            visible.contains(e.source_node_id.as_str())
-                && visible.contains(e.target_node_id.as_str())
+            let source_ok = e
+                .source_node_id
+                .as_ref()
+                .is_none_or(|id| visible.contains(id.as_str()));
+            let target_ok = e
+                .target_node_id
+                .as_ref()
+                .is_none_or(|id| visible.contains(id.as_str()));
+            source_ok && target_ok
         })
         .map(edge_dto)
         .collect();
@@ -312,6 +331,32 @@ pub async fn update_board(
         created_at: row.created_at,
         updated_at: now,
     })
+}
+
+/// 反查素材出现在哪些画布的哪些节点上：扫 boards.content，不额外维护镜像表。
+pub async fn asset_board_refs(
+    db: &Db,
+    asset_id: &str,
+) -> anyhow::Result<Vec<AssetBoardRefDTO>> {
+    let rows =
+        sqlx::query_as::<_, BoardRow>(&format!("{BOARD_SELECT} ORDER BY updated_at DESC, id"))
+            .fetch_all(db.pool())
+            .await?;
+    let mut refs = Vec::new();
+    for row in rows {
+        let content = parse_content(&row.content).unwrap_or_default();
+        for node in content.nodes {
+            if node.asset_id.as_deref() == Some(asset_id) {
+                refs.push(AssetBoardRefDTO {
+                    board_id: row.id.clone(),
+                    board_name: row.name.clone(),
+                    node_id: node.id.clone(),
+                    node_type: node.node_type.clone(),
+                });
+            }
+        }
+    }
+    Ok(refs)
 }
 
 /// 删除画布：content 随行删除；素材本身不受影响。

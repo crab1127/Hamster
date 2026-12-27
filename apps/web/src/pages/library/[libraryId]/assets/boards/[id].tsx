@@ -7,5 +7,6 @@ export default function AssetsBoardPage() {
   if (!id) {
     return null;
   }
-  return <BoardView boardId={id} />;
+  // 按画布 id 重挂，切换画布时清空撤销栈、视口与选中态。
+  return <BoardView key={id} boardId={id} />;
 }

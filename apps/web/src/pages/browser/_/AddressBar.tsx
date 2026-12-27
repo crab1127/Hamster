@@ -68,34 +68,30 @@ export const AddressBar = forwardRef<AddressBarHandle, AddressBarProps>(
     },
     ref,
   ) {
-    const [draft, setDraft] = useState(address);
-    const [findOpen, setFindOpen] = useState(false);
-    const [findValue, setFindValue] = useState("");
+    const [draft, setDraftState] = useState(address);
+    const [draftAddress, setDraftAddress] = useState(address);
+    // 地址随标签切换时，在渲染期对齐草稿，避免 effect 里的级联重渲染。
+    if (draftAddress !== address) {
+      setDraftAddress(address);
+      setDraftState(address);
+    }
+    const setDraft = setDraftState;
+
+    const [findOpenState, setFindOpen] = useState(false);
+    const [findValueState, setFindValue] = useState("");
+    // 首页标签没有查找能力：直接派生收起态，不靠 effect 回填。
+    const findOpen = homeMode ? false : findOpenState;
+    const findValue = homeMode ? "" : findValueState;
     const inputRef = useRef<HTMLInputElement>(null);
     const findRef = useRef<HTMLInputElement>(null);
-    const items = useShortcutStore((s) => s.items);
+    const findByUrl = useShortcutStore((s) => s.findByUrl);
     const addShortcut = useShortcutStore((s) => s.add);
     const removeShortcut = useShortcutStore((s) => s.remove);
-    const bookmarked = useMemo(
-      () => useShortcutStore.getState().findByUrl(address),
-      [items, address],
-    );
-
-    useEffect(() => {
-      setDraft(address);
-    }, [address]);
+    const bookmarked = useMemo(() => findByUrl(address), [findByUrl, address]);
 
     useEffect(() => {
       if (findOpen) findRef.current?.focus();
     }, [findOpen]);
-
-    // 切到首页标签时收起查找栏
-    useEffect(() => {
-      if (homeMode) {
-        setFindOpen(false);
-        setFindValue("");
-      }
-    }, [homeMode]);
 
     useImperativeHandle(
       ref,

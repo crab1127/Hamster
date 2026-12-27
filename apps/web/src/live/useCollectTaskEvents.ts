@@ -9,7 +9,7 @@ import type {
   TaskState,
   TaskSummaryDTO,
 } from "@/api/types";
-import { useLibraryStore } from "@/store/libraryStore";
+import { useCurrentLibraryId } from "@/api/useCurrentLibrary";
 import {
   subscribeLiveEvents,
   type LiveEventPayload,
@@ -84,11 +84,13 @@ function summarize(items: TaskItemDTO[], base: TaskSummaryDTO): TaskSummaryDTO {
  */
 export function useCollectTaskEvents(): LiveStatus {
   const queryClient = useQueryClient();
-  const libraryId = useLibraryStore((state) => state.id);
+  const libraryId = useCurrentLibraryId();
   const [status, setStatus] = useState<LiveStatus>("connecting");
   const [serverBase, setServerBase] = useState<string>();
   const libraryRef = useRef(libraryId);
-  libraryRef.current = libraryId;
+  useEffect(() => {
+    libraryRef.current = libraryId;
+  }, [libraryId]);
 
   useEffect(() => {
     let alive = true;

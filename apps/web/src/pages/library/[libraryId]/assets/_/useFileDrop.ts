@@ -20,6 +20,13 @@ export interface UseFileDropResult extends FileDropState {
   preview: string;
 }
 
+/** 画布页自己接管系统文件拖入（需要落点坐标），全局遮罩与扫描让位。 */
+function isBoardRoute(): boolean {
+  // Tauri 用 HashRouter，路径在 hash 里；浏览器预览用 BrowserRouter，路径在 pathname 里。
+  const href = `${window.location.pathname}${window.location.hash}`;
+  return /\/boards\/[^/?#]+/.test(href);
+}
+
 function baseName(path: string): string {
   const parts = path.split(/[\\/]/).filter((part) => part.length > 0);
   return parts.length > 0 ? parts[parts.length - 1] : path;
@@ -69,6 +76,7 @@ export function useFileDrop(): UseFileDropResult {
 
   const handleDrop = useCallback(
     async (paths: string[]) => {
+      if (isBoardRoute()) return;
       const cleaned = paths.map((path) => path.trim()).filter((path) => path.length > 0);
       if (cleaned.length === 0) {
         return;
@@ -148,7 +156,7 @@ export function useFileDrop(): UseFileDropResult {
     };
 
     const onDragEnter = (event: globalThis.DragEvent) => {
-      if (!carriesFiles(event)) {
+      if (isBoardRoute() || !carriesFiles(event)) {
         return;
       }
       event.preventDefault();
@@ -156,7 +164,7 @@ export function useFileDrop(): UseFileDropResult {
     };
 
     const onDragOver = (event: globalThis.DragEvent) => {
-      if (!carriesFiles(event)) {
+      if (isBoardRoute() || !carriesFiles(event)) {
         return;
       }
       // 必须无条件阻止默认行为，否则浏览器会把「拖入」当成导航到该文件。
@@ -167,7 +175,7 @@ export function useFileDrop(): UseFileDropResult {
     };
 
     const onDragLeave = (event: globalThis.DragEvent) => {
-      if (!carriesFiles(event)) {
+      if (isBoardRoute() || !carriesFiles(event)) {
         return;
       }
       // 只有真正离开窗口才复位，进入子元素时 relatedTarget 不为空。
@@ -177,7 +185,7 @@ export function useFileDrop(): UseFileDropResult {
     };
 
     const onDrop = (event: globalThis.DragEvent) => {
-      if (!carriesFiles(event)) {
+      if (isBoardRoute() || !carriesFiles(event)) {
         return;
       }
       event.preventDefault();

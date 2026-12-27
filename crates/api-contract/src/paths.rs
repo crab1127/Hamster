@@ -70,6 +70,8 @@ pub const TAG_ASSOCIATIONS_PATH: &str = "/api/tags/{id}/associations";
 // 节点/边只活在 `boards.content`；读写一律走画板级 CRUD（PATCH 带 content）。
 pub const BOARDS_PATH: &str = "/api/boards";
 pub const BOARD_BY_ID_PATH: &str = "/api/boards/{id}";
+/// 反查某素材出现在哪些画布的哪些节点上。
+pub const ASSET_BOARDS_PATH: &str = "/api/assets/{id}/boards";
 
 // ============ 素材采集（迭代 18） ============
 // 注意与 `/api/collect*` 区分：这里是「采集」，不是「合集」，也不是「画板」。

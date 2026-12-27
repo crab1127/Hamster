@@ -1,7 +1,8 @@
 import { translate } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Download, FolderPlus, MousePointerClick, Trash2 } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
+import { Download, FolderPlus, LayoutGrid, MousePointerClick, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,10 +15,25 @@ import {
 } from "@hdm/ui/components/alert-dialog";
 import { Button } from "@hdm/ui/components/button";
 import { toast } from "@hdm/ui/components/toast";
-import { assetsApi, virtualFoldersApi } from "@/api/assets";
-import type { BatchRequest, BatchResponse, TagDTO, VirtualFolderNodeDTO } from "@/api/types";
+import { assetsApi, boardsApi, virtualFoldersApi } from "@/api/assets";
+import type {
+  BatchRequest,
+  BatchResponse,
+  BoardNodeDTO,
+  TagDTO,
+  VirtualFolderNodeDTO,
+} from "@/api/types";
 import { queryKeys } from "@assets/_/hooks";
+import { useAssetsPaths } from "@assets/_paths";
 import { flattenVirtualFolders } from "@assets/_/virtualFolderTree";
+import {
+  assetSummary,
+  defaultSize,
+  loadLastBoardId,
+  nextZ,
+  placementPositions,
+  toContent,
+} from "@assets/_/boardUtils";
 import { TagPicker } from "@assets/_/tags/TagPicker";
 import { chunkIds } from "@/lib/batch";
 import { describeError } from "@/lib/errors";
@@ -48,6 +64,8 @@ export function SelectionBar({
   onDone,
 }: SelectionBarProps) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const paths = useAssetsPaths();
   // 被 keepAlive 藏到后台时不抢 Delete 键。
   const keepAliveActive = useKeepAliveActive();
   const [result, setResult] = useState<string | null>(null);
@@ -57,6 +75,12 @@ export function SelectionBar({
   const [exporting, setExporting] = useState(false);
 
   const folderOptions = useMemo(() => flattenVirtualFolders(virtualFolders), [virtualFolders]);
+  const boardsQuery = useQuery({ queryKey: queryKeys.boards(), queryFn: boardsApi.list });
+  const boards = boardsQuery.data ?? [];
+  const [targetBoardId, setTargetBoardId] = useState<string>(() => loadLastBoardId() ?? "");
+  const effectiveBoardId = boards.some((item) => item.id === targetBoardId)
+    ? targetBoardId
+    : (boards[0]?.id ?? "");
 
   const run = async (action: "add_tags" | "remove_tags" | "delete" | "update", extra: Record<string, unknown>) => {
     setError(null);
@@ -134,6 +158,66 @@ export function SelectionBar({
     onError: (cause) => setError(describeError(cause)),
   });
 
+  /** 批量加入画布：落位在当前内容附近避让排布，完成后跳到画布并聚焦第一个新节点。 */
+  const addToBoard = useMutation({
+    mutationFn: async (createIfMissing: boolean) => {
+      let boardId = effectiveBoardId;
+      if (!boardId) {
+        if (!createIfMissing) return null;
+        const created = await boardsApi.create({ name: translate("新画布") });
+        boardId = created.id;
+      }
+      const [detail, assets] = await Promise.all([
+        boardsApi.detail(boardId),
+        Promise.all(selectedIds.map((id) => assetsApi.get(id))),
+      ]);
+      const existing = detail.nodes;
+      const center =
+        existing.length > 0
+          ? {
+              x: (Math.min(...existing.map((n) => n.x)) + Math.max(...existing.map((n) => n.x + n.width))) / 2,
+              y: (Math.min(...existing.map((n) => n.y)) + Math.max(...existing.map((n) => n.y + n.height))) / 2,
+            }
+          : { x: 0, y: 0 };
+      const size = defaultSize(assets[0]?.kind === "link" ? "link" : "file");
+      const positions = placementPositions(assets.length, center, existing, size);
+      let z = nextZ(existing);
+      const added: BoardNodeDTO[] = assets.map((asset, index) => {
+        const nodeType = asset.kind === "link" ? "link" : "file";
+        const nodeSize = defaultSize(nodeType);
+        return {
+          id: crypto.randomUUID(),
+          type: nodeType,
+          asset: assetSummary(asset),
+          x: positions[index].x,
+          y: positions[index].y,
+          width: nodeSize.width,
+          height: nodeSize.height,
+          z: z + index,
+        };
+      });
+      await boardsApi.update(boardId, {
+        content: toContent([...existing, ...added], detail.edges),
+      });
+      return { boardId, firstNodeId: added[0]?.id, count: added.length };
+    },
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.boards() });
+      if (!result) return;
+      toast.add({
+        title: translate("已加入画布"),
+        description: translate("{{p0}} 项", { p0: result.count }),
+        type: "success",
+      });
+      onDone();
+      const query = result.firstNodeId
+        ? `?${new URLSearchParams({ node: result.firstNodeId }).toString()}`
+        : "";
+      navigate(`${paths.board(result.boardId)}${query}`);
+    },
+    onError: (cause) => setError(describeError(cause)),
+  });
+
   /** 导出到文件夹：桌面端选目录，服务端按虚拟夹分层复制并回写「已导出」。 */
   const handleExport = async () => {
     setError(null);
@@ -176,7 +260,11 @@ export function SelectionBar({
   };
 
   const busy =
-    mutation.isPending || addToFolder.isPending || removeFromFolder.isPending || exporting;
+    mutation.isPending ||
+    addToFolder.isPending ||
+    removeFromFolder.isPending ||
+    addToBoard.isPending ||
+    exporting;
 
   // 选中状态下按 Delete 直接弹确认框；焦点在输入框里时不抢键。
   useEffect(() => {
@@ -311,6 +399,38 @@ export function SelectionBar({
               onClick={() => removeFromFolder.mutate(currentVirtualFolderId)}
             >
               {" "}{translate("移出当前夹")}{" "}</Button>
+          )}
+        </section>
+
+        <section className="space-y-1.5 border-t border-border/70 pt-3">
+          <p className="text-[11px] font-medium text-muted-foreground">{translate("画布")}</p>
+          {boards.length > 0 && (
+            <select
+              aria-label={translate("选择目标画布")}
+              disabled={busy}
+              value={effectiveBoardId}
+              onChange={(event) => setTargetBoardId(event.target.value)}
+              className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring disabled:opacity-50"
+            >
+              {boards.map((board) => (
+                <option key={board.id} value={board.id}>
+                  {board.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full"
+            disabled={busy}
+            onClick={() => addToBoard.mutate(boards.length === 0)}
+          >
+            <LayoutGrid className="size-3.5" aria-hidden />
+            {" "}{translate(boards.length === 0 ? "新建画布并加入" : "加入画布")}{" "}</Button>
+          {boards.length === 0 && (
+            <p className="text-[10px] leading-4 text-muted-foreground">
+              {" "}{translate("还没有画布，点上面按钮直接新建一张。")}{" "}</p>
           )}
         </section>
 

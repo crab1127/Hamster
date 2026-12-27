@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   isUrlLike,
   keywordFromAddressUrl,
@@ -51,7 +51,9 @@ export function useBrowserHistory(options: Options): BrowserHistory {
   const [addressDraft, setAddressDraft] = useState<string | null>(null);
   const [spine, setSpine] = useState<WebviewSpine>(() => createSpine(initialUrl));
   const spineRef = useRef(spine);
-  spineRef.current = spine;
+  useEffect(() => {
+    spineRef.current = spine;
+  }, [spine]);
   const skipSpinePushRef = useRef(false);
   const pendingRecordRef = useRef(false);
   const editingRef = useRef(false);

@@ -15,6 +15,7 @@ import type {
   ExportLibraryRequest,
   ExportLibraryResponse,
   LibraryMetadata,
+  AssetBoardRefDTO,
   BoardDTO,
   BoardDetailDTO,
   CreateBoardRequest,
@@ -138,6 +139,7 @@ const PATHS = {
   // 画布：列表 / 详情；节点与连线经 PATCH content 整份写回。
   boards: `${PREFIX}/boards`,
   board: (id: string) => `${PREFIX}/boards/${encodeURIComponent(id)}`,
+  assetBoards: (id: string) => `${PREFIX}/assets/${encodeURIComponent(id)}/boards`,
   search: `${PREFIX}/search`,
   searchIds: `${PREFIX}/search/ids`,
   watchRoots: `${PREFIX}/watch-roots`,
@@ -315,6 +317,10 @@ export const boardsApi = {
     apiFetch<BoardDTO>(PATHS.board(id), { method: "PATCH", body: patch }),
 
   remove: (id: string) => apiFetch<void>(PATHS.board(id), { method: "DELETE" }),
+
+  /** 反查素材出现在哪些画布的哪些节点上。 */
+  assetRefs: (assetId: string) =>
+    apiFetch<AssetBoardRefDTO[]>(PATHS.assetBoards(assetId)),
 };
 
 export const searchApi = {

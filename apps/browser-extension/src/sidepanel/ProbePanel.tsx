@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createExternalStore } from "@hdm/shared/hook";
 import type { DragEvent as ReactDragEvent } from "react";
 import { useTranslation } from "@hdm/i18n/react";
 import { Button } from "@hdm/ui/components/button";
@@ -303,26 +304,10 @@ const MAX_ENTRIES = 12;
  * 就意味着「切去嗅探看一眼，再切回来解析结果全没了」——正好是用户抱怨的那种丢失。
  * 一个模块级 store + `useSyncExternalStore` 就够了，不必把状态提升到 App。
  */
-let store: ProbeStore = { entries: [], expanded: [] };
-const listeners = new Set<() => void>();
-
-function subscribeProbe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function getProbeStore(): ProbeStore {
-  return store;
-}
-
-function updateProbeStore(next: (prev: ProbeStore) => ProbeStore): void {
-  store = next(store);
-  for (const listener of listeners) {
-    listener();
-  }
-}
+const probeStore = createExternalStore<ProbeStore>({ entries: [], expanded: [] });
+const subscribeProbe = probeStore.subscribe;
+const getProbeStore = probeStore.getSnapshot;
+const updateProbeStore = probeStore.update;
 
 interface ProbePanelProps {
   /** 当前标签页地址：作为「解析本页」的入口，也是解析时的 Referer 兜底。 */

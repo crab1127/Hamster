@@ -50,7 +50,7 @@ const extensionIcons = {
   // 视频
   mp4: "video-mp4", m4v: "video-mp4", mov: "video-quicktime", avi: "video-vnd.avi",
   webm: "video-webm", mkv: "video-x-matroska", flv: "video-x-generic",
-  wmv: "video-x-generic", ts: "video-x-generic", mpg: "video-x-generic",
+  wmv: "video-x-generic", m2ts: "video-x-generic", mts: "video-x-generic", mpg: "video-x-generic",
   mpeg: "video-x-generic",
   // 音频
   mp3: "audio-mpeg", wav: "audio-vnd.wave", flac: "audio-flac",

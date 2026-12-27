@@ -45,7 +45,9 @@ export function WebviewHost({
   const creatingRef = useRef(false);
   const muteAppliedRef = useRef(false);
   const labelRef = useRef(label);
-  labelRef.current = label;
+  useEffect(() => {
+    labelRef.current = label;
+  }, [label]);
   const rafRef = useRef<number | null>(null);
 
   const destroyNative = useCallback(async () => {

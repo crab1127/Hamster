@@ -63,6 +63,8 @@ interface AssetsUiState {
   seek: SeekRequest | null;
   setTarget: (target: SelectionTarget) => void;
   clearTarget: () => void;
+  /** 切库时清空跨库无效的选中上下文；iconSize 是用户偏好，保留。 */
+  resetForLibrary: () => void;
   setIconSize: (size: number) => void;
   setSeek: (seek: SeekRequest | null) => void;
 }
@@ -73,6 +75,7 @@ export const useAssetsUiStore = create<AssetsUiState>()((set) => ({
   seek: null,
   setTarget: (target) => set({ target }),
   clearTarget: () => set({ target: { kind: "none" }, seek: null }),
+  resetForLibrary: () => set({ target: { kind: "none" }, seek: null }),
   setIconSize: (size) => {
     const next = clampIconSize(size);
     writeLocalPreference("ui.assets_icon_size", String(next));

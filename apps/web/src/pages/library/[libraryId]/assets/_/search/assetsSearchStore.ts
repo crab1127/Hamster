@@ -24,6 +24,8 @@ interface AssetsSearchState extends LibraryUrlState {
   }) => void;
   /** 浏览器前进/后退或深链：整包替换 filter + sort + view。 */
   replaceFromUrl: (state: LibraryUrlState) => void;
+  /** 切库时回到默认偏好与空筛选：单例 store 不能把上一个库的条件带过去。 */
+  resetForLibrary: () => void;
   /** 当前 store → 可写进 URL 的快照。 */
   toUrlState: () => LibraryUrlState;
 }
@@ -65,6 +67,16 @@ export const useAssetsSearchStore = create<AssetsSearchState>()((set, get) => ({
       order: state.order,
       view: state.view,
     }),
+
+  resetForLibrary: () => {
+    const defaults = defaultUrlState();
+    set({
+      filter: { ...EMPTY_FILTER },
+      sort: defaults.sort,
+      order: defaults.order,
+      view: defaults.view,
+    });
+  },
 
   toUrlState: () => {
     const { filter, sort, order, view } = get();

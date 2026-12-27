@@ -25,6 +25,7 @@ import { ColorSwatches } from "./ColorSwatches";
 import { PRESET_COLORS } from "./tagColors";
 
 const BATCH_ADD_LIMIT = 1000;
+const EMPTY_TAGS: TagDTO[] = [];
 
 function groupKey(name: string): string {
   const ch = name.trim().charAt(0);
@@ -63,7 +64,7 @@ export function TagsView() {
   const paths = useAssetsPaths();
   const queryClient = useQueryClient();
   const tagsQuery = useTags();
-  const tags = tagsQuery.data ?? [];
+  const tags = tagsQuery.data ?? EMPTY_TAGS;
   const target = useAssetsUiStore((state) => state.target);
   const setTarget = useAssetsUiStore((state) => state.setTarget);
 

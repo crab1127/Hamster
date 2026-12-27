@@ -1,5 +1,5 @@
 import { translate } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { FolderPlus, FolderTree, Loader2, Trash2 } from "lucide-react";
@@ -28,25 +28,21 @@ export function WatchRootsSettings() {
   const libraries = librariesQuery.data?.libraries ?? [];
   const storedId = useLibraryStore((state) => state.id);
 
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [pickedId, setPickedId] = useState<string>("");
+  const setSelectedId = setPickedId;
+  // 库列表到手后选一个：优先用户所选，其次上次打开的库、默认库、第一个。
+  // 被选中的库若已删除，自动回退到有效库，无需 effect 回填。
+  const selectedId =
+    (pickedId && libraries.some((item) => item.id === pickedId) ? pickedId : "") ||
+    libraries.find((item) => item.id === storedId)?.id ||
+    libraries.find((item) => item.current)?.id ||
+    libraries[0]?.id ||
+    "";
+
   const [pathInput, setPathInput] = useState("");
   const [recursive, setRecursive] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // 库列表到手后选一个：优先上次打开的库，其次默认库，再退到第一个。
-  useEffect(() => {
-    if (selectedId || libraries.length === 0) {
-      return;
-    }
-    const initial =
-      libraries.find((item) => item.id === storedId) ??
-      libraries.find((item) => item.current) ??
-      libraries[0];
-    if (initial) {
-      setSelectedId(initial.id);
-    }
-  }, [libraries, storedId, selectedId]);
 
   const selected: LibraryDTO | undefined = libraries.find((item) => item.id === selectedId);
 

@@ -20,7 +20,8 @@ use axum::{
 };
 use futures_util::StreamExt;
 use hdm_api_contract::{
-    AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest, BatchResponse,
+    AssetBoardRefDTO, AssetDTO, AssetListQuery, AssetListResponse, AttachTagsRequest, BatchRequest,
+    BatchResponse,
     BoardDTO, BoardDetailDTO, CaptureKind, ClearTagAssociationsResponse, ClipCreateResponse,
     CreateBoardRequest, CreateClipRequest, CreateLinkRequest, CreateTagRequest, CreateTextRequest,
     CreateWatchRootRequest, CreateWatchRootResponse, CreateWebAssetResponse, DuplicateListResponse,
@@ -35,7 +36,7 @@ use hdm_api_contract::{
     UpdateScanFilterRequest, UpdateTagRequest, VirtualFolderMembersRequest,
     VirtualFolderMembersResponse, VirtualFolderTreeDTO, WatchRootDTO, WatchSubfolderDTO,
     ASSETS_BATCH_PATH, ASSETS_DUPLICATES_PATH, ASSETS_EXPORT_PATH, ASSETS_PATH, ASSET_BY_ID_PATH,
-    ASSET_CLIPS_PATH, ASSET_CONTENT_PATH, ASSET_LINKS_PATH, ASSET_RESTORE_PATH,
+    ASSET_BOARDS_PATH, ASSET_CLIPS_PATH, ASSET_CONTENT_PATH, ASSET_LINKS_PATH, ASSET_RESTORE_PATH,
     ASSET_SCREENSHOTS_PATH, ASSET_SUBTITLES_PATH, ASSET_SUBTITLE_BY_LANG_PATH,
     ASSET_SUBTITLE_FETCH_PATH, ASSET_SUBTITLE_TRANSCRIBE_PATH, ASSET_TAGS_PATH,
     ASSET_TAG_BY_ID_PATH, ASSET_TEXTS_PATH, ASSET_THUMBNAIL_PATH, BOARDS_PATH, BOARD_BY_ID_PATH,
@@ -100,6 +101,7 @@ pub fn router() -> Router<AppState> {
         .route(ASSET_TAGS_PATH, get(list_asset_tags).post(attach_tags))
         .route(ASSET_TAG_BY_ID_PATH, delete(detach_tag))
         .route(ASSET_CONTENT_PATH, get(content::asset_content))
+        .route(ASSET_BOARDS_PATH, get(asset_board_refs))
         // ============ 字幕（迭代 21） ============
         .route(ASSET_SUBTITLES_PATH, get(list_asset_subtitles))
         .route(ASSET_SUBTITLE_FETCH_PATH, post(fetch_asset_subtitles))
@@ -815,6 +817,13 @@ async fn create_board(
     let Json(request) = payload.map_err(invalid_json)?;
     let created = board::create_board(&state.db, request).await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn asset_board_refs(
+    state: LibState,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<AssetBoardRefDTO>>, ApiError> {
+    Ok(Json(board::asset_board_refs(&state.db, &id).await?))
 }
 
 async fn get_board(

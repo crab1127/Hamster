@@ -127,5 +127,3 @@ declare global {
     };
   }
 }
-
-export {};

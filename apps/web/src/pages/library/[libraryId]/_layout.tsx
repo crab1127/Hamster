@@ -6,6 +6,8 @@ import { useLibraries } from "@/api/useCurrentLibrary";
 import { KeepAliveOutlet } from "@/router/keepAlive";
 import { libraryQueryClient } from "@/lib/queryClient";
 import { useLibraryStore } from "@/store/libraryStore";
+import { useAssetsUiStore } from "@assets/_/selectionStore";
+import { useAssetsSearchStore } from "@assets/_/search/assetsSearchStore";
 
 /**
  * 库作用域布局（迭代 43 / D-094）：`/library/:libraryId/*`。
@@ -23,6 +25,8 @@ export default function LibraryLayout() {
   const query = useLibraries();
   const stored = useLibraryStore((state) => state.id);
   const setLibrary = useLibraryStore((state) => state.setLibrary);
+  const resetSelection = useAssetsUiStore((state) => state.resetForLibrary);
+  const resetSearch = useAssetsSearchStore((state) => state.resetForLibrary);
 
   // 记住最后打开的库：只影响 `/library` 的落点，不参与请求前缀（前缀看地址）。
   useLayoutEffect(() => {
@@ -30,6 +34,13 @@ export default function LibraryLayout() {
       setLibrary(libraryId);
     }
   }, [libraryId, stored, setLibrary]);
+
+  // 单例 UI store 按库重置：选中态、筛选、排序、视图不跨库携带。
+  // 子页的深链回填在 passive effect 中运行，晚于这里的 layout effect。
+  useLayoutEffect(() => {
+    resetSelection();
+    resetSearch();
+  }, [libraryId, resetSelection, resetSearch]);
 
   if (query.isPending) {
     return <LibrarySplash />;

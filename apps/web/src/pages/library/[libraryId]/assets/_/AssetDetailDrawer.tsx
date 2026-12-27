@@ -1,11 +1,13 @@
 import { translate } from "@/i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   FolderOpen,
+  LayoutGrid,
   Loader2,
   MousePointerClick,
   Star,
@@ -24,7 +26,7 @@ import {
 } from "@hdm/ui/components/alert-dialog";
 import { Button } from "@hdm/ui/components/button";
 import { PreviewBody, resolvePreview, type PreviewAsset } from "@hdm/preview";
-import { assetsApi, tagsApi } from "@/api/assets";
+import { assetsApi, boardsApi, tagsApi } from "@/api/assets";
 import type { AssetDTO, TagDTO } from "@/api/types";
 import { FileIcon } from "@/components/FileIcon";
 import { AssetPlayer, type SeekRequest } from "@assets/_/AssetPlayer";
@@ -34,6 +36,7 @@ import { toPreviewAsset } from "@assets/_/previewAsset";
 import { TagPicker } from "@assets/_/tags/TagPicker";
 import { isDesktop, openPath, revealPath } from "@/lib/desktop";
 import { describeError } from "@/lib/errors";
+import { useAssetsPaths } from "@assets/_paths";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 
 const STATUS_OPTIONS = [
@@ -145,6 +148,8 @@ export function AssetDetailDrawer({
   seek,
 }: AssetDetailDrawerProps) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const paths = useAssetsPaths();
   const asset = useAsset(assetId);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [sourceDraft, setSourceDraft] = useState("");
@@ -158,6 +163,12 @@ export function AssetDetailDrawer({
   const subtitleTracks = useQuery({
     queryKey: ["subtitles", assetId],
     queryFn: () => assetsApi.subtitles(assetId as string),
+    enabled: Boolean(assetId),
+  });
+
+  const boardRefs = useQuery({
+    queryKey: ["asset-board-refs", assetId],
+    queryFn: () => boardsApi.assetRefs(assetId as string),
     enabled: Boolean(assetId),
   });
 
@@ -190,14 +201,14 @@ export function AssetDetailDrawer({
     setDescriptionDraft(current?.description ?? "");
   }
 
-  // 详情异步回来后同步草稿（换素材时 current 可能还是旧的）。
-  useEffect(() => {
-    if (current && current.id === assetId) {
-      setSourceDraft(current.platform_source ?? "");
-      setSourceUrlDraft(current.source_url ?? "");
-      setDescriptionDraft(current.description ?? "");
-    }
-  }, [assetId, current]);
+  // 详情异步回来后同步草稿：按素材 id 对齐一次，避免重渲染覆盖用户正在编辑的内容。
+  const [draftAssetId, setDraftAssetId] = useState<string | null>(null);
+  if (current && current.id === assetId && draftAssetId !== assetId) {
+    setDraftAssetId(assetId);
+    setSourceDraft(current.platform_source ?? "");
+    setSourceUrlDraft(current.source_url ?? "");
+    setDescriptionDraft(current.description ?? "");
+  }
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["assets"] });
@@ -658,6 +669,44 @@ export function AssetDetailDrawer({
                   }}
                   className="min-h-[4.5rem] w-full resize-y rounded-lg border border-input bg-background px-2.5 py-2 text-xs leading-5 outline-none transition-colors placeholder:text-muted-foreground/70 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
                 />
+              </section>
+
+              <section className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/75">
+                    {" "}{translate("出现在画布")}{" "}
+                  </h3>
+                  <span className="text-[10px] text-muted-foreground">
+                    {boardRefs.data?.length ?? 0}
+                  </span>
+                </div>
+                {(boardRefs.data ?? []).length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {translate("还没有被放进任何画布")}
+                  </p>
+                ) : (
+                  <ul className="space-y-1">
+                    {(boardRefs.data ?? []).map((ref) => (
+                      <li key={ref.node_id}>
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-1.5 text-left text-[11px] transition-colors hover:border-primary/50"
+                          onClick={() =>
+                            navigate(
+                              `${paths.board(ref.board_id)}?node=${encodeURIComponent(ref.node_id)}`,
+                            )
+                          }
+                        >
+                          <LayoutGrid className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                          <span className="min-w-0 flex-1 truncate">{ref.board_name}</span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {translate("定位节点")}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </section>
 
               <section className="space-y-2">

@@ -280,14 +280,12 @@ function PhysicalChildren({
   rel,
   depth,
   expanded,
-  onToggle,
   renderRow,
 }: {
   rootId: string;
   rel: string;
   depth: number;
   expanded: ReadonlySet<string>;
-  onToggle: (key: string) => void;
   renderRow: (row: PhysicalRow, ctx: TreeRenderContext) => ReactNode;
 }) {
   const query = useQuery({
@@ -328,7 +326,6 @@ function PhysicalChildren({
       getExpandable={() => true}
       depth={depth}
       expanded={expanded}
-      onToggle={onToggle}
       renderRow={renderRow}
       renderChildren={(row) => (
         <PhysicalChildren
@@ -336,7 +333,6 @@ function PhysicalChildren({
           rel={row.rel}
           depth={depth + 1}
           expanded={expanded}
-          onToggle={onToggle}
           renderRow={renderRow}
         />
       )}
@@ -1009,10 +1005,7 @@ export function FolderTree() {
   const collapseVirtualAll = () => setExpandedVirtual(new Set());
   const collapsePhysicalAll = () => setExpandedPhysical(new Set());
 
-  const currentSub = useMemo(
-    () => normalizeRel(new URLSearchParams(location.search).get("sub") ?? ""),
-    [location.search],
-  );
+  const currentSub = normalizeRel(new URLSearchParams(location.search).get("sub") ?? "");
 
   const rootRows: PhysicalRow[] = useMemo(
     () =>
@@ -1282,7 +1275,6 @@ export function FolderTree() {
             getKey={(row) => row.key}
             getExpandable={() => true}
             expanded={expandedPhysical}
-            onToggle={togglePhysical}
             renderRow={renderPhysicalRow}
             renderChildren={(row) => (
               <PhysicalChildren
@@ -1290,7 +1282,6 @@ export function FolderTree() {
                 rel={row.rel}
                 depth={1}
                 expanded={expandedPhysical}
-                onToggle={togglePhysical}
                 renderRow={renderPhysicalRow}
               />
             )}

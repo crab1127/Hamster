@@ -37,7 +37,7 @@ interface NewTabPageProps {
 }
 
 export function NewTabPage({ onOpenUrl, active = true }: NewTabPageProps) {
-  const [query, setQuery] = useState("");
+  const [query, setQueryState] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const engines = useSearchEngineStore((s) => s.engines);
   const defaultId = useSearchEngineStore((s) => s.defaultId);
@@ -50,11 +50,15 @@ export function NewTabPage({ onOpenUrl, active = true }: NewTabPageProps) {
     [items],
   );
 
+  // 离开新标签页时清空搜索词：渲染期调整，避免 effect 内的级联更新。
+  if (!active && query !== "") {
+    setQueryState("");
+  }
+  const setQuery = setQueryState;
+
   useEffect(() => {
     if (active) {
       inputRef.current?.focus();
-    } else {
-      setQuery("");
     }
   }, [active]);
 

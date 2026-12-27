@@ -15,7 +15,6 @@ export interface TreeProps<T> {
   getExpandable?: (item: T) => boolean;
   depth?: number;
   expanded: ReadonlySet<string>;
-  onToggle: (key: string) => void;
   renderRow: (item: T, ctx: TreeRenderContext) => ReactNode;
   /** 覆盖默认递归：用于展开时才请求子级的懒加载树。 */
   renderChildren?: (item: T, ctx: TreeRenderContext) => ReactNode;
@@ -33,7 +32,6 @@ export function Tree<T>({
   getExpandable,
   depth = 0,
   expanded,
-  onToggle,
   renderRow,
   renderChildren,
   className,
@@ -66,7 +64,6 @@ export function Tree<T>({
                 getExpandable={getExpandable}
                 depth={depth + 1}
                 expanded={expanded}
-                onToggle={onToggle}
                 renderRow={renderRow}
                 renderChildren={renderChildren}
               />

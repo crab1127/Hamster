@@ -92,21 +92,26 @@ export function BrowserView({ moduleActive = true }: { moduleActive?: boolean })
     }
   }, [tabs, activeTabId, setActive]);
 
-  // 清理已关闭标签的 chrome 状态/动作
+  // 清理已关闭标签的 chrome 状态：state 在渲染期对齐，ref 在 effect 中清理。
+  const aliveTabIds = new Set(tabs.map((t) => t.id));
+  const liveChromeByTab: Record<string, ChromeState> = {};
+  let chromePruned = false;
+  for (const [id, state] of Object.entries(chromeByTab)) {
+    if (aliveTabIds.has(id)) {
+      liveChromeByTab[id] = state;
+    } else {
+      chromePruned = true;
+    }
+  }
+  if (chromePruned) {
+    setChromeByTab(liveChromeByTab);
+  }
+
   useEffect(() => {
     const alive = new Set(tabs.map((t) => t.id));
     for (const id of Object.keys(chromeActionsRef.current)) {
       if (!alive.has(id)) delete chromeActionsRef.current[id];
     }
-    setChromeByTab((prev) => {
-      const keys = Object.keys(prev);
-      if (keys.every((k) => alive.has(k))) return prev;
-      const next: Record<string, ChromeState> = {};
-      for (const k of keys) {
-        if (alive.has(k)) next[k] = prev[k]!;
-      }
-      return next;
-    });
   }, [tabs]);
 
   useEffect(() => {

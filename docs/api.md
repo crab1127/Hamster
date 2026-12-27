@@ -44,7 +44,8 @@
 | `/api/search`、`/api/search/ids` | 全文 + 筛选 + 语义；`result=subtitle_hits` 为字幕句命中（同套 FilterCondition） |
 | `/api/watch-roots` | 监控根与子文件夹；根集合始终互不包含：新增父目录会自动吸收已有子根（`replaced`），新增已被覆盖的子目录幂等返回（`already_covered`），新增/替换返回 201、幂等返回 200；父子冲突的 409 `WATCH_ROOT_OVERLAP` 仅保留在重命名接口 |
 | `/api/virtual-folders` | 虚拟夹树与成员；`POST /{id}/move` 换父级 / 调同级顺序（`index` 省略 = 末尾） |
-| `/api/boards` | 画板及 nodes/edges |
+| `/api/boards` | 画板及 nodes/edges（含 `shape` 标注节点与自由端点箭头） |
+| `/api/assets/{id}/boards` | 反查素材出现在哪些画布的哪些节点（`AssetBoardRefDTO[]`） |
 | `/api/trash` | 回收站列表、还原、清空、彻底删除 |
 | `/api/events` | SSE 进度与变更 |
 

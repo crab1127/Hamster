@@ -42,6 +42,8 @@ import {
 import { openPath, revealPath } from "@/lib/desktop"
 import { useTaskActions, useTasks } from "./useTasks"
 
+const EMPTY_ITEMS: TaskItemDTO[] = []
+
 type StatusFilter = "all" | "running" | "waiting" | "failed" | "completed"
 type SourceFilter = "all" | TaskSource
 type SortKey = "updated" | "progress" | "name" | "speed"
@@ -566,7 +568,7 @@ export function TaskCenterView() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
 
   const data = query.data
-  const items = data?.items ?? []
+  const items = data?.items ?? EMPTY_ITEMS
   const q = search.trim().toLowerCase()
   const liveRecording = items.some((item) => isLiveRecording(item))
   const now = useSecondTicker(liveRecording)

@@ -1,5 +1,5 @@
 import { translate } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@hdm/ui/components/button";
 import { Progress } from "@hdm/ui/components/progress";
@@ -40,7 +40,7 @@ function stateLabel(model: ModelStatusDTO): string {
 export function ModelsSettings() {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  const [baseDraft, setBaseDraft] = useState<string | null>(null);
+  const [baseOverride, setBaseOverride] = useState<string | null>(null);
 
   const listQuery = useQuery({
     queryKey: ["models"],
@@ -58,11 +58,9 @@ export function ModelsSettings() {
     queryFn: modelsApi.preferences,
   });
 
-  useEffect(() => {
-    if (prefsQuery.data && baseDraft === null) {
-      setBaseDraft(prefsQuery.data.domestic_base);
-    }
-  }, [prefsQuery.data, baseDraft]);
+  // 首次数据到达时派生草稿，用户编辑后以覆盖值为准。
+  const baseDraft = baseOverride ?? prefsQuery.data?.domestic_base ?? "";
+  const setBaseDraft = setBaseOverride;
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ["models"] });

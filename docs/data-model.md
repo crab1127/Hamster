@@ -42,7 +42,7 @@
 | `tags` + `asset_tags` | 标签字典；素材 M:N |
 | `watch_roots` | 物理监控根 |
 | `virtual_folder_tree` + `asset_folder_members` | 虚拟树（`content.nodes[]` 扁平 JSON，节点含 `sort_order` 同级序号）；素材 M:N |
-| `boards` | 画板；`content` 为 nodes/edges JSON（JSON Canvas 形态） |
+| `boards` | 画板；`content` 为 nodes/edges JSON（JSON Canvas 形态，含 `shape` 标注节点与自由端点边；素材以 `asset_id` 引用，允许同素材多实例） |
 
 `copy` / `move` 导入（`mirror_folders`）不复制目录结构到磁盘——托管落点一律是
 `assets/{asset_id}/原名`；源目录层级改为**镜像成虚拟夹**（顶层夹名取扫描根，

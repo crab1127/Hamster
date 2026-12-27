@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "react-router-dom";
+import { useLocation, useParams } from "react-router-dom";
 import { librariesApi } from "@/api/assets";
 import type { LibraryDTO } from "@/api/types";
 import { rootQueryClient } from "@/lib/queryClient";
-import { useLibraryStore } from "@/store/libraryStore";
+import { libraryIdFromLocation, useLibraryStore } from "@/store/libraryStore";
 
 /**
  * 库列表与「当前库」（迭代 43 / D-094）。
@@ -23,6 +23,17 @@ export function useLibraries() {
     // 否则每个库各存一份，切库后看到的是过期数据。
     rootQueryClient,
   );
+}
+
+/**
+ * 「当前库 id」的订阅入口，与请求前缀 `libraryPrefix()` 取同一个地址栏值。
+ *
+ * 事件订阅等跨页面 hook 用它过滤全局推送：它随路由变化重渲染，
+ * 不读 `libraryStore.id`（那是「上次打开的库」，只在 `/library` 兜底时有用）。
+ */
+export function useCurrentLibraryId(): string | null {
+  useLocation();
+  return libraryIdFromLocation();
 }
 
 /**

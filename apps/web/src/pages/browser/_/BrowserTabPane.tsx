@@ -58,9 +58,11 @@ export function BrowserTabPane({
     updateWebviewUrl: updateUrl,
   });
   const historyRef = useRef(history);
-  historyRef.current = history;
   const onChromeRef = useRef(onChrome);
-  onChromeRef.current = onChrome;
+  useEffect(() => {
+    historyRef.current = history;
+    onChromeRef.current = onChrome;
+  }, [history, onChrome]);
 
   useEffect(() => {
     if (!active) return;
