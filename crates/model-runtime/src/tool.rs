@@ -1654,7 +1654,21 @@ fn managed_dir(root: &Path, id: ToolId) -> Option<PathBuf> {
             continue;
         }
         let stamp = file_stamp(&path);
-        if best.as_ref().is_none_or(|(known, _)| stamp > *known) {
+        let newer = match &best {
+            None => true,
+            Some((known, known_path)) => {
+                stamp > *known
+                    || (stamp == *known
+                        && is_newer_version(
+                            path.file_name().and_then(|name| name.to_str()).unwrap_or(""),
+                            known_path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or(""),
+                        ))
+            }
+        };
+        if newer {
             best = Some((stamp, path));
         }
     }

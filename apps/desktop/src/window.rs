@@ -25,8 +25,10 @@ pub fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
         .min_inner_size(960.0, 640.0)
         .center()
         .decorations(false)
-        .shadow(true)
-        .drag_and_drop(true);
+        .shadow(true);
+    // drag_and_drop 只在 Windows 的窗口构建器上提供；Linux / macOS 默认就能拖入。
+    #[cfg(windows)]
+    let builder = builder.drag_and_drop(true);
 
     let window = builder.build()?;
     let _ = window.set_focus();
