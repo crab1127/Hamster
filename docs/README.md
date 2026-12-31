@@ -17,6 +17,7 @@
 | [ui.md](./ui.md) | 界面信息架构与主要页面 |
 | [development.md](./development.md) | 本地开发、命令、工程约定 |
 | [deploy.md](./deploy.md) | 独立部署、Docker、NAS、GitHub 分发 |
+| [release.md](./release.md) | 推送到 GitHub / Gitee，以及打标签发布 |
 | [decisions.md](./decisions.md) | 当前仍生效的架构取舍 |
 
 Agent 日常开发约束见仓库根目录 [`.agent.md`](../.agent.md) 与 `.agent/` 分册。

@@ -51,15 +51,7 @@ pnpm dev:desktop
 
 ## 发布新版本
 
-1. 把 `apps/desktop/tauri.conf.json` 里的 `version` 改成新版本号  
-2. 提交后打 tag 并推到 GitHub：
-
-```bash
-git tag v0.1.0
-git push github v0.1.0
-```
-
-GitHub Actions 会编译 Windows / macOS / Linux 安装包、独立服务端、浏览器扩展，并推送 Docker 镜像。
+推送代码、打标签和发布草稿的步骤见 [docs/release.md](./docs/release.md)。
 
 ## 文档
 
@@ -67,6 +59,7 @@ GitHub Actions 会编译 Windows / macOS / Linux 安装包、独立服务端、�
 |---|---|
 | [docs/README.md](./docs/README.md) | 文档地图 |
 | [docs/deploy.md](./docs/deploy.md) | 独立部署、Docker、NAS、GitHub 分发 |
+| [docs/release.md](./docs/release.md) | 推送到 GitHub / Gitee，以及打标签发布 |
 | [docs/architecture.md](./docs/architecture.md) | 仓库结构与进程边界 |
 | [docs/development.md](./docs/development.md) | 本地开发 |
 
