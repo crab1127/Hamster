@@ -409,6 +409,8 @@ mod tests {
     }
 
     /// Windows 反斜杠与盘符大小写都要归一，否则前缀比较会失配。
+    /// 这套归一化只在 Windows 上做；Linux 不把 `\` 和盘符当成路径语法。
+    #[cfg(windows)]
     #[test]
     fn windows_separator_and_drive_case_are_normalized() {
         let filter = CompiledFilter::compile("build/\n", &roots(&["d:\\lib"]));

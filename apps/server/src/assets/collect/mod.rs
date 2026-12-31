@@ -3782,7 +3782,7 @@ mod tests {
         // 装好工具（这里只塞一个占位文件让 resolve 通过）后再继续
         let tool_dir = dir.path().join("tools").join("yt-dlp").join("9.9.9");
         std::fs::create_dir_all(&tool_dir).unwrap();
-        std::fs::write(tool_dir.join("yt-dlp.exe"), b"stub").unwrap();
+        std::fs::write(tool_dir.join(ToolId::YtDlp.exe_name()), b"stub").unwrap();
         std::fs::write(
             dir.path().join("tools").join("yt-dlp").join("current"),
             "9.9.9",
