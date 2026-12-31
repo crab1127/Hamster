@@ -1,8 +1,8 @@
 {
-  "extName": { "message": "MediaForge Media Helper" },
-  "extShortName": { "message": "MediaForge" },
+  "extName": { "message": "Hamster Media Helper" },
+  "extShortName": { "message": "Hamster" },
   "extDescription": {
-    "message": "Collect images and videos you see while browsing into your local MediaForge library in one click."
+    "message": "Collect images and videos you see while browsing into your local Hamster library in one click."
   },
-  "actionTitle": { "message": "MediaForge Media Helper" }
+  "actionTitle": { "message": "Hamster Media Helper" }
 }

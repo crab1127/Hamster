@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "HDM Assets",
+  "productName": "Hamster",
   "version": "0.1.0",
   "identifier": "com.hdm.assets",
   "build": {

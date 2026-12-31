@@ -661,7 +661,7 @@ export function App({ label }: AppProps) {
           <div className="head-main">
             <div className="head-title">
               <LogoMark />
-              <h1>MediaForge</h1>
+              <h1>仓鼠</h1>
             </div>
             <p className="page" title={pageUrl}>
               {pageTitle || pageUrl || translate("当前页")}

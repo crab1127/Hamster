@@ -211,7 +211,7 @@ function Shell({ children }: { children: ReactNode }) {
         className="absolute inset-x-0 top-0 flex h-11 items-center gap-2 px-4 text-[11px] font-medium text-muted-foreground"
       >
         <BrandLogo className="size-[18px]" />
-        <span>HDM Assets</span>
+        <span>仓鼠</span>
       </div>
       <WindowControls className="absolute right-0 top-0 z-10" />
 

@@ -177,7 +177,7 @@ export function AboutSettings() {
       <div className="flex items-center gap-3">
         <BrandLogo className="size-10 rounded-xl" />
         <div className="min-w-0">
-          <p className="text-sm font-semibold tracking-tight text-foreground">HDM Assets</p>
+          <p className="text-sm font-semibold tracking-tight text-foreground">仓鼠</p>
           <p className="mt-0.5 text-[11px] text-muted-foreground">{translate("本地素材库 · 采集、整理与预览")}</p>
         </div>
       </div>

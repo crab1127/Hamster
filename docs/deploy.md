@@ -2,6 +2,18 @@
 
 桌面安装包（`pnpm pack`）已内嵌服务端。本节描述**无桌面壳**的三种形态：它们共用同一个 `server` 二进制（网页 UI 编译进 exe）。
 
+## 0. 从 GitHub 获取发行包
+
+公开分发以 GitHub 为准：
+
+- 源码：<https://github.com/crab1127/Hamster>
+- 安装包 / 独立 server / 浏览器扩展：<https://github.com/crab1127/Hamster/releases>
+- Docker 镜像：`ghcr.io/crab1127/hamster:<版本>`（同时打 `latest`）
+
+打 `v*` tag 并推到 GitHub 后，`.github/workflows/release.yml` 会编译各平台产物并创建 **草稿** Release，确认附件齐全后再手动发布。Gitee（`haoduomi/hdm-assets`）只同步源码，不作为安装包下载源。
+
+国内下载 GitHub 附件较慢时，可给 Releases 直链加加速前缀。
+
 ## 1. 本机单文件
 
 ```bash

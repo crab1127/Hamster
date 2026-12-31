@@ -506,7 +506,7 @@ export default function App() {
               className="size-4 shrink-0 rounded-[4px] bg-white shadow-sm ring-1 ring-black/10"
             />
             <StatusDot health={health} checking={checking} />
-            <h1 className="text-sm font-semibold">MediaForge</h1>
+            <h1 className="text-sm font-semibold">仓鼠</h1>
           </div>
           <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={tab?.url}>
             {tab?.title || tab?.url || (tabIssue !== null ? t("header.tabUnreadable") : tabReady ? t("header.noTab") : t("header.readingTab"))}

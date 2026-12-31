@@ -4,8 +4,9 @@
  * - binaries/hdm-mcp-$TARGET_TRIPLE[.exe]  → bundle.externalBin
  * - resources/browser-extension/**         → bundle.resources → $RESOURCE/browser-extension/
  *
- * 用法：node scripts/prepare-bundle.mjs
+ * 用法：node scripts/prepare-bundle.mjs [--target <triple>]
  * 由根目录 `pnpm pack*` 在 `cargo tauri build` 之前调用。
+ * 交叉编译时传入与 `tauri build --target` 相同的 triple，或设置 CARGO_BUILD_TARGET。
  */
 
 import { execSync } from "node:child_process";
@@ -51,6 +52,23 @@ function hostTriple() {
   }
 }
 
+function argTarget() {
+  const index = process.argv.indexOf("--target");
+  if (index >= 0 && process.argv[index + 1]) {
+    return process.argv[index + 1].trim();
+  }
+  return "";
+}
+
+function targetTriple() {
+  return (
+    process.env.CARGO_BUILD_TARGET ||
+    process.env.TARGET ||
+    argTarget() ||
+    hostTriple()
+  ).trim();
+}
+
 function ensureDir(dir) {
   mkdirSync(dir, { recursive: true });
 }
@@ -63,12 +81,21 @@ function emptyDir(dir) {
 }
 
 function prepareMcp() {
-  const triple = hostTriple();
-  console.log(`host triple: ${triple}`);
+  const host = hostTriple();
+  const triple = targetTriple();
+  console.log(`host triple: ${host}`);
+  console.log(`target triple: ${triple}`);
 
-  run("cargo build -p hdm-mcp --release");
+  const cross = triple !== host;
+  run(
+    cross
+      ? `cargo build -p hdm-mcp --release --target ${triple}`
+      : "cargo build -p hdm-mcp --release",
+  );
 
-  const built = path.join(root, "target", "release", `hdm-mcp${exeSuffix}`);
+  const built = cross
+    ? path.join(root, "target", triple, "release", `hdm-mcp${exeSuffix}`)
+    : path.join(root, "target", "release", `hdm-mcp${exeSuffix}`);
   if (!existsSync(built)) {
     throw new Error(`未找到编译产物: ${built}`);
   }

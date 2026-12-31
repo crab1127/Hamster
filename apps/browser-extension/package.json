@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "MediaForge 浏览器扩展（MV3，CRXJS + Vite）",
+  "description": "仓鼠浏览器扩展（MV3，CRXJS + Vite）",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",

@@ -20,7 +20,7 @@ pub fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
     }
 
     let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("index.html".into()))
-        .title("HDM Assets")
+        .title("仓鼠")
         .inner_size(1200.0, 800.0)
         .min_inner_size(960.0, 640.0)
         .center()

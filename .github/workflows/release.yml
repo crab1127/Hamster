@@ -1,0 +1,237 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+
+jobs:
+  desktop:
+    name: Desktop · ${{ matrix.platform }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: ""
+            args: ""
+          - platform: ubuntu-22.04
+            target: ""
+            args: ""
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Tauri 系统依赖（Linux）
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: 安装前端依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 准备 MCP 与浏览器扩展
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: node scripts/prepare-bundle.mjs
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 无 Apple 证书时做 ad-hoc 签名，避免 Apple Silicon 把下载包当成损坏。
+          APPLE_SIGNING_IDENTITY: ${{ matrix.platform == 'macos-latest' && '-' || '' }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ env.RELEASE_TAG != '' && env.RELEASE_TAG || 'v__VERSION__' }}
+          releaseName: "仓鼠 ${{ env.RELEASE_TAG != '' && env.RELEASE_TAG || 'v__VERSION__' }}"
+          releaseBody: |
+            桌面安装包、独立服务端和浏览器扩展见下方附件。
+            Docker / NAS：`ghcr.io/crab1127/hamster`。
+            说明见 README 与 docs/deploy.md。
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+  server:
+    name: Server · ${{ matrix.platform }}
+    needs: desktop
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            asset: hamster-server-windows-x64.zip
+          - platform: ubuntu-22.04
+            asset: hamster-server-linux-x64.zip
+          - platform: macos-latest
+            asset: hamster-server-macos.zip
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+
+      - name: 安装前端依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 打包独立服务端
+        run: node scripts/pack-server.mjs
+
+      - name: 压缩发行包
+        shell: bash
+        run: |
+          dir=$(find dist/server -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          if [ -z "$dir" ]; then
+            echo "未找到 dist/server 产物" >&2
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell.exe -NoProfile -Command "Compress-Archive -Path (Join-Path '${dir}' '*') -DestinationPath '${{ matrix.asset }}' -Force"
+          else
+            (cd "$dir" && zip -r "$GITHUB_WORKSPACE/${{ matrix.asset }}" .)
+          fi
+
+      - name: 上传到 Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          tag="${{ env.RELEASE_TAG }}"
+          if [ -z "$tag" ]; then
+            tag="v$(node -p "require('./apps/desktop/tauri.conf.json').version")"
+          fi
+          gh release upload "$tag" "${{ matrix.asset }}" --clobber
+
+  extras:
+    name: Extension · zip
+    needs: desktop
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装前端依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建浏览器扩展
+        run: pnpm --filter browser-extension build
+
+      - name: 压缩扩展
+        run: |
+          cd apps/browser-extension/dist
+          zip -r "$GITHUB_WORKSPACE/hamster-browser-extension.zip" .
+
+      - name: 上传到 Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${{ env.RELEASE_TAG }}"
+          if [ -z "$tag" ]; then
+            tag="v$(node -p "require('./apps/desktop/tauri.conf.json').version")"
+          fi
+          gh release upload "$tag" hamster-browser-extension.zip --clobber
+
+  docker:
+    name: Docker · GHCR
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/hamster
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

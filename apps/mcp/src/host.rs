@@ -58,7 +58,7 @@ impl HttpToolBackend {
 
         if env::var_os("HDM_MCP_NO_AUTOSTART").is_some() {
             return Err(
-                "本机 HDM Assets 服务未启动，且已设置 HDM_MCP_NO_AUTOSTART，不会自动拉起"
+                "本机仓鼠服务未启动，且已设置 HDM_MCP_NO_AUTOSTART，不会自动拉起"
                     .into(),
             );
         }
@@ -239,9 +239,11 @@ fn resolve_desktop_exe() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法解析 hdm-mcp 所在目录".to_string())?;
 
     let candidates = [
+        "Hamster.exe",
         "HDM Assets.exe",
         "hdm-assets.exe",
         "desktop.exe",
+        "Hamster",
         "HDM Assets",
         "desktop",
     ];

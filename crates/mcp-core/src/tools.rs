@@ -56,7 +56,7 @@ pub fn tools_schema() -> Value {
     json!([
         {
             "name": "health",
-            "description": "Check whether the HDM Assets server is healthy.",
+            "description": "Check whether the Hamster server is healthy.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

@@ -25,7 +25,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .build()?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
-        .tooltip("HDM Assets")
+        .tooltip("仓鼠")
         .menu(&menu)
         // 左键单击用来唤起窗口，右键才弹菜单。
         .show_menu_on_left_click(false)

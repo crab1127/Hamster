@@ -1,4 +1,4 @@
-# MediaForge 浏览器扩展
+# 仓鼠浏览器扩展
 
 MV3 扩展，用 [CRXJS](https://crxjs.dev/vite-plugin) v3 + Vite 8 + React 19 开发。
 当前进度：开发环境 + 端口发现 + **侧栏嗅探（DOM + 网络 + 持续采集三路合并）** + **卡片网格与多维度筛选** + **链接解析（服务端 yt-dlp）** + **一键入库（图片 import / 音视频采集 / 右键）**。

@@ -22,10 +22,10 @@ const panel: ResourceNode = {
       "No media from this page after {{seconds}} seconds (tab {{tabId}}). The page script may have expired: click \"Reload page\" first; if it is still spinning, click \"Reload panel\".",
   },
   health: {
-    bannerTitle: "MediaForge server not connected",
+    bannerTitle: "Hamster server not connected",
     tried:
       "Tried ports {{tried}}, none responded. Start the desktop app or run pnpm dev:server first.",
-    hint: "Start the MediaForge desktop app (or pnpm dev:server) first.",
+    hint: "Start the Hamster desktop app (or pnpm dev:server) first.",
   },
   notes: {
     separator: "; ",
@@ -154,7 +154,7 @@ const panel: ResourceNode = {
   },
   probe: {
     offline:
-      "MediaForge server not connected: start the desktop app (or pnpm dev:server) first",
+      "Hamster server not connected: start the desktop app (or pnpm dev:server) first",
     errorWithCode: "{{message}} ({{code}})",
     notLink: "Dropped item is not an http(s) link",
     imageTaskAdded: "Recognized as an image; download task added",

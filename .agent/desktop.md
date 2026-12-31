@@ -30,7 +30,7 @@
 
 ## 配置注意
 
-- `productName` / `identifier` 影响安装、升级和用户数据目录，非明确要求不要改。当前是 `HDM Assets` / `com.hdm.assets`。
+- `productName` / `identifier` 影响安装、升级和用户数据目录，非明确要求不要改。当前是 `Hamster` / `com.hdm.assets`。
 - `beforeDevCommand` / `beforeBuildCommand` 已经负责构建 `apps/web`，不要在别处重复构建。
 - 桌面端 `App.tsx` 用 `HashRouter`，浏览器用 `BrowserRouter`。不要统一改成 `BrowserRouter`：Tauri 自定义协议不保证未知路径回退到 `index.html`。
 - `security.csp` 只放行了本机服务；以后接远程服务端时，记得把域名加进 `connect-src`。开发环境用 `devCsp` 单独放宽。

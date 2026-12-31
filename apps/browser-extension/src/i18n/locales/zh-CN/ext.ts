@@ -2,7 +2,7 @@ import type { ResourceNode } from "@hdm/i18n";
 
 const ext: ResourceNode = {
   api: {
-    offline: "未连接 MediaForge 服务端",
+    offline: "未连接仓鼠服务端",
     httpError: "服务端返回 HTTP {{status}}",
     badResponse: "服务端返回的不是 JSON",
   },
@@ -19,7 +19,7 @@ const ext: ResourceNode = {
     emptyBackendReply: "后台没有回包",
   },
   errors: {
-    OFFLINE: "未连接 MediaForge 服务端，请先启动桌面版",
+    OFFLINE: "未连接仓鼠服务端，请先启动桌面版",
     NETWORK: "请求本机服务端失败（连接被拒绝或超时）",
     BAD_RESPONSE: "服务端返回的不是 JSON",
     INVALID_URL: "地址不合法：只允许公网 http(s)，内网 / 回环地址会被拒绝",
@@ -45,18 +45,18 @@ const ext: ResourceNode = {
   },
   server: {
     httpError: "{{baseUrl}} 返回 HTTP {{status}}",
-    notServer: "{{baseUrl}} 不是 MediaForge 服务端",
-    offline: "未连接到 MediaForge 服务端",
+    notServer: "{{baseUrl}} 不是仓鼠服务端",
+    offline: "未连接到仓鼠服务端",
   },
   menu: {
-    saveImage: "收藏图片到 MediaForge",
+    saveImage: "收藏图片到仓鼠",
     savePage: "剪藏本页内容到素材库",
     shotPage: "整页截图存入素材库",
     shotRegion: "框选区域截图存入素材库",
-    collectPage: "下载本页音视频到 MediaForge",
+    collectPage: "下载本页音视频到仓鼠",
     saveLink: "收藏此链接到素材库",
-    collectLink: "下载此链接的音视频到 MediaForge",
-    collectMedia: "下载本页音视频到 MediaForge",
+    collectLink: "下载此链接的音视频到仓鼠",
+    collectMedia: "下载本页音视频到仓鼠",
     saveText: "保存选中文本到素材库",
   },
   recent: {
@@ -110,7 +110,7 @@ const ext: ResourceNode = {
   },
   quickAdd: {
     add: "添加",
-    aria: "添加到 MediaForge",
+    aria: "添加到仓鼠",
     adding: "添加中…",
     added: "已添加",
     failed: "添加失败",

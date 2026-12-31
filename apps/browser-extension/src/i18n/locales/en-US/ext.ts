@@ -2,7 +2,7 @@ import type { ResourceNode } from "@hdm/i18n";
 
 const ext: ResourceNode = {
   api: {
-    offline: "Not connected to the MediaForge server",
+    offline: "Not connected to the Hamster server",
     httpError: "Server returned HTTP {{status}}",
     badResponse: "The server did not return JSON",
   },
@@ -22,7 +22,7 @@ const ext: ResourceNode = {
     emptyBackendReply: "No reply from the background service worker",
   },
   errors: {
-    OFFLINE: "Not connected to the MediaForge server. Start the desktop app first.",
+    OFFLINE: "Not connected to the Hamster server. Start the desktop app first.",
     NETWORK: "Request to the local server failed (connection refused or timed out)",
     BAD_RESPONSE: "The server did not return JSON",
     INVALID_URL:
@@ -51,18 +51,18 @@ const ext: ResourceNode = {
   },
   server: {
     httpError: "{{baseUrl}} returned HTTP {{status}}",
-    notServer: "{{baseUrl}} is not a MediaForge server",
-    offline: "Not connected to the MediaForge server",
+    notServer: "{{baseUrl}} is not a Hamster server",
+    offline: "Not connected to the Hamster server",
   },
   menu: {
-    saveImage: "Save image to MediaForge",
+    saveImage: "Save image to Hamster",
     savePage: "Clip page content to library",
     shotPage: "Save full-page screenshot to library",
     shotRegion: "Save selected-region screenshot to library",
-    collectPage: "Download page media to MediaForge",
+    collectPage: "Download page media to Hamster",
     saveLink: "Save this link to library",
-    collectLink: "Download this link's media to MediaForge",
-    collectMedia: "Download page media to MediaForge",
+    collectLink: "Download this link's media to Hamster",
+    collectMedia: "Download page media to Hamster",
     saveText: "Save selected text to library",
   },
   recent: {
@@ -118,7 +118,7 @@ const ext: ResourceNode = {
   },
   quickAdd: {
     add: "Add",
-    aria: "Add to MediaForge",
+    aria: "Add to Hamster",
     adding: "Adding…",
     added: "Added",
     failed: "Failed to add",

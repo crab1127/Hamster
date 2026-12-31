@@ -74,8 +74,8 @@ function ModuleRail() {
     >
       {/* 软件标识：始终是回到当前资源库的入口，没有库时由 `/library` 转去引导页。 */}
       <div
-        title="HDM Assets"
-        aria-label="HDM Assets"
+        title="仓鼠"
+        aria-label="仓鼠"
         data-tauri-drag-region="deep"
         className="flex size-10 shrink-0 items-center justify-center transition-transform hover:scale-105 active:scale-95"
       >

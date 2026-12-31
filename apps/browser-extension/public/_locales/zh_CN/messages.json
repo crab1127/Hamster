@@ -1,8 +1,8 @@
 {
-  "extName": { "message": "MediaForge 素材助手" },
-  "extShortName": { "message": "MediaForge" },
+  "extName": { "message": "仓鼠素材助手" },
+  "extShortName": { "message": "仓鼠" },
   "extDescription": {
-    "message": "浏览网页时把看到的图片、视频一键收进本地 MediaForge 素材库。"
+    "message": "浏览网页时把看到的图片、视频一键收进本地仓鼠素材库。"
   },
-  "actionTitle": { "message": "MediaForge 素材助手" }
+  "actionTitle": { "message": "仓鼠素材助手" }
 }

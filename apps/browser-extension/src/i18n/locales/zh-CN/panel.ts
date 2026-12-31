@@ -22,9 +22,9 @@ const panel: ResourceNode = {
       "等了 {{seconds}} 秒还没拿到这一页的素材（标签页 {{tabId}}）。页面脚本可能已经失效：先点「刷新页面」；如果它还在转，点「重新载入侧栏」。",
   },
   health: {
-    bannerTitle: "未连接 MediaForge 服务端",
+    bannerTitle: "未连接仓鼠服务端",
     tried: "已探测端口 {{tried}}，均无应答。请先启动桌面版或 pnpm dev:server。",
-    hint: "请先启动 MediaForge 桌面版（或 pnpm dev:server）。",
+    hint: "请先启动仓鼠桌面版（或 pnpm dev:server）。",
   },
   notes: {
     separator: "；",
@@ -152,7 +152,7 @@ const panel: ResourceNode = {
     openOriginal: "在新标签页打开原文件",
   },
   probe: {
-    offline: "未连接 MediaForge 服务端：先启动桌面版（或 pnpm dev:server）",
+    offline: "未连接仓鼠服务端：先启动桌面版（或 pnpm dev:server）",
     errorWithCode: "{{message}}（{{code}}）",
     notLink: "拖进来的不是 http(s) 链接",
     imageTaskAdded: "已识别为图片，已添加下载任务",
