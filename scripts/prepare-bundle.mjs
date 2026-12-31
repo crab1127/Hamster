@@ -60,13 +60,14 @@ function argTarget() {
   return "";
 }
 
+function envTarget() {
+  // GitHub matrix 在本机目标上会把 CARGO_BUILD_TARGET 设成空串。
+  // 空串不能交给 cargo，否则报 target was empty。
+  return (process.env.CARGO_BUILD_TARGET || process.env.TARGET || "").trim();
+}
+
 function targetTriple() {
-  return (
-    process.env.CARGO_BUILD_TARGET ||
-    process.env.TARGET ||
-    argTarget() ||
-    hostTriple()
-  ).trim();
+  return envTarget() || argTarget() || hostTriple();
 }
 
 function ensureDir(dir) {
@@ -93,11 +94,17 @@ function prepareMcp() {
       : "cargo build -p hdm-mcp --release",
   );
 
-  const built = cross
-    ? path.join(root, "target", triple, "release", `hdm-mcp${exeSuffix}`)
-    : path.join(root, "target", "release", `hdm-mcp${exeSuffix}`);
-  if (!existsSync(built)) {
-    throw new Error(`未找到编译产物: ${built}`);
+  const fileName = `hdm-mcp${exeSuffix}`;
+  // 设置了 CARGO_BUILD_TARGET 时，即使目标和本机相同，cargo 也会写到 target/<triple>/release。
+  const candidates = cross
+    ? [path.join(root, "target", triple, "release", fileName)]
+    : [
+        path.join(root, "target", "release", fileName),
+        path.join(root, "target", triple, "release", fileName),
+      ];
+  const built = candidates.find((candidate) => existsSync(candidate));
+  if (!built) {
+    throw new Error(`未找到编译产物: ${candidates.join(" 或 ")}`);
   }
 
   emptyDir(binariesDir);

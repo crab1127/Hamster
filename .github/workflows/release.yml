@@ -76,9 +76,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 准备 MCP 与浏览器扩展
-        env:
-          CARGO_BUILD_TARGET: ${{ matrix.target }}
-        run: node scripts/prepare-bundle.mjs
+        run: node scripts/prepare-bundle.mjs ${{ matrix.args }}
 
       - uses: tauri-apps/tauri-action@v1
         env:
