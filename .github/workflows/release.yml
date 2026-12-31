@@ -66,7 +66,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      # ort 2.0.0-rc.10 按旧的 build 目录层级复制 DirectML.dll；Rust 1.100 起的新布局会让 Windows 打包失败。
+      - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
@@ -123,7 +124,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      # 与桌面打包同一工具链，避免 Windows 服务端构建踩到 ort 的目录层级问题。
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: swatinem/rust-cache@v2
 
       - name: 安装前端依赖

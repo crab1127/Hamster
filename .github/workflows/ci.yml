@@ -15,7 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # 与发布打包保持同一工具链。ort rc.10 在 Rust 1.100 的新 build 目录布局下无法完成 Windows 构建。
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       # server 含 api-contract 依赖；其余纯逻辑 crate 不依赖 Tauri 系统库。
       # desktop 在单独 job 安装 GTK/WebKit 后校验，避免这里因缺系统库失败。
@@ -29,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       - name: 安装 Tauri 系统依赖
         run: |
